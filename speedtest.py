@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.27"
+CLIENT_VERSION = "0.3.28"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -915,7 +915,7 @@ def infer_quant(raw: str) -> Optional[str]:
         r"|IQ[1-4]_(?:XXS|XS|S|M|NL|KS|K)"
         r"|Q[2-8]_K(?:_(?:XL|S|M|L))?"
         r"|Q[2-8]_[01]"
-        r"|MXFP4|NVFP4|W4A16|W8A8|FP8|BF16|AWQ|GPTQ"
+        r"|(?:MXFP4|NVFP4)(?:[-_]DQ\d+)?|W4A16|W8A8|FP8|BF16|AWQ|GPTQ"
         r"|[2-8]-?bit)",
         s,
         re.IGNORECASE,
@@ -924,6 +924,8 @@ def infer_quant(raw: str) -> Optional[str]:
         return None
     val = m.group(1).strip()
     norm = val.lower() if val.lower().endswith("bit") else val.upper()
+    # NVFP4-DQ8 / MXFP4_DQ8 等变体统一写成连字符，和纯 FP4 区分开
+    norm = re.sub(r"^((?:MX|NV)FP4)_(DQ\d+)$", r"\1-\2", norm)
     if has_gsq and not norm.startswith("GSQ-RCO"):
         base = norm[3:] if norm.startswith("UD-") else norm
         return f"GSQ-RCO {base}"

@@ -44,6 +44,9 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.infer_quant("Qwen3.8-27B-Q4_K_M.gguf"), "Q4_K_M")
         self.assertEqual(speedtest.map_model_id("DeepSeek-V4.1-Flash-UD-IQ4_XS"), "ds-v41-flash")
         self.assertEqual(speedtest.infer_quant("DeepSeek-V4.1-Flash-UD-IQ4_XS"), "UD-IQ4_XS")
+        self.assertEqual(speedtest.infer_quant("Qwen3.8-Flash-Next-NVFP4-DQ8"), "NVFP4-DQ8")
+        self.assertEqual(speedtest.infer_quant("qwen3.8-flash-next-mxfp4_dq8"), "MXFP4-DQ8")
+        self.assertEqual(speedtest.infer_quant("Qwen3.8-Flash-Next-NVFP4"), "NVFP4")
 
     def test_strata_short_name_defaults_to_gsq_rco(self):
         # 读不到 /props 文件名（远程或服务不提供）时：Strata 官方短名补 GSQ-RCO；其它引擎、非官方量化保持原样
