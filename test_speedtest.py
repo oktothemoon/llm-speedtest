@@ -45,6 +45,22 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.map_model_id("DeepSeek-V4.1-Flash-UD-IQ4_XS"), "ds-v41-flash")
         self.assertEqual(speedtest.infer_quant("DeepSeek-V4.1-Flash-UD-IQ4_XS"), "UD-IQ4_XS")
 
+    def test_strata_short_name_defaults_to_gsq_rco(self):
+        # 读不到 /props 文件名（远程或服务不提供）时：Strata 官方短名补 GSQ-RCO；其它引擎、非官方量化保持原样
+        with mock.patch.object(speedtest, "http_json", side_effect=Exception("no props")):
+            q = speedtest.detect_server_quant
+            self.assertEqual(q("http://127.0.0.1:8080/v1", "qwen3.8-flash-next-iq3_s", engine="strata"), "GSQ-RCO IQ3_S")
+            self.assertEqual(q("http://127.0.0.1:8080/v1", "qwen3.8-flash-next-iq3_xxs", engine="Strata"), "GSQ-RCO IQ3_XXS")
+            self.assertEqual(q("http://127.0.0.1:8080/v1", "iq2_xs", engine="strata"), "GSQ-RCO IQ2_XS")
+            self.assertEqual(q("http://127.0.0.1:8080/v1", "qwen3.8-flash-next-iq3_s", engine="llamacpp"), "IQ3_S")
+            self.assertEqual(q("http://127.0.0.1:8080/v1", "qwen3.8-flash-next-q4_k_m", engine="strata"), "Q4_K_M")
+            self.assertEqual(q("http://127.0.0.1:8080/v1", "Qwen3.8-Flash-Next-UD-IQ3_XXS", engine="strata"), "UD-IQ3_XXS")
+        # 读到了权重文件名：以文件名为准，Strata 里加载的非官方普通 IQ3_S 不补前缀
+        with mock.patch.object(speedtest, "http_json", return_value={"model_path": "/m/Qwen3.8-Flash-Next-IQ3_S.gguf"}):
+            self.assertEqual(speedtest.detect_server_quant("http://127.0.0.1:8080/v1", "iq3_s", engine="strata"), "IQ3_S")
+        with mock.patch.object(speedtest, "http_json", return_value={"model_path": "/m/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S.gguf"}):
+            self.assertEqual(speedtest.detect_server_quant("http://127.0.0.1:8080/v1", "iq3_s", engine="strata"), "GSQ-RCO IQ3_S")
+
     def test_local_only_endpoint_guard(self):
         self.assertTrue(speedtest.is_local_endpoint("http://127.0.0.1:8080/v1"))
         self.assertTrue(speedtest.is_local_endpoint("http://localhost:11434/v1"))

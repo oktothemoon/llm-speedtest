@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.26"
+CLIENT_VERSION = "0.3.27"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1949,11 +1949,28 @@ def resolve_model_raw(
     return raw
 
 
-def detect_server_quant(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
-    """Best-effort quant detection: checks model_name first, then enriches from local /props filename in memory ONLY (path is never stored or uploaded)."""
+# Strata 官方模型库提供的是 ISTA-DASLab 的 GSQ-RCO 量化（Q2_0 到 IQ3_S）。服务只报短名（如 iq3_s、
+# qwen3.8-flash-next-iq3_xxs）且读不到权重文件名时，按官方版本补上 GSQ-RCO 前缀，避免同一文件被标成两种量化
+STRATA_GSQ_QUANTS = {"IQ3_S", "IQ3_XXS", "IQ2_XS", "Q2_0"}
+
+
+def strata_gsq_default(quant: Optional[str], engine: Optional[str]) -> Optional[str]:
+    if not quant or (engine or "").strip().lower() != "strata":
+        return quant
+    if quant.upper() in STRATA_GSQ_QUANTS:
+        return f"GSQ-RCO {quant.upper()}"
+    return quant
+
+
+def detect_server_quant(
+    endpoint: str, model_name: str, api_key: Optional[str] = None, engine: Optional[str] = None,
+) -> Optional[str]:
+    """Best-effort quant detection: checks model_name first, then enriches from local /props filename in memory ONLY (path is never stored or uploaded).
+    Without a filename to go on, Strata's official short names default to the GSQ-RCO build."""
     q_from_name = infer_quant(model_name)
     if q_from_name and (q_from_name.startswith("GSQ-RCO") or q_from_name.startswith("UD-")):
         return q_from_name
+    saw_filename = False
     if endpoint and is_local_endpoint(endpoint):
         ep = endpoint.rstrip("/")
         root = re.sub(r"/v1$", "", ep, flags=re.IGNORECASE)
@@ -1967,10 +1984,15 @@ def detect_server_quant(endpoint: str, model_name: str, api_key: Optional[str] =
                     if isinstance(v, str) and v:
                         base = os.path.basename(v.replace("\\", "/"))
                         q_prop = infer_quant(base)
+                        if q_prop:
+                            saw_filename = True
                         if q_prop and (not q_from_name or len(q_prop) > len(q_from_name)):
                             return q_prop
         except Exception:
             pass
+    # 读到了权重文件名就以文件名为准（例如在 Strata 里加载了非官方的普通 IQ3_S）；读不到时才按 Strata 官方版补前缀
+    if not saw_filename:
+        return strata_gsq_default(q_from_name, engine)
     return q_from_name
 
 
@@ -3019,7 +3041,7 @@ def run_interactive_wizard(
     if not args.engine:
         args.engine = infer_engine_auto(endpoint, model_name, api_key=args.api_key)
     if not args.quant:
-        args.quant = detect_server_quant(endpoint, model_name, api_key=args.api_key)
+        args.quant = detect_server_quant(endpoint, model_name, api_key=args.api_key, engine=args.engine)
     if not args.model_id:
         args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
     if not args.model_id:
@@ -3622,7 +3644,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not args.engine:
             args.engine = infer_engine_auto(endpoint, model_name, api_key=args.api_key)
         if not args.quant:
-            args.quant = detect_server_quant(endpoint, model_name, api_key=args.api_key)
+            args.quant = detect_server_quant(endpoint, model_name, api_key=args.api_key, engine=args.engine)
         if not args.model_id:
             args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
 

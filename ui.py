@@ -1045,7 +1045,7 @@ def create_ui_server(
             detected_mid = picked_mid if picked_mid in known_ids else st_module.detect_server_model_id(endpoint, model, api_key=api_key)
             resolved_model_raw = st_module.resolve_model_raw(endpoint, model, model_id=detected_mid, api_key=api_key)
             detected_engine = cfg.get("engine") or st_module.infer_engine_auto(endpoint, model, api_key=api_key)
-            detected_quant = cfg.get("quant") or st_module.detect_server_quant(endpoint, model, api_key=api_key)
+            detected_quant = cfg.get("quant") or st_module.detect_server_quant(endpoint, model, api_key=api_key, engine=detected_engine)
             payload = {
                 "schema_version": st_module.SCHEMA_VERSION,
                 "client_version": st_module.CLIENT_VERSION,
@@ -1129,12 +1129,13 @@ def create_ui_server(
                 except Exception:
                     pass
                 first_m = models[0] if models else ""
+                g_engine = st_module.infer_engine_auto(ep or "", first_m) if ep else None
                 self._send_json(200, {
                     "local_hw": local_hw,
                     "local_endpoint": ep,
                     "local_models": models,
-                    "guessed_engine": st_module.infer_engine_auto(ep or "", first_m) if ep else None,
-                    "guessed_quant": st_module.detect_server_quant(ep or "", first_m) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
+                    "guessed_engine": g_engine,
+                    "guessed_quant": st_module.detect_server_quant(ep or "", first_m, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
                     "detected_model_id": st_module.detect_server_model_id(ep or "", first_m) if first_m else None,
                     "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
                 })
@@ -1162,11 +1163,12 @@ def create_ui_server(
                 try:
                     ep, models = st_module.resolve_endpoint(raw_ep, api_key=body.get("api_key"))
                     first_m = models[0] if models else ""
+                    g_engine = st_module.infer_engine_auto(ep, first_m, api_key=body.get("api_key"))
                     self._send_json(200, {
                         "endpoint": ep,
                         "models": models,
-                        "guessed_engine": st_module.infer_engine_auto(ep, first_m, api_key=body.get("api_key")),
-                        "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=body.get("api_key")),
+                        "guessed_engine": g_engine,
+                        "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=body.get("api_key"), engine=g_engine),
                         "detected_model_id": st_module.detect_server_model_id(ep, first_m, api_key=body.get("api_key")) if first_m else None,
                         "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
                     })
