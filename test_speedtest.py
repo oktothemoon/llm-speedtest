@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit & end-to-end mock server tests for llm-speedtest."""
 
+import argparse
 import http.server
 import io
 import json
@@ -98,6 +99,25 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(n2["quant"], "Q4_K_M")
         self.assertEqual(n2["mtp"], "false")
         self.assertEqual(n2["kv_cache"], "fp8")
+
+    def test_parse_human_note_kv_type_is_not_model_quant(self):
+        # "kv q8_0" names the cache type; it must not overwrite the model's UD-Q4_K_M
+        for note, kv in (("kv q8_0", "q8_0"), ("kv fp8", "fp8"), ("KV Cache: Q8_0", "q8_0"), ("fp8 kv", "fp8")):
+            n = speedtest.parse_human_note(note)
+            self.assertEqual(n.get("kv_cache"), kv, note)
+            self.assertNotIn("quant", n, note)
+        n = speedtest.parse_human_note("kv q8_0 量化 q4_k_m")
+        self.assertEqual(n["kv_cache"], "q8_0")
+        self.assertEqual(n["quant"], "Q4_K_M")
+        self.assertEqual(speedtest.parse_human_note("q8_0").get("quant"), "Q8_0")
+
+        args = argparse.Namespace(quant="UD-Q4_K_M", kv_cache=None)
+        for attr in ("hw_id", "hw_raw", "hw_kind", "gpu_count", "vram_gb", "ram_gb", "ram_type",
+                     "ram_channels", "target_os", "engine"):
+            setattr(args, attr, None)
+        speedtest._apply_parsed(args, {}, speedtest.parse_human_note("kv q8_0"))
+        self.assertEqual(args.quant, "UD-Q4_K_M")
+        self.assertEqual(args.kv_cache, "q8_0")
 
     def test_ctx_tiers_and_kv_cache_helpers(self):
         self.assertEqual(

@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.31"
+CLIENT_VERSION = "0.3.32"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -511,7 +511,21 @@ def parse_human_note(text: str) -> Dict[str, Any]:
     if eng:
         out["engine"] = eng
 
-    q = infer_quant(raw)
+    # Extract KV cache precision first (e.g. "kv int8", "kv cache q8_0", "fp8 kv", "kv=f16"), and look for the
+    # model quant only in what is left: "kv q8_0" is the cache type, not the weights' quant.
+    kv_pat = r"(?:f16|fp16|bf16|fp8|f8|int8|q8_0|q8|q4_0|q4|int4|q5_0)(?:/(?:f16|fp16|bf16|fp8|int8|q8_0|q8|q4_0|q4|int4))?"
+    kv_res = (
+        re.compile(rf"(?:kv[\s_-]*(?:cache)?|cache[\s_-]*type(?:[\s_-]*[kv])?)\s*[:=：\s]\s*({kv_pat})\b", re.IGNORECASE),
+        re.compile(rf"\b({kv_pat})\s*kv(?:[\s_-]*cache)?\b", re.IGNORECASE),
+    )
+    m_kv = kv_res[0].search(raw) or kv_res[1].search(raw)
+    if m_kv:
+        out["kv_cache"] = normalize_kv_cache(m_kv.group(1).lower())
+    rest = raw
+    for kv_re in kv_res:
+        rest = kv_re.sub(" ", rest)
+
+    q = infer_quant(rest)
     if q:
         out["quant"] = q
     elif re.search(r"\b(?:gsq[\s_-]*rco|gsq|ista[\s_-]*daslab)\b", low):
@@ -523,15 +537,6 @@ def parse_human_note(text: str) -> Dict[str, Any]:
         out["mtp"] = "false"
     elif re.search(r"(?:开|开启)?\bmtp\b|开\s*mtp|mtp\s*=\s*(?:true|1|on)", low):
         out["mtp"] = "true"
-
-    # Extract KV cache precision (e.g. "kv int8", "kv cache q8_0", "fp8 kv", "kv=f16")
-    kv_pat = r"(?:f16|fp16|bf16|fp8|f8|int8|q8_0|q8|q4_0|q4|int4|q5_0)(?:/(?:f16|fp16|bf16|fp8|int8|q8_0|q8|q4_0|q4|int4))?"
-    m_kv = (
-        re.search(rf"(?:kv[\s_-]*(?:cache)?|cache[\s_-]*type(?:[\s_-]*[kv])?)\s*[:=：\s]\s*({kv_pat})\b", low)
-        or re.search(rf"\b({kv_pat})\s*kv(?:[\s_-]*cache)?\b", low)
-    )
-    if m_kv:
-        out["kv_cache"] = normalize_kv_cache(m_kv.group(1))
 
     m_ddr = re.search(r"\b(ddr[345]|lpddr5x?)\b", low)
     if m_ddr:
