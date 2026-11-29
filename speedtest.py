@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.36"
+CLIENT_VERSION = "0.3.37"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -3504,6 +3504,33 @@ def print_estimate_hint(interactive: bool) -> None:
             pass
 
 
+def flush_pending_input() -> int:
+    """丢弃测速期间误按、积压在终端输入缓冲里的按键（常见：等太久按了几下回车）。
+
+    否则这些回车会被测完后的「署名 / 备注」提问直接读走，看起来像没问就跳过了。返回丢弃的按键数（POSIX 上无法计数，返回 0）。
+    """
+    try:
+        if not sys.stdin.isatty():
+            return 0
+    except Exception:
+        return 0
+    dropped = 0
+    try:
+        if platform.system().lower().startswith("win"):
+            import msvcrt  # type: ignore
+
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+                dropped += 1
+        else:
+            import termios
+
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception:
+        pass
+    return dropped
+
+
 def _ask(prompt_text: str, default: str = "") -> str:
     suffix = f"（默认 {default}）" if default else ""
     try:
@@ -4578,6 +4605,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # In interactive mode (not dry-run / not --yes), allow optional nickname & tuning note before final JSON review
     if interactive and not args.dry_run and not args.yes and not nickname and not note:
+        flush_pending_input()
         in_nick = clean_public_text(_ask("天梯图公开署名（选填，≤20字，直接回车保持匿名）"), 20)
         if in_nick:
             payload["nickname"] = in_nick
@@ -4602,6 +4630,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if saved_path:
                 print(f"成绩已保存到 {saved_path}，之后可用 --resubmit 上传。", file=sys.stderr)
             return 0
+        flush_pending_input()
         try:
             ans = input("\n确认将这份实测成绩上传至 itbanana.com 速度天梯图？[Y/n，直接回车立即上榜]：").strip().lower()
         except (EOFError, KeyboardInterrupt):

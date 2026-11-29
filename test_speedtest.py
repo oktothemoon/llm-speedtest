@@ -1226,6 +1226,22 @@ class StrictModelMatchTests(unittest.TestCase):
         self.assertIsNone(speedtest.normalize_typed_model_id("  "))
 
 
+class FlushPendingInputTests(unittest.TestCase):
+    def test_windows_drops_buffered_keys(self):
+        import sys, types
+        keys = ["\r", "\r", "x"]
+        fake = types.SimpleNamespace(kbhit=lambda: bool(keys), getwch=lambda: keys.pop(0))
+        with mock.patch.dict(sys.modules, {"msvcrt": fake}), \
+             mock.patch.object(speedtest.platform, "system", return_value="Windows"), \
+             mock.patch.object(speedtest.sys.stdin, "isatty", return_value=True):
+            self.assertEqual(speedtest.flush_pending_input(), 3)
+        self.assertEqual(keys, [])
+
+    def test_non_tty_is_noop(self):
+        with mock.patch.object(speedtest.sys.stdin, "isatty", return_value=False):
+            self.assertEqual(speedtest.flush_pending_input(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
