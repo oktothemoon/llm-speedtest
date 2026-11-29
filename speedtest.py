@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.28"
+CLIENT_VERSION = "0.3.29"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -477,6 +477,10 @@ def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = N
     except Exception:
         port = None
     if endpoint and is_local_endpoint(endpoint):
+        # 服务自报的身份最可靠（/health 的 service、/v1/status 等），先看它
+        self_eng = probe_server(endpoint, model_name, api_key=api_key).get("engine")
+        if self_eng:
+            return self_eng
         proc_eng = _detect_local_process_engine(port)
         if proc_eng:
             return proc_eng
@@ -1774,9 +1778,28 @@ def _is_empty_models_payload(data: Any) -> bool:
     return False
 
 
-def discover_endpoint(api_key: Optional[str] = None) -> Tuple[str, List[str]]:
+# 最近一次自动扫描发现的全部本机推理服务：hits=[(endpoint, models)]，auth=[endpoint]（需要 API Key）
+LAST_DISCOVERY: Dict[str, Any] = {"hits": [], "auth": []}
+
+
+def _port_of(url: str) -> Optional[int]:
+    try:
+        return urllib.parse.urlparse(url).port
+    except Exception:
+        return None
+
+
+def discover_endpoint(
+    api_key: Optional[str] = None,
+    chooser: Optional[Callable[[List[Tuple[str, List[str]]], List[str]], Optional[str]]] = None,
+) -> Tuple[str, List[str]]:
+    """Scan common ports and local listening processes for OpenAI-compatible servers.
+
+    Every server found is kept in LAST_DISCOVERY (several engines may run at once and compete for VRAM/RAM).
+    With more than one and a chooser, the chooser picks; otherwise the first one (common ports first) is used.
+    A chooser may return an endpoint that needs an API key; AuthRequiredError is then raised for it."""
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    auth_cand: Optional[Tuple[str, int]] = None
+    auth_cands: List[Tuple[str, int]] = []
     empty_cand: Optional[str] = None
 
     def _probe_one(ep: str, timeout: float) -> Tuple[Optional[Tuple[str, List[str]]], Optional[Tuple[str, int]], Optional[str]]:
@@ -1789,7 +1812,7 @@ def discover_endpoint(api_key: Optional[str] = None) -> Tuple[str, List[str]]:
                 data = http_json(f"{cand}/models", headers=headers, timeout=timeout)
                 models = _extract_model_ids(data)
                 if models:
-                    return (cand, models), local_auth, local_empty
+                    return (cand, models), None, local_empty
                 if local_empty is None and _is_empty_models_payload(data):
                     local_empty = cand
             except urllib.error.HTTPError as e:
@@ -1797,38 +1820,62 @@ def discover_endpoint(api_key: Optional[str] = None) -> Tuple[str, List[str]]:
                     local_auth = (cand, e.code)
                 continue
             except Exception:
-                continue
+                continue   # 连不上、超时，或返回的不是 JSON（如桌面应用的网页前端）：都不是推理接口
         return None, local_auth, local_empty
 
-    def _probe_list(endpoints: List[str], timeout: float) -> Optional[Tuple[str, List[str]]]:
-        nonlocal auth_cand, empty_cand
+    def _probe_list(endpoints: List[str], timeout: float) -> List[Tuple[str, List[str]]]:
+        nonlocal empty_cand
+        found: List[Tuple[str, List[str]]] = []
         if not endpoints:
-            return None
+            return found
         workers = min(16, len(endpoints))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
             futures = [ex.submit(_probe_one, ep, timeout) for ep in endpoints]
             for fut in futures:
                 hit, l_auth, l_empty = fut.result()
                 if hit:
-                    return hit
-                if auth_cand is None and l_auth:
-                    auth_cand = l_auth
+                    found.append(hit)
+                elif l_auth:
+                    auth_cands.append(l_auth)
                 if empty_cand is None and l_empty:
                     empty_cand = l_empty
-        return None
+        return found
 
-    hit = _probe_list(COMMON_ENDPOINTS, timeout=1.2)
-    if hit:
-        return hit
-
+    hits = _probe_list(COMMON_ENDPOINTS, timeout=1.2)
     dynamic_eps = _discover_listening_endpoints(exclude_urls={e.rstrip("/") for e in COMMON_ENDPOINTS})
     if dynamic_eps:
-        hit = _probe_list(dynamic_eps, timeout=1.0)
-        if hit:
-            return hit
+        hits += _probe_list(dynamic_eps, timeout=1.0)
 
-    if auth_cand:
-        raise AuthRequiredError(auth_cand[0], auth_cand[1])
+    # 同一端口只保留一条（同一服务可能同时在 /v1 和根路径上应答，或同时监听多个地址）
+    seen_ports: set = set()
+    uniq_hits: List[Tuple[str, List[str]]] = []
+    for ep, models in hits:
+        port = _port_of(ep)
+        if port in seen_ports:
+            continue
+        seen_ports.add(port)
+        uniq_hits.append((ep, models))
+    uniq_auth: List[str] = []
+    for ep, _code in auth_cands:
+        port = _port_of(ep)
+        if port in seen_ports:
+            continue
+        seen_ports.add(port)
+        uniq_auth.append(ep)
+    LAST_DISCOVERY["hits"], LAST_DISCOVERY["auth"] = uniq_hits, uniq_auth
+
+    if uniq_hits and chooser and len(uniq_hits) + len(uniq_auth) > 1:
+        picked = chooser(uniq_hits, uniq_auth)
+        for ep, models in uniq_hits:
+            if ep == picked:
+                return ep, models
+        if picked in uniq_auth:
+            raise AuthRequiredError(picked, 401)
+    if uniq_hits:
+        return uniq_hits[0]
+
+    if uniq_auth:
+        raise AuthRequiredError(uniq_auth[0], 401)
     if empty_cand:
         raise RuntimeError(
             f"已发现本机服务 {empty_cand}，但当前未加载任何模型（/models 返回空列表），请先在客户端中加载并启动模型。"
@@ -1838,6 +1885,416 @@ def discover_endpoint(api_key: Optional[str] = None) -> Tuple[str, List[str]]:
         "  · 如果你使用的是 Strata / LM Studio 等桌面客户端，请确认已加载模型并开启本地 API 服务；\n"
         "  · 如果使用了自定义端口，可在下方直接输入端口号（如 8080 或 17880）。"
     )
+
+
+def other_running_services(chosen_endpoint: str) -> List[str]:
+    """Other local inference servers found by the last scan (they compete for VRAM / RAM and lower the scores)."""
+    chosen_port = _port_of(chosen_endpoint)
+    out: List[str] = []
+    for ep, _models in LAST_DISCOVERY.get("hits") or []:
+        if _port_of(ep) != chosen_port:
+            out.append(ep)
+    for ep in LAST_DISCOVERY.get("auth") or []:
+        if _port_of(ep) != chosen_port:
+            out.append(ep)
+    return out
+
+
+def describe_service(endpoint: str, models: List[str], api_key: Optional[str] = None) -> str:
+    rep = probe_server(endpoint, models[0] if models else "", api_key=api_key)
+    eng = rep.get("runtime") or rep.get("engine") or "未知引擎"
+    port = _port_of(endpoint)
+    first = models[0] if models else "?"
+    more = f" 等 {len(models)} 个模型" if len(models) > 1 else ""
+    return f"端口 {port} · {eng} · {first}{more}"
+
+
+def choose_service_interactive(hits: List[Tuple[str, List[str]]], auth: List[str]) -> Optional[str]:
+    """Let the person pick which of several running inference servers to test."""
+    rows: List[Tuple[str, str]] = [(ep, describe_service(ep, models)) for ep, models in hits]
+    rows += [(ep, f"端口 {_port_of(ep)} · 需要 API Key") for ep in auth]
+    print("\n◆ 本机发现多个推理服务，请选择要测速的那个：", file=sys.stderr)
+    for idx, (_ep, label) in enumerate(rows, 1):
+        print(f"   {idx}) {label}", file=sys.stderr)
+    pick = _ask_int("请输入编号", 1) or 1
+    return rows[min(max(1, pick), len(rows)) - 1][0]
+
+
+# ---------------------------------------------------------------------------
+# 推理服务「自报信息」探测：按一张声明式规则表，从引擎自己的接口读取引擎 / 版本 / 量化 / KV / 草稿器。
+# 规则只描述「去哪个本机地址、读哪个字段」，不写死任何引擎分支；引擎改了字段名，只需改规则表。
+# 规则表内置一份（与仓库里的 probe-rules.json 相同），启动时会尝试从天梯图服务端拉取最新版，拉不到就用内置的。
+# 远程规则只能发 GET 请求读本机接口（POST 仅限白名单里的只读查询接口），读到的值只在内存里解析，路径等原文从不上传。
+# ---------------------------------------------------------------------------
+DEFAULT_PROBE_RULES_URL = "https://itbanana.com/api/llm-speedtest/probe-rules"
+PROBE_RULES_VERSION = 1
+# 远程规则允许的 POST 接口（只读查询；绝不允许 /models/load、/api/pull 这类会改变服务状态的接口）
+_PROBE_POST_ALLOWED = ("/api/show",)
+_PROBE_FIELDS = ("runtime", "engine_version", "kv", "quant", "drafter", "model_hint")
+_PROBE_MAPS = ("str", "engine_text", "version_text", "drafter", "after_dot", "lmstudio")
+
+# 字段说明：
+#   field  要识别的项；runtime（具体服务，如 ollama / lmstudio / maya）最先确定，其余规则可用 only 限定在某些 runtime 上
+#   get / text / post  读取的本机路径（相对服务根地址，不带 /v1）；text 表示按纯文本读取（如 vLLM 的 Prometheus /metrics）
+#   key    JSON 字段路径，用点分隔；数字是数组下标，@model 表示数组里 id/name 等于当前模型的那一项
+#   has    要求这些字段都存在（用于凭特有字段认出某个服务）
+#   value  条件满足时直接取这个值；null  字段存在但为 null 时取这个值（如 SGLang 未开投机解码时 speculative_algorithm 为 null）
+#   contains / regex  text 规则：包含某段文字 / 用正则取第一个分组
+#   map    取值后的转换：engine_text / version_text / drafter / after_dot / lmstudio
+# 同一 field 按顺序取第一个有结果的规则，所以「更权威」的规则要放前面。
+BUILTIN_PROBE_RULES: Dict[str, Any] = {
+    "version": PROBE_RULES_VERSION,
+    "rules": [
+        # ---- runtime：具体是哪个服务（先认「自报身份」最明确的；Maya 的 /props 会自称 Strata，必须排在 /props 之前）
+        {"field": "runtime", "get": "/health", "key": "service", "map": "engine_text"},
+        {"field": "runtime", "get": "/v1/status", "key": "service", "map": "engine_text"},
+        {"field": "runtime", "get": "/health", "has": ["model_label", "mcp_tools"], "value": "maya"},
+        {"field": "runtime", "get": "/get_server_info", "has": ["speculative_algorithm"], "value": "sglang"},
+        {"field": "runtime", "get": "/server_info", "has": ["speculative_algorithm"], "value": "sglang"},
+        {"field": "runtime", "get": "/props", "key": "build_info", "map": "engine_text"},
+        {"field": "runtime", "get": "/api/v0/models", "key": "data.0.compatibility_type", "map": "lmstudio"},
+        {"field": "runtime", "get": "/api/version", "has": ["version"], "value": "ollama"},
+        {"field": "runtime", "text": "/metrics", "contains": "vllm:", "value": "vllm"},
+        # ---- engine_version
+        {"field": "engine_version", "only": ["maya"], "get": "/health", "key": "version"},
+        {"field": "engine_version", "get": "/metrics", "key": "engine.version"},
+        {"field": "engine_version", "only": ["sglang"], "get": "/get_server_info", "key": "version"},
+        {"field": "engine_version", "only": ["sglang"], "get": "/server_info", "key": "version"},
+        {"field": "engine_version", "only": ["vllm"], "get": "/version", "key": "version"},
+        {"field": "engine_version", "only": ["ollama"], "get": "/api/version", "key": "version"},
+        {"field": "engine_version", "get": "/props", "key": "build_info", "map": "version_text"},
+        # ---- kv：KV cache 精度
+        {"field": "kv", "get": "/metrics", "key": "engine.kv"},
+        {"field": "kv", "only": ["sglang"], "get": "/get_server_info", "key": "kv_cache_dtype"},
+        {"field": "kv", "only": ["sglang"], "get": "/server_info", "key": "kv_cache_dtype"},
+        {"field": "kv", "only": ["vllm"], "text": "/metrics", "regex": "cache_dtype=\"([^\"]+)\""},
+        # ---- quant：引擎自己报的量化（文件名里的 GSQ-RCO / UD- 前缀会在后面合并回来）
+        {"field": "quant", "get": "/metrics", "key": "engine.quant"},
+        {"field": "quant", "only": ["maya"], "get": "/health", "key": "model_label", "map": "after_dot"},
+        {"field": "quant", "only": ["sglang"], "get": "/get_server_info", "key": "quantization"},
+        {"field": "quant", "only": ["sglang"], "get": "/server_info", "key": "quantization"},
+        {"field": "quant", "only": ["lmstudio", "lmstudio-mlx"], "get": "/api/v0/models", "key": "data.@model.quantization"},
+        {"field": "quant", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
+         "key": "details.quantization_level"},
+        # ---- drafter：实际在跑的草稿器（MTP / DFlash2 / DSpark / EAGLE ...），off 表示没开
+        {"field": "drafter", "get": "/metrics", "key": "engine.drafting", "map": "drafter"},
+        {"field": "drafter", "get": "/metrics", "key": "engine.speculation", "map": "drafter"},
+        {"field": "drafter", "only": ["sglang"], "get": "/get_server_info", "key": "speculative_algorithm",
+         "map": "drafter", "null": "off"},
+        {"field": "drafter", "only": ["sglang"], "get": "/server_info", "key": "speculative_algorithm",
+         "map": "drafter", "null": "off"},
+        {"field": "drafter", "only": ["ollama"], "value": "off"},
+        # ---- model_hint：帮助匹配天梯图模型的名字（只在内存里用）
+        {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
+        {"field": "model_hint", "only": ["sglang"], "get": "/get_server_info", "key": "model_path"},
+        {"field": "model_hint", "only": ["sglang"], "get": "/server_info", "key": "model_path"},
+    ],
+}
+
+# runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio 沿用一直以来归入 llamacpp 的约定）
+_RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx"}
+_KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx")
+
+_PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
+_PROBE_RULES_SOURCE = "builtin"
+_PROBE_RESULT_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+_MISSING = object()
+
+
+def _valid_probe_path(p: Any) -> bool:
+    return isinstance(p, str) and p.startswith("/") and "://" not in p and ".." not in p and len(p) <= 64
+
+
+def sanitize_probe_rules(data: Any, allow_any_post: bool = False) -> Optional[Dict[str, Any]]:
+    """Validate a (possibly remote) rule table. Unknown or unsafe rules are dropped; None when unusable."""
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+        return None
+    try:
+        if int(data.get("version") or 0) != PROBE_RULES_VERSION:
+            return None
+    except (TypeError, ValueError):
+        return None
+    rules: List[Dict[str, Any]] = []
+    for r in data["rules"][:200]:
+        if not isinstance(r, dict) or r.get("field") not in _PROBE_FIELDS:
+            continue
+        if r.get("map") is not None and r.get("map") not in _PROBE_MAPS:
+            continue
+        srcs = [k for k in ("get", "text", "post") if k in r]
+        if len(srcs) > 1:
+            continue
+        if srcs:
+            path = r[srcs[0]]
+            if not _valid_probe_path(path):
+                continue
+            if srcs[0] == "post" and not allow_any_post and path not in _PROBE_POST_ALLOWED:
+                continue
+        elif "value" not in r:
+            continue
+        if "only" in r and not (isinstance(r["only"], list) and all(isinstance(x, str) for x in r["only"])):
+            continue
+        rules.append(r)
+    return {"version": PROBE_RULES_VERSION, "rules": rules} if rules else None
+
+
+def load_probe_rules() -> Dict[str, Any]:
+    """Built-in rules, replaced by the leaderboard server's copy when it can be fetched (once per process).
+
+    LLM_SPEEDTEST_PROBE_RULES=builtin keeps the built-in table; =<url> fetches from another address."""
+    global _PROBE_RULES_CACHE, _PROBE_RULES_SOURCE
+    if _PROBE_RULES_CACHE is not None:
+        return _PROBE_RULES_CACHE
+    rules = BUILTIN_PROBE_RULES
+    source = "builtin"
+    url = os.environ.get("LLM_SPEEDTEST_PROBE_RULES", "").strip() or DEFAULT_PROBE_RULES_URL
+    if url.lower() != "builtin" and url.lower().startswith(("http://", "https://")):
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+            with _urlopen(req, timeout=2.0) as resp:
+                remote = sanitize_probe_rules(json.loads(resp.read(512 * 1024).decode("utf-8")))
+            if remote:
+                rules, source = remote, "remote"
+        except Exception:
+            pass
+    _PROBE_RULES_CACHE, _PROBE_RULES_SOURCE = rules, source
+    return rules
+
+
+def _dig(obj: Any, path: str, model: str = "") -> Any:
+    cur = obj
+    for part in path.split("."):
+        if isinstance(cur, dict):
+            if part not in cur:
+                return _MISSING
+            cur = cur[part]
+        elif isinstance(cur, list):
+            if part == "@model":
+                hit = _MISSING
+                for item in cur:
+                    if isinstance(item, dict) and model and any(
+                        str(item.get(k) or "") == model for k in ("id", "name", "model", "path")
+                    ):
+                        hit = item
+                        break
+                if hit is _MISSING:
+                    return _MISSING
+                cur = hit
+            elif part.isdigit() and int(part) < len(cur):
+                cur = cur[int(part)]
+            else:
+                return _MISSING
+        else:
+            return _MISSING
+    return cur
+
+
+def normalize_drafter(val: Any) -> Optional[str]:
+    """Normalize a drafter / speculative-decoding report to mtp / dflash2 / dspark / eagle / lookup / draft / off."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return None if val else "off"
+    if isinstance(val, (list, tuple)):
+        names = [n for n in (normalize_drafter(x) for x in val) if n and n != "off"]
+        seen: List[str] = []
+        for n in names:
+            for p in n.split("+"):
+                if p not in seen:
+                    seen.append(p)
+        return "+".join(seen) if seen else "off"
+    s = str(val).strip().lower()
+    if s in ("", "off", "none", "no", "false", "0", "disabled", "null"):
+        return "off"
+    aliases = {
+        "mtp": "mtp", "nextn": "mtp", "deepseek_mtp": "mtp",
+        "dflash": "dflash2", "dflash2": "dflash2", "dspark": "dspark", "dfly2": "dfly2",
+        "lookup": "lookup", "ngram": "lookup", "prompt_lookup": "lookup", "suffix": "lookup",
+        "eagle": "eagle", "eagle3": "eagle", "medusa": "medusa",
+        "draft": "draft", "draft_model": "draft", "standalone": "draft",
+    }
+    if s in aliases:
+        return aliases[s]
+    if "+" in s:
+        return normalize_drafter(s.split("+"))
+    cleaned = re.sub(r"[^a-z0-9_-]", "", s)[:24]
+    return cleaned or None
+
+
+def _apply_probe_map(name: Optional[str], v: Any) -> Any:
+    if name == "drafter":
+        return normalize_drafter(v)
+    if isinstance(v, (dict, list)):
+        return None
+    s = str(v).strip()
+    if not s:
+        return None
+    if name == "engine_text":
+        return infer_engine_from_text(s)
+    if name == "version_text":
+        m = re.search(r"\bv?(\d+\.\d+(?:\.\d+)*)\b", s) or re.search(r"\b(b\d{3,})\b", s)
+        return m.group(1) if m else None
+    if name == "after_dot":
+        tail = re.split(r"\s*[·•|]\s*", s)[-1].strip()
+        return tail if tail and tail != s else None
+    if name == "lmstudio":
+        return "lmstudio-mlx" if "mlx" in s.lower() else "lmstudio"
+    return s[:64]
+
+
+def probe_server(endpoint: str, model_name: str = "", api_key: Optional[str] = None,
+                 refresh: bool = False) -> Dict[str, Any]:
+    """Read what a LOCAL inference server says about itself, following the probe rule table.
+
+    Returns {"runtime", "engine", "engine_version", "kv", "quant", "drafter", "model_hint", "sources"} with only
+    the fields that were found. Values are parsed in memory; nothing here is ever uploaded as raw text."""
+    if not endpoint or not is_local_endpoint(endpoint):
+        return {}
+    ep = endpoint.rstrip("/")
+    key = (ep, model_name or "", api_key or "")
+    if not refresh and key in _PROBE_RESULT_CACHE:
+        return _PROBE_RESULT_CACHE[key]
+    root = re.sub(r"/v1$", "", ep, flags=re.IGNORECASE)
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    bodies: Dict[Tuple[str, str], Optional[str]] = {}
+
+    def _req_key(rule: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        for kind in ("get", "text", "post"):
+            if kind in rule:
+                return ("POST" if kind == "post" else "GET", rule[kind])
+        return None
+
+    def _fetch(rk: Tuple[str, str], rule: Dict[str, Any]) -> Optional[str]:
+        method, path = rk
+        data = None
+        hdrs = dict(headers)
+        if method == "POST":
+            body = json.loads(json.dumps(rule.get("body") or {}).replace("{model}", model_name or ""))
+            data = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(f"{root}{path}", data=data, headers=hdrs, method=method)
+                with _urlopen(req, timeout=1.5) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        return None
+                    return resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore")
+            except urllib.error.HTTPError:
+                return None          # 404 / 401 等：这个服务没有该接口
+            except Exception:
+                # 连接被拒或重置（小型服务的连接队列很短，并发探测时偶尔挤不进去）：稍等再试一次
+                if attempt == 0:
+                    time.sleep(0.15)
+        return None
+
+    def _prefetch(rules: List[Dict[str, Any]]) -> None:
+        todo: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for r in rules:
+            rk = _req_key(r)
+            if rk and rk not in bodies and rk not in todo:
+                todo[rk] = r
+        if not todo:
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
+            futs = {rk: ex.submit(_fetch, rk, r) for rk, r in todo.items()}
+            for rk, fut in futs.items():
+                bodies[rk] = fut.result()
+
+    def _eval(rule: Dict[str, Any]) -> Any:
+        rk = _req_key(rule)
+        if rk is None:
+            return rule.get("value")
+        raw = bodies.get(rk)
+        if raw is None:
+            return None
+        if "text" in rule:
+            if "contains" in rule:
+                return rule.get("value") if str(rule["contains"]) in raw else None
+            if "regex" in rule:
+                try:
+                    m = re.search(str(rule["regex"]), raw)
+                except re.error:
+                    return None
+                return _apply_probe_map(rule.get("map"), m.group(1)) if m and m.groups() else None
+            return None
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            return None   # HTML 页面（如桌面应用的前端）或其它非 JSON：说明这不是要找的接口
+        if not isinstance(obj, (dict, list)):
+            return None
+        if rule.get("has"):
+            if not isinstance(obj, dict) or not all(k in obj for k in rule["has"]):
+                return None
+            if "key" not in rule:
+                return rule.get("value")
+        if "key" in rule:
+            v = _dig(obj, str(rule["key"]), model_name or "")
+            if v is _MISSING:
+                return None
+            if v is None:
+                return rule.get("null")
+            if "value" in rule:
+                return rule["value"]
+            return _apply_probe_map(rule.get("map"), v)
+        return rule.get("value")
+
+    rules = load_probe_rules().get("rules") or []
+    out: Dict[str, Any] = {}
+    sources: Dict[str, str] = {}
+
+    def _src(rule: Dict[str, Any]) -> str:
+        rk = _req_key(rule)
+        if not rk:
+            return "rule"
+        return f"{rk[1]}" + (f" {rule['key']}" if rule.get("key") else "")
+
+    rt_rules = [r for r in rules if r.get("field") == "runtime"]
+    _prefetch(rt_rules)
+    for r in rt_rules:
+        v = _eval(r)
+        if v:
+            out["runtime"] = str(v)
+            sources["engine"] = _src(r)
+            break
+    runtime = out.get("runtime")
+    other = [r for r in rules if r.get("field") != "runtime" and (not r.get("only") or (runtime in r["only"]))]
+    _prefetch(other)
+    for r in other:
+        f = r["field"]
+        if f in out:
+            continue
+        v = _eval(r)
+        if v is None or v == "":
+            continue
+        if f == "kv":
+            v = normalize_kv_cache(str(v)) if str(v).strip().lower() not in ("auto", "none", "default") else None
+            if not v:
+                continue
+        out[f] = v
+        sources[f] = _src(r)
+    if runtime:
+        eng = _RUNTIME_TO_ENGINE.get(runtime, runtime)
+        if eng in _KNOWN_ENGINES:
+            out["engine"] = eng
+    if sources:
+        out["sources"] = sources
+    _PROBE_RESULT_CACHE[key] = out
+    return out
+
+
+def quick_draft_check(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[bool]:
+    """One short request to see whether the server reports speculative drafts (llama.cpp-style timings.draft_n).
+
+    True: drafts were reported (MTP / speculative decoding is on). None: not reported (unknown - some engines only
+    report drafts when they are on, others never do)."""
+    try:
+        r = run_single_completion(endpoint, model_name, "Count from 1 to 80, separated by spaces.", 64,
+                                  api_key=api_key, timeout=60.0)
+    except Exception:
+        return None
+    return True if r.get("draft_n") else None
 
 
 def fetch_models(endpoint: str, api_key: Optional[str] = None) -> List[str]:
@@ -1859,6 +2316,12 @@ def detect_server_model_id(endpoint: str, model_name: str, api_key: Optional[str
     if mid:
         return mid
     if endpoint and is_local_endpoint(endpoint):
+        hint = probe_server(endpoint, model_name, api_key=api_key).get("model_hint")
+        if isinstance(hint, str) and hint:
+            for cand in [hint.split("·")[0].strip()] + _model_path_candidates(hint):
+                mid = map_model_id(cand)
+                if mid:
+                    return mid
         ep = endpoint.rstrip("/")
         root = re.sub(r"/v1$", "", ep, flags=re.IGNORECASE)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -1914,6 +2377,11 @@ def resolve_model_raw(
         return raw
 
     if endpoint and is_local_endpoint(endpoint):
+        hint = probe_server(endpoint, model_name, api_key=api_key).get("model_hint")
+        if isinstance(hint, str) and hint:
+            head = hint.split("·")[0].strip()          # Maya: "GLM-5.3-Flash · Maya-S24" -> 模型名部分
+            if head and map_model_id(head) and "/" not in head and "\\" not in head:
+                return head
         ep = endpoint.rstrip("/")
         root = re.sub(r"/v1$", "", ep, flags=re.IGNORECASE)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -1964,11 +2432,33 @@ def strata_gsq_default(quant: Optional[str], engine: Optional[str]) -> Optional[
     return quant
 
 
+def merge_quant(name_q: Optional[str], self_q: Optional[str]) -> Optional[str]:
+    """Combine the quant parsed from the model/file name with the one the engine reports.
+
+    The engine's own report wins, except that the file name may carry a prefix the engine leaves out
+    (Basalt reports "IQ3_XXS" for a "...GSQ-RCO-IQ3_XXS.gguf" file -> "GSQ-RCO IQ3_XXS")."""
+    if not self_q:
+        return name_q
+    sq = infer_quant(self_q) or str(self_q).strip()[:32]
+    if name_q and name_q != sq and name_q.upper().replace("-", " ").endswith(sq.upper().replace("-", " ")):
+        return name_q
+    return sq or name_q
+
+
 def detect_server_quant(
     endpoint: str, model_name: str, api_key: Optional[str] = None, engine: Optional[str] = None,
 ) -> Optional[str]:
-    """Best-effort quant detection: checks model_name first, then enriches from local /props filename in memory ONLY (path is never stored or uploaded).
-    Without a filename to go on, Strata's official short names default to the GSQ-RCO build."""
+    """Best-effort quant detection: the engine's own report merged with the model / file name (local /props
+    filename read in memory ONLY; the path is never stored or uploaded). Without a filename to go on,
+    Strata's official short names default to the GSQ-RCO build."""
+    rep = probe_server(endpoint, model_name, api_key=api_key) if endpoint else {}
+    name_q = _detect_quant_from_names(endpoint, model_name, api_key=api_key, engine=engine or rep.get("engine"))
+    return merge_quant(name_q, rep.get("quant"))
+
+
+def _detect_quant_from_names(
+    endpoint: str, model_name: str, api_key: Optional[str] = None, engine: Optional[str] = None,
+) -> Optional[str]:
     q_from_name = infer_quant(model_name)
     if q_from_name and (q_from_name.startswith("GSQ-RCO") or q_from_name.startswith("UD-")):
         return q_from_name
@@ -2352,7 +2842,90 @@ def _draft_stats(timings: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # 默认开启 MTP、且 MTP 开关对成绩影响极大的引擎：必须记录 MTP 状态，天梯图才能分开排
-MTP_SENSITIVE_ENGINES = ("strata", "basalt")
+MTP_SENSITIVE_ENGINES = ("strata", "basalt", "maya")
+
+
+def _detected_from(args: Any) -> Dict[str, str]:
+    d = getattr(args, "detected_from", None)
+    if not isinstance(d, dict):
+        d = {}
+        try:
+            setattr(args, "detected_from", d)
+        except Exception:
+            pass
+    return d
+
+
+def apply_self_report(args: Any, endpoint: str, model_name: str) -> Dict[str, Any]:
+    """Fill engine / engine_version / kv_cache / quant / drafter / mtp from the server's own report.
+
+    Anything the user gave on the command line (or in a note) is kept and marked as "user"; only empty
+    fields are filled. Records where each value came from in args.detected_from."""
+    api_key = getattr(args, "api_key", None)
+    rep = probe_server(endpoint, model_name, api_key=api_key) if endpoint else {}
+    src = rep.get("sources") or {}
+    det = _detected_from(args)
+    for attr, field in (("engine", "engine"), ("engine_version", "engine_version"), ("kv_cache", "kv"),
+                        ("quant", "quant")):
+        if getattr(args, attr, None):
+            det.setdefault(field, "user")
+        elif field == "engine":
+            eng = infer_engine_auto(endpoint, model_name, api_key=api_key)
+            if eng:
+                args.engine = eng
+                det["engine"] = f"server:{src['engine']}" if rep.get("engine") == eng and src.get("engine") else "guess"
+        elif field == "quant":
+            q = detect_server_quant(endpoint, model_name, api_key=api_key, engine=args.engine)
+            if q:
+                args.quant = q
+                det["quant"] = f"server:{src['quant']}" if rep.get("quant") else "name"
+        elif rep.get(field):
+            setattr(args, attr, rep[field])
+            det[field] = f"server:{src.get(field, '?')}"
+    drafter = normalize_drafter(getattr(args, "drafter", None))
+    if drafter:
+        args.drafter = drafter
+        det["drafter"] = "user"
+    elif getattr(args, "mtp", None) is None and rep.get("drafter"):
+        args.drafter = rep["drafter"]
+        det["drafter"] = f"server:{src.get('drafter', '?')}"
+    if getattr(args, "mtp", None) is not None:
+        det.setdefault("mtp", "user")
+    elif getattr(args, "drafter", None):
+        args.mtp = "false" if args.drafter == "off" else "true"
+        det["mtp"] = det.get("drafter", "server")
+    return rep
+
+
+def build_detected_from(args: Any) -> Optional[Dict[str, str]]:
+    """Where each software field came from, for the leaderboard to tell confirmed values from guesses:
+    server (the engine's own report) / timings (draft stats seen while testing) / name (model or file name) /
+    guess (weak signals such as the port) / user (typed by the person)."""
+    det = _detected_from(args)
+    out: Dict[str, str] = {}
+    for field in ("engine", "engine_version", "quant", "kv", "mtp"):
+        v = det.get(field)
+        if field == "mtp" and not v:
+            v = det.get("drafter")
+        if not v:
+            continue
+        kind = str(v).split(":", 1)[0]
+        out[field] = kind if kind in ("server", "timings", "name", "guess", "user") else "guess"
+    return out or None
+
+
+def describe_mtp(args: Any) -> str:
+    """Human-readable MTP / drafter state for the summary lines."""
+    names = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark", "dfly2": "DFly2", "eagle": "EAGLE",
+             "lookup": "Lookup", "draft": "草稿模型", "medusa": "Medusa"}
+    d = getattr(args, "drafter", None)
+    if getattr(args, "mtp", None) == "false" or d == "off":
+        return "关闭"
+    if d:
+        return "开启（" + " + ".join(names.get(p, p) for p in d.split("+")) + "）"
+    if getattr(args, "mtp", None) == "true":
+        return "开启"
+    return "未知"
 
 
 def infer_mtp_from_results(results: List[Dict[str, Any]]) -> Optional[bool]:
@@ -2619,7 +3192,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--engine-version", help="推理引擎版本号（例如 0.2.15）")
     p.add_argument("--backend", help="计算后端（cuda / rocm / vulkan / metal）")
     p.add_argument("--kv-cache", help="KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）")
-    p.add_argument("--mtp", choices=["true", "false"], help="是否开启 MTP / 推测解码")
+    p.add_argument("--mtp", choices=["true", "false"], help="是否开启 MTP / 推测解码（不填则自动识别）")
+    p.add_argument("--drafter", help="实际使用的草稿器（mtp / dflash2 / dspark / eagle / lookup / off；不填则自动识别）")
     p.add_argument("--ctx-limit", type=int, help="服务端配置的最大上下文长度（例如 131072；不填则自动探测）")
     p.add_argument("--fit", choices=["gpu", "hybrid"], help="模型加载方式：gpu（全显存）或 hybrid（显存+内存）")
 
@@ -2793,8 +3367,16 @@ def _apply_parsed(args: argparse.Namespace, hw: Optional[Dict[str, Any]], parsed
             args.quant = f"UD-{base_q}"
     if parsed.get("kv_cache") and not args.kv_cache:
         args.kv_cache = parsed["kv_cache"]
+        _detected_from(args)["kv"] = "user"
     if parsed.get("mtp") is not None and args.mtp is None:
         args.mtp = parsed["mtp"]
+        _detected_from(args)["mtp"] = "user"
+        if parsed["mtp"] == "false":
+            args.drafter = "off"
+    if parsed.get("engine") and args.engine == parsed["engine"]:
+        _detected_from(args)["engine"] = "user"
+    if parsed.get("quant") or parsed.get("quant_prefix"):
+        _detected_from(args)["quant"] = "user"
 
 
 def print_welcome_banner() -> None:
@@ -3040,10 +3622,7 @@ def run_interactive_wizard(
     else:
         model_name = models[0]
 
-    if not args.engine:
-        args.engine = infer_engine_auto(endpoint, model_name, api_key=args.api_key)
-    if not args.quant:
-        args.quant = detect_server_quant(endpoint, model_name, api_key=args.api_key, engine=args.engine)
+    apply_self_report(args, endpoint, model_name)
     if not args.model_id:
         args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
     if not args.model_id:
@@ -3072,16 +3651,34 @@ def run_interactive_wizard(
     vram_part = f" {hw['vram_gb']}GB" if hw.get("vram_gb") and str(hw["vram_gb"]) not in str(hw.get("hw_raw", "")) else ""
     ram_part = f" + 内存 {hw['ram_gb']}GB" if hw.get("ram_gb") else ""
     ddr_part = f" {hw['ram_type']}" if hw.get("ram_type") else ""
-    eng_part = f" | 引擎: {args.engine}" if args.engine else ""
+    ver = getattr(args, "engine_version", None)
+    eng_part = f" | 引擎: {args.engine}{' ' + str(ver) if ver else ''}" if args.engine else ""
     q_part = f" | 量化: {guessed_q}" if guessed_q else ""
     kv_part = f" | KV: {normalize_kv_cache(args.kv_cache)}" if args.kv_cache else ""
+    sensitive = (args.engine or "").lower() in MTP_SENSITIVE_ENGINES
+    # MTP 对成绩影响大的引擎：服务端没报草稿器时，先发一个很短的请求看它会不会回传草稿统计，仍不确定才问用户
+    if args.mtp is None and sensitive:
+        print("▸ 正在确认 MTP / 推测解码是否开启（发送一个很短的请求）...", file=sys.stderr)
+        if quick_draft_check(endpoint, model_name, api_key=args.api_key):
+            args.mtp = "true"
+            _detected_from(args)["mtp"] = "timings"
+    mtp_part = f" | MTP: {describe_mtp(args)}" if args.mtp is not None or getattr(args, "drafter", None) else ""
     lim_part = f"（服务上限 ≈{format_ctx_label(detected_ctx_limit)}，超限档位自动跳过）" if detected_ctx_limit else ""
     hw_label = f"{format_gpu_mix(hw['gpu_mix'])}（混搭）" if hw.get("gpu_mix") else f"{hw['hw_raw'] + vram_part} ×{hw['gpu_count']}"
     print(
         f"\n◆ 即将测速：{_c(hw_label, '1')}{ram_part}{ddr_part}"
-        f" | 模型: {_c(model_name, '1')}{q_part}{eng_part}{kv_part}",
+        f" | 模型: {_c(model_name, '1')}{q_part}{eng_part}{kv_part}{mtp_part}",
         file=sys.stderr,
     )
+    auto = [k for k, v in _detected_from(args).items() if str(v).startswith(("server:", "timings"))]
+    if auto:
+        labels = {"engine": "引擎", "engine_version": "版本", "kv": "KV", "quant": "量化", "drafter": "MTP",
+                  "mtp": "MTP"}
+        shown = []
+        for k in auto:
+            if labels.get(k) and labels[k] not in shown:
+                shown.append(labels[k])
+        print(f"  （{'、'.join(shown)} 由推理服务自报，自动识别）", file=sys.stderr)
     print(f"▸ 测速上下文档位：{ctx_str}{lim_part}", file=sys.stderr)
 
     missing = []
@@ -3091,12 +3688,15 @@ def run_interactive_wizard(
         missing.append("KV如 kv int8/q8_0/fp8/f16")
     if hw.get("kind") == "gpu" and not hw.get("ram_type"):
         missing.append("内存如 DDR4/DDR5 双通道")
-    if args.mtp is None and (args.engine or "").lower() in MTP_SENSITIVE_ENGINES:
-        ans = _ask(f"{args.engine} 默认开启 MTP，开关对生成速度影响很大。本次是否开启了 MTP？[y=开启 / n=关闭 / 回车=不确定]").lower()
+    if args.mtp is None and sensitive:
+        ans = _ask(f"{args.engine} 没有报告 MTP 状态，开关对生成速度影响很大。本次是否开启了 MTP？[y=开启 / n=关闭 / 回车=不确定]").lower()
         if ans in ("y", "yes", "1", "开", "开启", "是"):
             args.mtp = "true"
+            _detected_from(args)["mtp"] = "user"
         elif ans in ("n", "no", "0", "关", "关闭", "否"):
             args.mtp = "false"
+            args.drafter = "off"
+            _detected_from(args)["mtp"] = "user"
     if args.mtp is None:
         missing.append("开MTP/不开MTP")
     if missing:
@@ -3119,9 +3719,13 @@ def print_summary(payload: Dict[str, Any]) -> None:
         else ""
     )
     kv_str = f" | KV Cache：{sw['kv_cache']}" if sw.get("kv_cache") else ""
+    ver_str = f" {sw['engine_version']}" if sw.get("engine_version") else ""
+    mtp_desc = describe_mtp(argparse.Namespace(mtp=("true" if sw.get("mtp") else "false") if sw.get("mtp") is not None else None,
+                                               drafter=sw.get("drafter")))
+    mtp_str = f" | MTP：{mtp_desc}" if mtp_desc != "未知" else ""
     lines = [
         f"  ◆ 本机硬件：{hw['hw_raw']}{vram_str} ×{hw['gpu_count']}{cpu_str} · 内存 {ram_str} · {hw.get('os') or ''}",
-        f"  ◆ 测试模型：{mdl['model_raw']} | 量化：{mdl.get('quant') or '未填'} | 引擎：{sw.get('engine') or '未填'}{kv_str}",
+        f"  ◆ 测试模型：{mdl['model_raw']} | 量化：{mdl.get('quant') or '未填'} | 引擎：{sw.get('engine') or '未填'}{ver_str}{kv_str}{mtp_str}",
     ]
     if payload.get("nickname") or payload.get("note"):
         meta_parts = []
@@ -3561,6 +4165,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args.gen_tokens = max(16, min(4096, int(args.gen_tokens or 256)))
 
     # 2. Discover or resolve local-only endpoint
+    LAST_DISCOVERY["hits"], LAST_DISCOVERY["auth"] = [], []
     if args.endpoint:
         try:
             endpoint, models = resolve_endpoint(args.endpoint, api_key=args.api_key, explicit_model=args.model)
@@ -3582,7 +4187,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         print("▸ 正在扫描本机推理服务...", file=sys.stderr)
         try:
-            endpoint, models = discover_endpoint(api_key=args.api_key)
+            endpoint, models = discover_endpoint(
+                api_key=args.api_key, chooser=choose_service_interactive if interactive and not args.model else None
+            )
         except AuthRequiredError as e_auth:
             if not interactive:
                 print(_c(f"\n✗ {e_auth}", "1;31"), file=sys.stderr)
@@ -3621,6 +4228,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(_c(f"\n✗ {LOCAL_ONLY_ERR}", "1;31"), file=sys.stderr)
         return 2
 
+    others = other_running_services(endpoint) if not args.endpoint else []   # 只有本次自动扫描过才知道其它服务
+    if others:
+        ports = "、".join(str(_port_of(e)) for e in others)
+        print(
+            _c(f"! 本机还有其它推理服务在运行（端口 {ports}），它们会占用显存 / 内存，测出的速度可能偏低；"
+               f"想要成绩准确，建议先关掉它们再测。", "33"),
+            file=sys.stderr,
+        )
+
     detected_ctx_limit = detect_server_ctx_limit(endpoint, api_key=args.api_key)
     effective_ctx_limit = args.ctx_limit or detected_ctx_limit
     ctx_lim_hint = f" · 上下文上限 {effective_ctx_limit}" if effective_ctx_limit else ""
@@ -3643,12 +4259,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 _c(f"  ! 服务上加载了 {len(models)} 个模型，默认测第一个；如需测其它模型（{others}）请加 --model <模型名>", "33"),
                 file=sys.stderr,
             )
-        if not args.engine:
-            args.engine = infer_engine_auto(endpoint, model_name, api_key=args.api_key)
-        if not args.quant:
-            args.quant = detect_server_quant(endpoint, model_name, api_key=args.api_key, engine=args.engine)
+        apply_self_report(args, endpoint, model_name)
         if not args.model_id:
             args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
+        print(
+            f"▸ 识别结果：引擎 {args.engine or '未知'}"
+            + (f" {args.engine_version}" if getattr(args, "engine_version", None) else "")
+            + f" | 量化 {args.quant or '未知'} | KV {normalize_kv_cache(args.kv_cache) or '未知'}"
+            + f" | MTP {describe_mtp(args)}",
+            file=sys.stderr,
+        )
 
     results = run_benchmark_tiers(
         endpoint,
@@ -3665,8 +4285,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(_c("✗ 所有上下文档位均未能完成测速，请检查服务端上下文上限设置。", "1;31"), file=sys.stderr)
         return 1
 
-    if args.mtp is None and infer_mtp_from_results(results):
+    saw_drafts = infer_mtp_from_results(results)
+    if saw_drafts and getattr(args, "drafter", None) == "off" and _detected_from(args).get("drafter", "").startswith("server:"):
+        # 服务端说没开草稿器，实测却有草稿统计：以实测为准
+        args.drafter = None
         args.mtp = "true"
+        _detected_from(args)["mtp"] = "timings"
+        _detected_from(args).pop("drafter", None)
+        print(_c("! 推理服务报告未开启草稿器，但实测返回了草稿统计，已按实测记为「开启 MTP / 推测解码」。", "33"), file=sys.stderr)
+    elif args.mtp is None and saw_drafts:
+        args.mtp = "true"
+        _detected_from(args)["mtp"] = "timings"
         print("▸ 推理服务返回了 MTP / 推测解码草稿统计，已自动记为「开启 MTP」。", file=sys.stderr)
     if args.mtp is None and (args.engine or "").lower() in MTP_SENSITIVE_ENGINES:
         print(
@@ -3689,7 +4318,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "backend": args.backend,
             "kv_cache": normalize_kv_cache(args.kv_cache),
             "mtp": True if args.mtp == "true" else (False if args.mtp == "false" else None),
+            "drafter": normalize_drafter(getattr(args, "drafter", None)),
             "ctx_limit": effective_ctx_limit,
+            "detected_from": build_detected_from(args),
         },
         "model": {
             "model_id": resolved_model_id,

@@ -534,6 +534,18 @@ function applyDetectedModelId(modelId, rawName) {{
   }}
 }}
 
+function applyGuesses(res) {{
+  if (res.guessed_kv && !$('kv-select').value) {{
+    const sel = $('kv-select');
+    if (![...sel.options].some((o) => o.value === res.guessed_kv)) {{
+      const o = document.createElement('option'); o.value = res.guessed_kv; o.textContent = res.guessed_kv.toUpperCase();
+      sel.appendChild(o);
+    }}
+    sel.value = res.guessed_kv;
+  }}
+  if (res.guessed_mtp && mtpVal === '') setMtp(res.guessed_mtp);
+}}
+
 function setModels(models, guessedEngine, guessedQuant, detectedModelId) {{
   const sel = $('model-select');
   sel.innerHTML = '';
@@ -555,6 +567,7 @@ async function probe(rawEndpoint) {{
     $('local-endpoint').value = res.endpoint;
     setLbModels(res.leaderboard_models);
     setModels(res.models, res.guessed_engine, res.guessed_quant, res.detected_model_id);
+    applyGuesses(res);
     $('conn-badge').textContent = '已连接 · ' + res.models.length + ' 个模型';
   }} catch (e) {{
     $('conn-badge').textContent = '未连接';
@@ -576,6 +589,7 @@ async function init() {{
     if (data.local_endpoint) {{
       $('local-endpoint').value = data.local_endpoint;
       setModels(data.local_models, data.guessed_engine, data.guessed_quant, data.detected_model_id);
+      applyGuesses(data);
       $('conn-badge').textContent = '已自动连上本机服务';
     }} else {{
       $('conn-badge').textContent = '未检测到本机服务（请先启动服务或填端口后点重新检测）';
@@ -623,7 +637,7 @@ $('btn-run').onclick = async () => {{
     return;
   }}
   const engVal = $('engine-select').value;
-  if ((engVal === 'strata' || engVal === 'basalt') && mtpVal === '') {{
+  if (['strata', 'basalt', 'maya'].includes(engVal) && mtpVal === '') {{
     alert(engVal + ' 默认开启 MTP，开关对生成速度影响很大，请先选择本次是否开启了 MTP');
     return;
   }}
@@ -978,6 +992,19 @@ init();
 """
 
 
+def _self_report_guess(st_module: Any, endpoint: str, model: str, api_key: Optional[str]) -> Dict[str, Any]:
+    """KV cache and MTP state as the server reports them, to pre-fill the form (empty when unknown)."""
+    if not endpoint or not hasattr(st_module, "probe_server"):
+        return {}
+    rep = st_module.probe_server(endpoint, model, api_key=api_key)
+    out: Dict[str, Any] = {}
+    if rep.get("kv"):
+        out["guessed_kv"] = rep["kv"]
+    if rep.get("drafter"):
+        out["guessed_mtp"] = "false" if rep["drafter"] == "off" else "true"
+    return out
+
+
 def create_ui_server(
     st_module: Any,
     submit_url: str,
@@ -1044,8 +1071,18 @@ def create_ui_server(
             picked_mid = (cfg.get("model_id") or "").strip()
             detected_mid = picked_mid if picked_mid in known_ids else st_module.detect_server_model_id(endpoint, model, api_key=api_key)
             resolved_model_raw = st_module.resolve_model_raw(endpoint, model, model_id=detected_mid, api_key=api_key)
-            detected_engine = cfg.get("engine") or st_module.infer_engine_auto(endpoint, model, api_key=api_key)
-            detected_quant = cfg.get("quant") or st_module.detect_server_quant(endpoint, model, api_key=api_key, engine=detected_engine)
+            import argparse as _ap
+            sw_args = _ap.Namespace(
+                api_key=api_key, engine=cfg.get("engine") or None, engine_version=None,
+                kv_cache=cfg.get("kv_cache") or None, quant=cfg.get("quant") or None, drafter=None,
+                mtp=None if cfg.get("mtp") is None else ("true" if cfg.get("mtp") else "false"),
+            )
+            st_module.apply_self_report(sw_args, endpoint, model)
+            if sw_args.mtp is None and st_module.infer_mtp_from_results(results):
+                sw_args.mtp = "true"
+                st_module._detected_from(sw_args)["mtp"] = "timings"
+            detected_engine = sw_args.engine
+            detected_quant = sw_args.quant
             payload = {
                 "schema_version": st_module.SCHEMA_VERSION,
                 "client_version": st_module.CLIENT_VERSION,
@@ -1053,11 +1090,13 @@ def create_ui_server(
                 "hardware": hw,
                 "software": {
                     "engine": detected_engine,
-                    "engine_version": None,
+                    "engine_version": sw_args.engine_version,
                     "backend": None,
-                    "kv_cache": st_module.normalize_kv_cache(cfg.get("kv_cache")),
-                    "mtp": cfg.get("mtp") if cfg.get("mtp") is not None else st_module.infer_mtp_from_results(results),
+                    "kv_cache": st_module.normalize_kv_cache(sw_args.kv_cache),
+                    "mtp": True if sw_args.mtp == "true" else (False if sw_args.mtp == "false" else None),
+                    "drafter": st_module.normalize_drafter(sw_args.drafter),
                     "ctx_limit": ctx_limit,
+                    "detected_from": st_module.build_detected_from(sw_args),
                 },
                 "model": {
                     "model_id": detected_mid,
@@ -1135,6 +1174,7 @@ def create_ui_server(
                     "local_endpoint": ep,
                     "local_models": models,
                     "guessed_engine": g_engine,
+                    **_self_report_guess(st_module, ep or "", first_m, None),
                     "guessed_quant": st_module.detect_server_quant(ep or "", first_m, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
                     "detected_model_id": st_module.detect_server_model_id(ep or "", first_m) if first_m else None,
                     "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
@@ -1168,6 +1208,7 @@ def create_ui_server(
                         "endpoint": ep,
                         "models": models,
                         "guessed_engine": g_engine,
+                        **_self_report_guess(st_module, ep, first_m, body.get("api_key")),
                         "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=body.get("api_key"), engine=g_engine),
                         "detected_model_id": st_module.detect_server_model_id(ep, first_m, api_key=body.get("api_key")) if first_m else None,
                         "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],

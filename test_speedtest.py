@@ -4,11 +4,15 @@
 import http.server
 import io
 import json
+import os
 import threading
 import time
 import unittest
 from typing import Any, Dict, List
 from unittest import mock
+
+# 测试不访问天梯图服务器，只用内置的识别规则
+os.environ["LLM_SPEEDTEST_PROBE_RULES"] = "builtin"
 
 import speedtest
 
@@ -1958,3 +1962,409 @@ class ResolveEndpointEmptyModelsTests(unittest.TestCase):
         self.assertIn("未加载任何模型", msg)
         self.assertNotIn("连不上", msg)
         self.assertNotIn("None", msg)
+
+
+# ---------------------------------------------------------------------------
+# 推理服务自报信息（引擎 / 版本 / 量化 / KV / 草稿器）的识别
+# ---------------------------------------------------------------------------
+def _serve_routes(testcase, routes, model="m", draft=None, uploaded=None):
+    """Start a fake local inference server.
+
+    routes: {"GET /path": (status, body)}; body is a dict/list (JSON) or str (sent as-is, text/html if it starts with '<').
+    draft: (draft_n, draft_n_accepted) to put into the streamed llama.cpp-style timings, or None."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def _send(self, code, body):
+            if isinstance(body, (dict, list)):
+                raw, ctype = json.dumps(body).encode("utf-8"), "application/json"
+            else:
+                raw = str(body).encode("utf-8")
+                ctype = "text/html" if str(body).lstrip().startswith("<") else "text/plain"
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            key = f"GET {self.path}"
+            if key in routes:
+                self._send(*routes[key])
+            elif self.path in ("/v1/models", "/models") and "*" not in routes:
+                self._send(200, {"data": [{"id": model}]})
+            elif "*" in routes:
+                self._send(*routes["*"])
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0") or 0)) or b"{}")
+            key = f"POST {self.path}"
+            if self.path.endswith("/submit") and uploaded is not None:
+                uploaded.append(body)
+                self._send(200, {"ok": True, "id": "x"})
+                return
+            if key in routes:
+                self._send(*routes[key])
+                return
+            if self.path == "/v1/chat/completions":
+                n = int(body.get("max_tokens") or 16)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for _ in range(n):
+                    self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': 'tok '}}]})}\n\n".encode())
+                timings = {"prompt_n": 100, "prompt_ms": 100.0, "prompt_per_second": 1000.0,
+                           "predicted_n": n, "predicted_ms": 1000.0, "predicted_per_second": 50.0}
+                if draft:
+                    timings.update(draft_n=draft[0], draft_n_accepted=draft[1])
+                final = {"choices": [{"delta": {}, "finish_reason": "length"}], "timings": timings}
+                self.wfile.write(f"data: {json.dumps(final)}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            self._send(404, {"error": "not found"})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    testcase.addCleanup(srv.shutdown)
+    testcase.addCleanup(srv.server_close)
+    speedtest._PROBE_RESULT_CACHE.clear()
+    return f"http://127.0.0.1:{srv.server_address[1]}/v1"
+
+
+STRATA_ROUTES = {
+    "GET /health": (200, {"status": "ok", "service": "strata", "model": "qwen3.8-flash-next-iq3_s"}),
+    "GET /props": (200, {"default_generation_settings": {"n_ctx": 262144}, "total_slots": 1,
+                         "model_alias": "qwen3.8-flash-next-iq3_s",
+                         "model_path": "/home/u/models/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+                         "build_info": "Strata 0.1.58"}),
+    "GET /metrics": (200, {"engine": {"version": "0.1.58", "kv": "int8", "spec": 6, "mtp_max": 4,
+                                      "drafting": "mtp", "drafting_note": ""}}),
+}
+
+
+class SelfReportProbeTests(unittest.TestCase):
+    def test_strata_reports_engine_version_kv_and_drafter(self):
+        ep = _serve_routes(self, STRATA_ROUTES, model="qwen3.8-flash-next-iq3_s")
+        rep = speedtest.probe_server(ep, "qwen3.8-flash-next-iq3_s")
+        self.assertEqual(rep["engine"], "strata")
+        self.assertEqual(rep["engine_version"], "0.1.58")
+        self.assertEqual(rep["kv"], "int8")
+        self.assertEqual(rep["drafter"], "mtp")
+        self.assertEqual(speedtest.detect_server_quant(ep, "qwen3.8-flash-next-iq3_s"), "GSQ-RCO IQ3_S")
+        self.assertEqual(speedtest.infer_engine_auto(ep, "qwen3.8-flash-next-iq3_s"), "strata")
+
+    def test_strata_drafting_off(self):
+        routes = dict(STRATA_ROUTES)
+        routes["GET /metrics"] = (200, {"engine": {"version": "0.1.58", "kv": "int8", "drafting": "off"}})
+        ep = _serve_routes(self, routes)
+        self.assertEqual(speedtest.probe_server(ep, "m")["drafter"], "off")
+
+    def test_maya_is_not_mistaken_for_strata(self):
+        # Maya's /props calls itself "Strata <version>"; /health and /v1/status say who it really is
+        routes = {
+            "GET /health": (200, {"status": "ok", "model": "glm-5.3-flash", "model_label": "GLM-5.3-Flash · Maya-S24",
+                                  "version": "1.1.85", "mcp_tools": False, "api_key": False}),
+            "GET /v1/status": (200, {"service": "maya", "model": "glm-5.3-flash", "engine": "0.3.1"}),
+            "GET /props": (200, {"model_alias": "glm-5.3-flash", "build_info": "Strata 0.3.1",
+                                 "default_generation_settings": {"n_ctx": 131072}}),
+            "GET /metrics": (200, {"engine": {"version": "0.3.1", "kv": "int8", "speculation": []}}),
+        }
+        ep = _serve_routes(self, routes, model="glm-5.3-flash")
+        rep = speedtest.probe_server(ep, "glm-5.3-flash")
+        self.assertEqual(rep["runtime"], "maya")
+        self.assertEqual(rep["engine"], "maya")
+        self.assertEqual(rep["engine_version"], "1.1.85")
+        self.assertEqual(rep["drafter"], "off")
+        self.assertEqual(rep["quant"], "Maya-S24")
+        self.assertEqual(speedtest.infer_engine_auto(ep, "glm-5.3-flash"), "maya")
+        self.assertEqual(speedtest.detect_server_model_id(ep, "glm-5.3-flash"), "glm-53-flash")
+        self.assertEqual(speedtest.detect_server_quant(ep, "glm-5.3-flash"), "Maya-S24")
+
+    def test_maya_speculation_list(self):
+        routes = {
+            "GET /health": (200, {"model_label": "MiniMax M3.1 · Maya-XS", "version": "1.1.85", "mcp_tools": True}),
+            "GET /metrics": (200, {"engine": {"speculation": ["DSpark", "Lookup"]}}),
+        }
+        ep = _serve_routes(self, routes)
+        self.assertEqual(speedtest.probe_server(ep, "m")["drafter"], "dspark+lookup")
+
+    def test_basalt_quant_keeps_file_prefix(self):
+        routes = {
+            "GET /health": (200, {"status": "ok", "service": "basalt", "model": "qwen3.8-flash-next-iq3-xxs"}),
+            "GET /props": (200, {"model_alias": "qwen3.8-flash-next-iq3-xxs",
+                                 "model_path": "D:/m/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.gguf"}),
+            "GET /metrics": (200, {"engine": {"version": "0.5.7", "kv": "int8", "quant": "IQ3_XXS",
+                                              "spec": 8, "mtp_max": 8}}),
+        }
+        ep = _serve_routes(self, routes, model="qwen3.8-flash-next-iq3-xxs")
+        rep = speedtest.probe_server(ep, "qwen3.8-flash-next-iq3-xxs")
+        self.assertEqual(rep["engine"], "basalt")
+        self.assertEqual(rep["engine_version"], "0.5.7")
+        self.assertNotIn("drafter", rep)   # Basalt does not report its drafter: left to the draft stats
+        self.assertEqual(speedtest.detect_server_quant(ep, "qwen3.8-flash-next-iq3-xxs"), "GSQ-RCO IQ3_XXS")
+
+    def test_sglang_server_info(self):
+        routes = {"GET /get_server_info": (200, {
+            "model_path": "Qwen/Qwen3.6-27B-FP8", "quantization": "fp8", "kv_cache_dtype": "fp8_e5m2",
+            "speculative_algorithm": None, "version": "0.6.1"})}
+        ep = _serve_routes(self, routes, model="Qwen/Qwen3.6-27B-FP8")
+        rep = speedtest.probe_server(ep, "Qwen/Qwen3.6-27B-FP8")
+        self.assertEqual((rep["engine"], rep["engine_version"], rep["kv"], rep["quant"], rep["drafter"]),
+                         ("sglang", "0.6.1", "fp8", "fp8", "off"))
+        self.assertEqual(speedtest.detect_server_quant(ep, "Qwen/Qwen3.6-27B-FP8"), "FP8")
+
+    def test_sglang_nextn_is_mtp(self):
+        routes = {"GET /server_info": (200, {"speculative_algorithm": "NEXTN", "kv_cache_dtype": "auto"})}
+        ep = _serve_routes(self, routes)
+        rep = speedtest.probe_server(ep, "m")
+        self.assertEqual(rep["drafter"], "mtp")
+        self.assertNotIn("kv", rep)        # "auto" is not a precision
+
+    def test_vllm_prometheus_text(self):
+        metrics = ('# HELP vllm:cache_config_info Information of the LLMEngine CacheConfig\n'
+                   'vllm:cache_config_info{block_size="16",cache_dtype="fp8",gpu_memory_utilization="0.9"} 1.0\n')
+        routes = {"GET /metrics": (200, metrics), "GET /version": (200, {"version": "0.11.2"})}
+        ep = _serve_routes(self, routes)
+        rep = speedtest.probe_server(ep, "m")
+        self.assertEqual((rep["engine"], rep["engine_version"], rep["kv"]), ("vllm", "0.11.2", "fp8"))
+        self.assertNotIn("drafter", rep)
+
+    def test_ollama_show_quant_and_no_drafter(self):
+        routes = {"GET /api/version": (200, {"version": "0.12.0"}),
+                  "POST /api/show": (200, {"details": {"family": "qwen3", "quantization_level": "Q4_K_M"}})}
+        ep = _serve_routes(self, routes, model="qwen3:8b")
+        rep = speedtest.probe_server(ep, "qwen3:8b")
+        self.assertEqual((rep["runtime"], rep["engine"], rep["engine_version"], rep["quant"], rep["drafter"]),
+                         ("ollama", "llamacpp", "0.12.0", "Q4_K_M", "off"))
+
+    def test_lmstudio_mlx_backend(self):
+        routes = {"GET /api/v0/models": (200, {"data": [
+            {"id": "other", "compatibility_type": "mlx", "quantization": "8bit"},
+            {"id": "qwen3-8b-mlx", "compatibility_type": "mlx", "quantization": "4bit"}]})}
+        ep = _serve_routes(self, routes, model="qwen3-8b-mlx")
+        rep = speedtest.probe_server(ep, "qwen3-8b-mlx")
+        self.assertEqual((rep["runtime"], rep["engine"], rep["quant"]), ("lmstudio-mlx", "mlx", "4bit"))
+
+    def test_html_frontend_is_ignored(self):
+        # A desktop app's web front end answers every path with 200 + HTML: it is not an inference API
+        ep = _serve_routes(self, {"*": (200, "<!doctype html><html><body>app</body></html>")})
+        self.assertEqual(speedtest.probe_server(ep, "m"), {})
+        with self.assertRaises(RuntimeError):
+            speedtest.resolve_endpoint(ep)
+
+    def test_plain_llamacpp_reports_nothing_extra(self):
+        routes = {"GET /props": (200, {"build_info": "b6123-abcdef0", "default_generation_settings": {"n_ctx": 4096},
+                                       "total_slots": 1, "model_path": "/m/x.gguf"}),
+                  "GET /health": (200, {"status": "ok"})}
+        ep = _serve_routes(self, routes)
+        rep = speedtest.probe_server(ep, "m")
+        self.assertNotIn("engine", rep)
+        self.assertEqual(rep["engine_version"], "b6123")
+        self.assertEqual(speedtest.infer_engine_auto(ep, "m"), "llamacpp")   # old shape guess still applies
+
+    def test_remote_endpoints_are_never_probed(self):
+        with mock.patch.object(speedtest, "_urlopen", side_effect=AssertionError("must not call")):
+            self.assertEqual(speedtest.probe_server("http://192.168.1.5:8080/v1", "m"), {})
+
+
+class DrafterAndQuantHelpersTests(unittest.TestCase):
+    def test_normalize_drafter(self):
+        n = speedtest.normalize_drafter
+        self.assertEqual(n("mtp"), "mtp")
+        self.assertEqual(n("NEXTN"), "mtp")
+        self.assertEqual(n("EAGLE3"), "eagle")
+        self.assertEqual(n("DFlash2"), "dflash2")
+        self.assertEqual(n([]), "off")
+        self.assertEqual(n(["MTP", "Lookup"]), "mtp+lookup")
+        self.assertEqual(n("off"), "off")
+        self.assertEqual(n(None), None)
+        self.assertEqual(n(False), "off")
+        self.assertEqual(n("mtp+lookup"), "mtp+lookup")
+
+    def test_merge_quant(self):
+        m = speedtest.merge_quant
+        self.assertEqual(m("GSQ-RCO IQ3_XXS", "IQ3_XXS"), "GSQ-RCO IQ3_XXS")
+        self.assertEqual(m("UD-Q4_K_XL", "Q4_K_XL"), "UD-Q4_K_XL")
+        self.assertEqual(m("IQ3_S", "Q4_K_M"), "Q4_K_M")     # the engine's own report wins
+        self.assertEqual(m(None, "Maya-S24"), "Maya-S24")
+        self.assertEqual(m("IQ3_S", None), "IQ3_S")
+
+
+class ProbeRulesTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = (speedtest._PROBE_RULES_CACHE, speedtest._PROBE_RULES_SOURCE, os.environ.get("LLM_SPEEDTEST_PROBE_RULES"))
+
+    def tearDown(self):
+        speedtest._PROBE_RULES_CACHE, speedtest._PROBE_RULES_SOURCE, env = self._saved
+        os.environ["LLM_SPEEDTEST_PROBE_RULES"] = env or "builtin"
+        speedtest._PROBE_RESULT_CACHE.clear()
+
+    def test_repo_file_matches_builtin(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(speedtest.__file__)), "probe-rules.json")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), speedtest.BUILTIN_PROBE_RULES)
+        self.assertEqual(speedtest.sanitize_probe_rules(speedtest.BUILTIN_PROBE_RULES), speedtest.BUILTIN_PROBE_RULES)
+
+    def test_sanitize_drops_unsafe_rules(self):
+        data = {"version": 1, "rules": [
+            {"field": "drafter", "post": "/models/load", "body": {}, "key": "x"},   # state-changing POST
+            {"field": "drafter", "get": "http://evil.example/x", "key": "x"},     # not a local path
+            {"field": "drafter", "get": "/../etc", "key": "x"},
+            {"field": "nope", "get": "/metrics", "key": "x"},
+            {"field": "kv", "get": "/metrics", "key": "engine.kv", "map": "eval"},
+            {"field": "kv", "get": "/metrics", "key": "engine.kv_dtype"},
+            {"field": "quant", "post": "/api/show", "body": {"model": "{model}"}, "key": "q"},
+        ]}
+        out = speedtest.sanitize_probe_rules(data)
+        self.assertEqual([r.get("get") or r.get("post") for r in out["rules"]], ["/metrics", "/api/show"])
+        self.assertIsNone(speedtest.sanitize_probe_rules({"version": 99, "rules": data["rules"]}))
+        self.assertIsNone(speedtest.sanitize_probe_rules({"version": 1, "rules": []}))
+
+    def test_remote_rules_replace_builtin_and_bad_ones_fall_back(self):
+        remote = {"version": 1, "rules": [{"field": "kv", "get": "/metrics", "key": "engine.kv_dtype"}]}
+        rules_ep = _serve_routes(self, {"GET /probe-rules": (200, remote), "GET /bad": (200, "<html></html>")})
+        root = rules_ep[:-3]
+        os.environ["LLM_SPEEDTEST_PROBE_RULES"] = f"{root}/probe-rules"
+        speedtest._PROBE_RULES_CACHE = None
+        self.assertEqual(speedtest.load_probe_rules()["rules"], remote["rules"])
+        self.assertEqual(speedtest._PROBE_RULES_SOURCE, "remote")
+        # the new field name is followed without a new release
+        ep = _serve_routes(self, {"GET /metrics": (200, {"engine": {"kv_dtype": "q8_0"}})})
+        self.assertEqual(speedtest.probe_server(ep, "m").get("kv"), "q8_0")
+
+        os.environ["LLM_SPEEDTEST_PROBE_RULES"] = f"{root}/bad"
+        speedtest._PROBE_RULES_CACHE = None
+        self.assertIs(speedtest.load_probe_rules(), speedtest.BUILTIN_PROBE_RULES)
+        self.assertEqual(speedtest._PROBE_RULES_SOURCE, "builtin")
+
+
+class ApplySelfReportTests(unittest.TestCase):
+    def _args(self, **kw):
+        import argparse
+        base = dict(api_key=None, engine=None, engine_version=None, kv_cache=None, quant=None, drafter=None, mtp=None)
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def test_fills_blanks_and_records_sources(self):
+        ep = _serve_routes(self, STRATA_ROUTES, model="qwen3.8-flash-next-iq3_s")
+        args = self._args()
+        speedtest.apply_self_report(args, ep, "qwen3.8-flash-next-iq3_s")
+        self.assertEqual((args.engine, args.engine_version, args.kv_cache, args.quant, args.drafter, args.mtp),
+                         ("strata", "0.1.58", "int8", "GSQ-RCO IQ3_S", "mtp", "true"))
+        self.assertEqual(speedtest.build_detected_from(args),
+                         {"engine": "server", "engine_version": "server", "quant": "name", "kv": "server",
+                          "mtp": "server"})
+        self.assertEqual(speedtest.describe_mtp(args), "开启（MTP）")
+
+    def test_user_values_win(self):
+        ep = _serve_routes(self, STRATA_ROUTES)
+        args = self._args(kv_cache="q8_0", mtp="false")
+        speedtest.apply_self_report(args, ep, "m")
+        self.assertEqual(args.kv_cache, "q8_0")
+        self.assertEqual(args.mtp, "false")
+        self.assertIsNone(args.drafter)
+        det = speedtest.build_detected_from(args)
+        self.assertEqual((det["kv"], det["mtp"]), ("user", "user"))
+        self.assertEqual(speedtest.describe_mtp(args), "关闭")
+
+
+class MultiServiceDiscoveryTests(unittest.TestCase):
+    def test_all_services_are_kept_and_chooser_picks(self):
+        a = _serve_routes(self, {"GET /health": (200, {"service": "basalt"})}, model="basalt-model")
+        b = _serve_routes(self, {"GET /health": (200, {"service": "strata"})}, model="strata-model")
+        seen = {}
+
+        def chooser(hits, auth):
+            seen["hits"] = [ep for ep, _m in hits]
+            return hits[1][0]
+
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [a]), \
+             mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[b]):
+            ep, models = speedtest.discover_endpoint(chooser=chooser)
+        self.assertEqual((ep, models), (b, ["strata-model"]))
+        self.assertEqual(seen["hits"], [a, b])
+        self.assertEqual(speedtest.other_running_services(b), [a])
+        self.assertIn("strata", speedtest.describe_service(b, ["strata-model"]))
+
+        # without a chooser the common port still comes first
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [a]), \
+             mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[b]):
+            self.assertEqual(speedtest.discover_endpoint()[0], a)
+
+    def test_choosing_a_keyed_service_asks_for_the_key(self):
+        a = _serve_routes(self, {}, model="open-model")
+        locked = _serve_routes(self, {"GET /v1/models": (401, {"error": "key"}), "GET /models": (401, {"error": "key"})})
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [a]), \
+             mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[locked]):
+            with self.assertRaises(speedtest.AuthRequiredError) as cm:
+                speedtest.discover_endpoint(chooser=lambda hits, auth: auth[0])
+        self.assertEqual(speedtest._port_of(cm.exception.endpoint), speedtest._port_of(locked))
+        self.assertEqual(speedtest.other_running_services(a), [speedtest.LAST_DISCOVERY["auth"][0]])
+
+
+class SelfReportEndToEndTests(unittest.TestCase):
+    HW = ["--hw-id", "r9700", "--hw-raw", "AMD Radeon AI PRO R9700", "--gpu-count", "1", "--vram-gb", "32",
+          "--ram-gb", "64", "--ram-type", "DDR4", "--ram-channels", "2"]
+
+    def _run(self, routes, model, draft=None, extra=()):
+        uploaded: List[Dict[str, Any]] = []
+        ep = _serve_routes(self, routes, model=model, draft=draft, uploaded=uploaded)
+        root = ep[:-3]
+        with mock.patch("sys.stderr", io.StringIO()) as err, mock.patch("sys.stdout", io.StringIO()):
+            rc = speedtest.main(["--endpoint", ep, *self.HW, "--ctx", "1k", "--gen-tokens", "64", "--runs", "1",
+                                 "--no-warmup", "--yes", "--anonymous",
+                                 "--submit-url", f"{root}/api/llm-speedtest/submit",
+                                 "--stats-url", f"{root}/api/llm-speedtest/stats", *extra])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(len(uploaded), 1)
+        return uploaded[0], err.getvalue()
+
+    def test_strata_payload_is_fully_auto_detected(self):
+        p, log = self._run(STRATA_ROUTES, "qwen3.8-flash-next-iq3_s", draft=(74, 66))
+        sw = p["software"]
+        self.assertEqual((sw["engine"], sw["engine_version"], sw["kv_cache"], sw["mtp"], sw["drafter"]),
+                         ("strata", "0.1.58", "int8", True, "mtp"))
+        self.assertEqual(sw["detected_from"]["mtp"], "server")
+        self.assertEqual(p["model"]["quant"], "GSQ-RCO IQ3_S")
+        self.assertEqual(p["model"]["model_id"], "qwen38-flash-next")
+        self.assertIn("MTP 开启（MTP）", log)
+
+    def test_server_says_off_but_drafts_seen(self):
+        routes = dict(STRATA_ROUTES)
+        routes["GET /metrics"] = (200, {"engine": {"version": "0.1.58", "kv": "int8", "drafting": "off"}})
+        p, log = self._run(routes, "qwen3.8-flash-next-iq3_s", draft=(10, 8))
+        self.assertTrue(p["software"]["mtp"])
+        self.assertIsNone(p["software"]["drafter"])
+        self.assertEqual(p["software"]["detected_from"]["mtp"], "timings")
+        self.assertIn("已按实测记为", log)
+        self.assertNotIn("其它推理服务", log)
+
+    def test_basalt_mtp_from_draft_stats(self):
+        routes = {"GET /health": (200, {"service": "basalt"}),
+                  "GET /metrics": (200, {"engine": {"version": "0.5.7", "kv": "int8", "quant": "IQ3_XXS"}})}
+        p, _log = self._run(routes, "qwen3.8-flash-next-iq3-xxs", draft=(50, 40))
+        sw = p["software"]
+        self.assertEqual((sw["engine"], sw["mtp"], sw["drafter"], sw["detected_from"]["mtp"]),
+                         ("basalt", True, None, "timings"))
+        self.assertEqual(p["model"]["quant"], "IQ3_XXS")
+
+    def test_interactive_basalt_quick_check_skips_the_question(self):
+        routes = {"GET /health": (200, {"service": "basalt"}),
+                  "GET /metrics": (200, {"engine": {"version": "0.5.7", "kv": "int8"}})}
+        ep = _serve_routes(self, routes, model="qwen3.8-flash-next-iq3-xxs", draft=(50, 40))
+        import argparse
+        args = argparse.Namespace(model=None, engine=None, quant=None, model_id=None, api_key=None, ctx=None,
+                                  kv_cache=None, mtp=None, drafter=None, engine_version=None)
+        hw = {"kind": "gpu", "hw_raw": "NVIDIA GeForce RTX 5090", "vram_gb": 32, "ram_gb": 64,
+              "ram_type": "DDR5", "gpu_count": 1}
+        asked: List[str] = []
+        with mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or ""), \
+             mock.patch("sys.stderr", io.StringIO()):
+            speedtest.run_interactive_wizard(args, hw, ["qwen3.8-flash-next-iq3-xxs"], ep)
+        self.assertEqual(args.mtp, "true")
+        self.assertEqual(args.engine, "basalt")
+        self.assertEqual(args.kv_cache, "int8")
+        self.assertFalse(any("MTP" in a for a in asked), asked)

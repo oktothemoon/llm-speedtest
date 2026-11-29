@@ -1,0 +1,261 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "field": "runtime",
+      "get": "/health",
+      "key": "service",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "get": "/v1/status",
+      "key": "service",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "get": "/health",
+      "has": [
+        "model_label",
+        "mcp_tools"
+      ],
+      "value": "maya"
+    },
+    {
+      "field": "runtime",
+      "get": "/get_server_info",
+      "has": [
+        "speculative_algorithm"
+      ],
+      "value": "sglang"
+    },
+    {
+      "field": "runtime",
+      "get": "/server_info",
+      "has": [
+        "speculative_algorithm"
+      ],
+      "value": "sglang"
+    },
+    {
+      "field": "runtime",
+      "get": "/props",
+      "key": "build_info",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "get": "/api/v0/models",
+      "key": "data.0.compatibility_type",
+      "map": "lmstudio"
+    },
+    {
+      "field": "runtime",
+      "get": "/api/version",
+      "has": [
+        "version"
+      ],
+      "value": "ollama"
+    },
+    {
+      "field": "runtime",
+      "text": "/metrics",
+      "contains": "vllm:",
+      "value": "vllm"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "maya"
+      ],
+      "get": "/health",
+      "key": "version"
+    },
+    {
+      "field": "engine_version",
+      "get": "/metrics",
+      "key": "engine.version"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "sglang"
+      ],
+      "get": "/get_server_info",
+      "key": "version"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "sglang"
+      ],
+      "get": "/server_info",
+      "key": "version"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "vllm"
+      ],
+      "get": "/version",
+      "key": "version"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "ollama"
+      ],
+      "get": "/api/version",
+      "key": "version"
+    },
+    {
+      "field": "engine_version",
+      "get": "/props",
+      "key": "build_info",
+      "map": "version_text"
+    },
+    {
+      "field": "kv",
+      "get": "/metrics",
+      "key": "engine.kv"
+    },
+    {
+      "field": "kv",
+      "only": [
+        "sglang"
+      ],
+      "get": "/get_server_info",
+      "key": "kv_cache_dtype"
+    },
+    {
+      "field": "kv",
+      "only": [
+        "sglang"
+      ],
+      "get": "/server_info",
+      "key": "kv_cache_dtype"
+    },
+    {
+      "field": "kv",
+      "only": [
+        "vllm"
+      ],
+      "text": "/metrics",
+      "regex": "cache_dtype=\"([^\"]+)\""
+    },
+    {
+      "field": "quant",
+      "get": "/metrics",
+      "key": "engine.quant"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "maya"
+      ],
+      "get": "/health",
+      "key": "model_label",
+      "map": "after_dot"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "sglang"
+      ],
+      "get": "/get_server_info",
+      "key": "quantization"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "sglang"
+      ],
+      "get": "/server_info",
+      "key": "quantization"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "lmstudio",
+        "lmstudio-mlx"
+      ],
+      "get": "/api/v0/models",
+      "key": "data.@model.quantization"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "ollama"
+      ],
+      "post": "/api/show",
+      "body": {
+        "model": "{model}"
+      },
+      "key": "details.quantization_level"
+    },
+    {
+      "field": "drafter",
+      "get": "/metrics",
+      "key": "engine.drafting",
+      "map": "drafter"
+    },
+    {
+      "field": "drafter",
+      "get": "/metrics",
+      "key": "engine.speculation",
+      "map": "drafter"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "sglang"
+      ],
+      "get": "/get_server_info",
+      "key": "speculative_algorithm",
+      "map": "drafter",
+      "null": "off"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "sglang"
+      ],
+      "get": "/server_info",
+      "key": "speculative_algorithm",
+      "map": "drafter",
+      "null": "off"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "ollama"
+      ],
+      "value": "off"
+    },
+    {
+      "field": "model_hint",
+      "only": [
+        "maya"
+      ],
+      "get": "/health",
+      "key": "model_label"
+    },
+    {
+      "field": "model_hint",
+      "only": [
+        "sglang"
+      ],
+      "get": "/get_server_info",
+      "key": "model_path"
+    },
+    {
+      "field": "model_hint",
+      "only": [
+        "sglang"
+      ],
+      "get": "/server_info",
+      "key": "model_path"
+    }
+  ]
+}
