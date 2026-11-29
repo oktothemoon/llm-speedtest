@@ -1156,6 +1156,45 @@ class BoardNoticeTests(unittest.TestCase):
         self.assertIn("highlight=210", card)
 
 
+class OneBitQuantTests(unittest.TestCase):
+    def test_one_bit_detection_matches_site_rules(self):
+        for q in ("IQ1_S", "IQ1_M", "UD-IQ1_S", "UD-IQ1_M", "TQ1_0", "Q1_0", "GSQ-RCO IQ1_S", "1.58bit", "1.58-bit", "1bit", "1-bit", "mlx 1bit"):
+            self.assertTrue(speedtest.is_one_bit_quant(q), q)
+        for q in ("Q2_K", "Q2_0", "IQ2_XXS", "UD-IQ2_XXS", "UD-Q2_K_XL", "2bit", "IQ3_S", "Q4_1", "Q5_1", "Q4_K_M", "NVFP4", "Q8_0", "11bit", "", None):
+            self.assertFalse(speedtest.is_one_bit_quant(q), str(q))
+
+    def test_notice_before_upload(self):
+        self.assertIn("1-bit 极限量化", speedtest.low_quant_notice({"quant": "IQ1_S"}))
+        self.assertIn("1-bit", speedtest.low_quant_notice({"quant": None, "model_raw": "DeepSeek-V4.1-Flash-UD-IQ1_M"}))
+        self.assertIsNone(speedtest.low_quant_notice({"quant": "IQ2_XXS"}))
+        self.assertIsNone(speedtest.low_quant_notice({"quant": "Q4_K_M", "model_raw": "x-IQ1_S"}))
+
+    def test_upload_card_for_low_quant_ranking(self):
+        payload = {"hardware": {"hw_raw": "NVIDIA GeForce RTX 5070 Ti", "gpu_count": 1}, "software": {},
+                   "model": {"model_id": "qwen38-flash-next", "model_raw": "Qwen3.8-Flash-Next-IQ1_S", "quant": "IQ1_S"},
+                   "results": [{"ctx_prompt": 1024, "tg_tps": 230, "pp_tps": 3000}]}
+        resp = {"record_id": 77, "ranking": {
+            "low_quant": True, "quant": "IQ1_S", "low_rank": 1, "low_total": 3, "record_id": 77,
+            "is_personal_best": True, "submitted_tg": 230, "personal_best_tg": 230,
+            "ladder_url": "https://itbanana.com/llm-speed?highlight=77"}}
+        out = io.StringIO()
+        with mock.patch("sys.stderr", out), mock.patch("sys.stdout", out):
+            speedtest.print_upload_ceremony(payload, resp)
+        card = out.getvalue()
+        self.assertIn("不计入主榜", card)
+        self.assertIn("1-bit 极限量化分区排名", card)
+        self.assertIn("highlight=77", card)
+        self.assertNotIn("新王登基", card)
+        self.assertNotIn("首位开荒", card)
+        self.assertNotIn("同配置同模型速度排名", card)
+
+    def test_ui_celebration_handles_low_quant(self):
+        import ui
+        html = ui._render_html("tok", "https://example.com/submit")
+        self.assertIn("ranking.low_quant", html)
+        self.assertIn("1-bit 极限量化分区排名", html)
+
+
 class StrictModelMatchTests(unittest.TestCase):
     def test_known_names_map(self):
         for name, mid in (

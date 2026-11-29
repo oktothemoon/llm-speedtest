@@ -114,6 +114,7 @@ After launch you get a guided terminal flow (works locally or over SSH): it dete
 - When the server returns MTP / speculative-decoding draft stats (`draft_n` / `draft_n_accepted`), MTP is recorded as enabled along with the per-size draft acceptance rate. Strata / Basalt / Maya enable MTP by default; because the switch affects results enormously, a very short request checks it first when the server does not report it, and you are asked only if it still cannot be confirmed.
 - When several inference servers run on the machine at once, they are listed for you to pick one, with a warning that the others take VRAM / RAM and lower the scores.
 - If several different GPU models all hold the model (e.g. RTX 5090 + RTX 5060 Ti), the result is tagged with `gpu_mix` as a mixed setup and is not ranked as a single card.
+- Results on 1-bit-class quants (IQ1_S, IQ1_M, TQ1_0, 1.58-bit…) go to a separate "1-bit extreme quants" section of the leaderboard and do not count toward the main board, hardware ranking or same-setup rank; 2-bit (Q2_K, IQ2_XXS…) and above stay on the main board.
 - Common modded large-VRAM cards are recognized automatically (e.g. `RTX 4090` + `48GB` maps to `rtx4090-48`).
 
 ## Running the Self-Tests

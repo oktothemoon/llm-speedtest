@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.35"
+CLIENT_VERSION = "0.3.36"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -898,6 +898,28 @@ def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
         return f"成绩已保存，但没有匹配到天梯图的榜单模型，不会出现在天梯图上（天梯图目前只展示 {live}）。"
     name = labels.get(model_id, model_id)
     return f"成绩已保存。天梯图目前只展示 {live}，{name} 的榜单开放后就能在天梯图上看到这条成绩。"
+
+
+# 1-bit 级别的极限量化（IQ1_S/IQ1_M、UD-IQ1_*、TQ1_0、Q1_0、1.58bit、MLX 1bit）：天梯图把它们单独放进
+# 「1-bit 极限量化」分区，不计入主榜；2-bit 及以上照常进主榜。与网站 quant-tier.js 的正则保持一致。
+ONE_BIT_QUANT_RE = re.compile(r"(?:^|[^a-z0-9])(?:[it]?q1(?=[._\s-]|$)|1(?:\.58)?[-_\s]?bits?(?![a-z0-9]))", re.I)
+
+
+def is_one_bit_quant(quant: Any) -> bool:
+    return bool(quant) and bool(ONE_BIT_QUANT_RE.search(str(quant)))
+
+
+def low_quant_notice(model: Optional[Dict[str, Any]]) -> Optional[str]:
+    """One line telling the user a 1-bit result goes to its own section instead of the main board."""
+    m = model or {}
+    q = m.get("quant")
+    if not (is_one_bit_quant(q) if q else is_one_bit_quant(m.get("model_raw"))):
+        return None
+    label = f"（{q}）" if q else ""
+    return (
+        f"这是 1-bit 极限量化{label}的成绩：上传后进天梯图的「1-bit 极限量化」分区单独排名，"
+        "不计入主榜、硬件排名和同配置排名（2-bit 及以上才进主榜）。"
+    )
 
 
 # Family name followed by its version. The minor digit may come with or without a dot, so "qwen3.8" and the
@@ -4106,10 +4128,16 @@ def print_upload_ceremony(
         isinstance(r, dict) and r.get("status") == "flagged" for r in (resp.get("results") or [])
     ) if isinstance(resp.get("results"), list) else False
     not_on_board = board_notice(mdl.get("model_id"), ranking)
+    is_low = bool(ranking and ranking.get("low_quant"))
+    if is_low:
+        # 1-bit 极限量化成绩：不算主榜 / 同配置排名，下面的榜首类称号都不适用
+        is_king = is_pioneer = is_defend = is_new_pb = False
     if has_flagged and not ranking:
         title = "★ 成绩已提交，等待人工审核后上榜 ★"
     elif not_on_board:
         title = "★ 实测已提交！该模型的天梯榜单暂未开放 ★"
+    elif is_low:
+        title = "★ 已收录！1-bit 极限量化成绩单独排名，不计入主榜 ★"
     elif is_king:
         title = "★ 新王登基！你的本机实测已登顶同配置同模型榜首！ ★"
     elif is_pioneer:
@@ -4160,7 +4188,16 @@ def print_upload_ceremony(
         info_lines.append(f"  ◆ 备注：{payload['note']}")
 
     ranking_lines: List[str] = []
-    if ranking:
+    if is_low:
+        low_rank, low_total = ranking.get("low_rank"), ranking.get("low_total")
+        if low_rank is not None and low_total is not None:
+            ranking_lines.append(
+                f"  ★ 1-bit 极限量化分区排名：第 {_c(str(low_rank), '1;33')} / {low_total} 名"
+                "（2-bit 及以上才计入主榜和同配置排名）"
+            )
+        else:
+            ranking_lines.append("  ★ 已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）")
+    elif ranking:
         vs_med = ranking.get("vs_median_pct")
         med_val = ranking.get("same_hw_median")
         # 新版后端的排名/中位对比按「个人最佳」计；未刷新纪录时需明确说明，避免误读为本次成绩
@@ -4535,6 +4572,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         payload["note"] = note
 
     print_summary(payload)
+    low_note = low_quant_notice(payload.get("model"))
+    if low_note:
+        print(_c(f"\n  ! {low_note}", "33"), file=sys.stderr)
 
     # In interactive mode (not dry-run / not --yes), allow optional nickname & tuning note before final JSON review
     if interactive and not args.dry_run and not args.yes and not nickname and not note:

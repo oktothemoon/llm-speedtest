@@ -802,7 +802,13 @@ $('btn-upload').onclick = async () => {{
     let extraLine = '';
     let bestRecId = null;
     let celebTitle = ranking ? '🏆 恭喜！你已登上速度天梯图' : '🎉 恭喜！你的实测已成功上榜';
-    if (ranking) {{
+    if (ranking && ranking.low_quant) {{
+      // 1-bit 极限量化：单独分区排名，不计入主榜 / 同配置排名
+      celebTitle = '🧪 已收录！1-bit 极限量化成绩单独排名，不计入主榜';
+      extraLine = (ranking.low_rank != null && ranking.low_total != null)
+        ? `1-bit 极限量化分区排名第 ${{ranking.low_rank}} / ${{ranking.low_total}} 名（2-bit 及以上才计入主榜和同配置排名）`
+        : '已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）';
+    }} else if (ranking) {{
       const sameHwRank = ranking.same_hw_rank;
       const sameHwTotal = ranking.same_hw_total;
       const sameModelRank = ranking.same_model_rank ?? ranking.overall_rank;
