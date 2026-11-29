@@ -50,6 +50,8 @@ curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.
 irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex
 ```
 
+> 🌐 **Seeing `curl: (35) TLS connect error` / `unexpected eof`, or the command just hangs?** Your network temporarily can't reach GitHub (common in mainland China); wait a minute or two and run it again. If it keeps failing on macOS / Linux, use the jsDelivr mirror: `curl -fsSL https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.sh | bash`.
+
 <details>
 <summary>Prefer not to pipe into a shell? Manual download / Git clone (so you can audit the source first)</summary>
 

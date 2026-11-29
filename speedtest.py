@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.34"
+CLIENT_VERSION = "0.3.35"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -4273,6 +4273,17 @@ def print_upload_ceremony(
     print(_c(f"╚{'═' * inner_width}╝", "1;33"), file=sys.stderr)
 
 
+def _import_ui_module():
+    """网页界面 ui.py 是可选文件（一键脚本下载失败时会跳过），缺失时给出中文提示而不是报错堆栈。"""
+    try:
+        import ui as ui_mod
+    except ImportError:
+        print("未找到网页界面文件 ui.py（一键脚本下载它失败时会跳过）。", file=sys.stderr)
+        print("请直接运行命令行测速（去掉 --ui），或重新运行安装命令后再试。", file=sys.stderr)
+        return None
+    return ui_mod
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     configure_console()
     raw_argv = sys.argv[1:] if argv is None else argv
@@ -4288,7 +4299,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # Explicit --ui opens the local WebUI immediately
     if args.ui:
-        import ui as ui_mod
+        ui_mod = _import_ui_module()
+        if ui_mod is None:
+            return 1
         return ui_mod.serve_ui(
             sys.modules[__name__],
             submit_url=args.submit_url,
@@ -4316,7 +4329,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if mode == "quit":
             return 0
         if mode == "ui":
-            import ui as ui_mod
+            ui_mod = _import_ui_module()
+            if ui_mod is None:
+                return 1
             return ui_mod.serve_ui(
                 sys.modules[__name__],
                 submit_url=args.submit_url,

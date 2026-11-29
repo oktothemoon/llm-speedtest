@@ -4,7 +4,7 @@
 # 用法:
 #   irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex
 # 可选环境变量:
-#   $env:LLM_SPEEDTEST_BASE_URL  自定义下载源（默认 GitHub raw）
+#   $env:LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   $env:LLM_SPEEDTEST_DIR       本地安装目录（默认 $HOME\llm-speedtest）
 
 function Invoke-LlmSpeedtest {
@@ -24,10 +24,16 @@ function Invoke-LlmSpeedtest {
             [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     } catch {}
 
-    $BaseUrl = if ($env:LLM_SPEEDTEST_BASE_URL) {
-        $env:LLM_SPEEDTEST_BASE_URL.TrimEnd('/')
+    # 下载源按顺序尝试：国内网络常在 TLS 握手阶段被掐断 GitHub raw，失败就换下一个源
+    $BaseUrls = if ($env:LLM_SPEEDTEST_BASE_URL) {
+        @($env:LLM_SPEEDTEST_BASE_URL.TrimEnd('/'))
     } else {
-        "https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main"
+        @(
+            "https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main",
+            "https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
+            "https://fastly.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
+            "https://gcore.jsdelivr.net/gh/oktothemoon/llm-speedtest@main"
+        )
     }
 
     $InstallDir = if ($env:LLM_SPEEDTEST_DIR) {
@@ -196,7 +202,7 @@ function Invoke-LlmSpeedtest {
         }
     }
 
-    # --- 第 2 步：获取 / 更新 speedtest.py 和 ui.py（无需 Git） ---
+    # --- 第 2 步：获取 / 更新 speedtest.py（ui.py 可选）（无需 Git） ---
     if (-not (Test-Path $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
@@ -211,12 +217,12 @@ function Invoke-LlmSpeedtest {
         Write-Info "检测到本地 Git 仓库（$InstallDir），正在更新..."
         try {
             & git -C $InstallDir pull --ff-only 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0 -and (Test-Path $speedtestPath) -and (Test-Path $uiPath)) {
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $speedtestPath)) {
                 Write-Ok "已通过 Git 更新到最新版本。"
                 $syncedByGit = $true
             }
         } catch {}
-        if (-not $syncedByGit -and (Test-Path $speedtestPath) -and (Test-Path $uiPath)) {
+        if (-not $syncedByGit -and (Test-Path $speedtestPath)) {
             Write-Warn "Git 自动更新未完成（可能网络异常或存在本地修改），将继续使用本地文件。"
             $syncedByGit = $true
         }
@@ -224,26 +230,35 @@ function Invoke-LlmSpeedtest {
 
     if (-not $syncedByGit) {
         Write-Info "正在下载最新测速脚本到 $InstallDir ..."
-        # 两个文件都下载成功后再一起替换，避免只更新了一个导致新旧版本混用
-        $ok1 = Download-FileSafe -Url "$BaseUrl/speedtest.py" -Dest "$speedtestPath.new"
-        $ok2 = $ok1 -and (Download-FileSafe -Url "$BaseUrl/ui.py" -Dest "$uiPath.new")
-        if ($ok1 -and $ok2) {
-            Move-Item -Path "$speedtestPath.new" -Destination $speedtestPath -Force
-            Move-Item -Path "$uiPath.new" -Destination $uiPath -Force
-        } else {
-            Remove-Item -Path "$speedtestPath.new", "$uiPath.new" -Force -ErrorAction SilentlyContinue
+        # 只有 speedtest.py 是必需的；ui.py 是网页界面（仅 --ui 用到），从同一个源顺带下载，失败不影响测速
+        $downloaded = $false
+        foreach ($base in $BaseUrls) {
+            $srcHost = ([Uri]$base).Host
+            Write-Info "尝试下载源：$srcHost"
+            if (Download-FileSafe -Url "$base/speedtest.py" -Dest "$speedtestPath.new") {
+                Move-Item -Path "$speedtestPath.new" -Destination $speedtestPath -Force
+                if (Download-FileSafe -Url "$base/ui.py" -Dest "$uiPath.new") {
+                    Move-Item -Path "$uiPath.new" -Destination $uiPath -Force
+                } else {
+                    # 旧版 ui.py 可能和新 speedtest.py 不匹配，删掉比混用安全
+                    Remove-Item -Path "$uiPath.new", $uiPath -Force -ErrorAction SilentlyContinue
+                }
+                $downloaded = $true
+                break
+            }
+            Remove-Item -Path "$speedtestPath.new" -Force -ErrorAction SilentlyContinue
+            Write-Warn "$srcHost 连接失败，换下一个下载源..."
         }
-        if (-not ($ok1 -and $ok2)) {
-            if ((Test-Path $speedtestPath) -and (Test-Path $uiPath)) {
-                Write-Warn "在线更新失败（可能是 GitHub 网络连接超时），将继续使用本地已有版本。"
+        if (-not $downloaded) {
+            if (Test-Path $speedtestPath) {
+                Write-Warn "所有下载源都连接失败，将继续使用本地已有版本。"
             } else {
-                Write-Err "下载失败：$BaseUrl"
+                Write-Err "所有下载源都连接失败（GitHub raw 和 jsDelivr 都连不上）。"
                 Write-Host ""
-                Write-Host "可能原因：当前网络无法直连 GitHub raw。" -ForegroundColor Yellow
-                Write-Host "建议排查："
-                Write-Host "  1. 检查网络/代理设置后重试"
-                Write-Host "  2. 或打开浏览器下载仓库源码：https://github.com/oktothemoon/llm-speedtest"
-                Write-Host "  3. 若有镜像源，可设置 `$env:LLM_SPEEDTEST_BASE_URL 后重试"
+                Write-Host "这通常是临时的网络波动，请过一两分钟后重新运行同一条命令。" -ForegroundColor Yellow
+                Write-Host "如果多次重试仍然失败："
+                Write-Host "  1. 检查网络或代理设置"
+                Write-Host "  2. 或用浏览器打开 https://github.com/oktothemoon/llm-speedtest ，点 Code → Download ZIP，解压后运行 python speedtest.py"
                 return
             }
         } else {

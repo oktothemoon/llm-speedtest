@@ -49,6 +49,8 @@ curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.
 irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex
 ```
 
+> 🌐 **报 `curl: (35) TLS connect error`、`unexpected eof`，或者长时间没反应？** 这是网络临时连不上 GitHub（国内网络常见），过一两分钟重新运行即可。多次失败的话，macOS / Linux 可以改用 jsDelivr 镜像：`curl -fsSL https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.sh | bash`。
+
 <details>
 <summary>不想管道运行？查看手动下载 / Git 克隆运行方式（方便先审计源码）</summary>
 

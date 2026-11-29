@@ -4,13 +4,22 @@
 # 用法:
 #   curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.sh | bash
 # 可选环境变量:
-#   LLM_SPEEDTEST_BASE_URL  自定义下载源（默认 GitHub raw）
+#   LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   LLM_SPEEDTEST_DIR       本地安装目录（默认 ~/llm-speedtest）
 
 set -euo pipefail
 
-BASE_URL="${LLM_SPEEDTEST_BASE_URL:-https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main}"
-BASE_URL="${BASE_URL%/}"
+# 下载源按顺序尝试：国内网络常在 TLS 握手阶段被掐断 GitHub raw（curl 报 35 错误），失败就换下一个源
+if [ -n "${LLM_SPEEDTEST_BASE_URL:-}" ]; then
+  BASE_URLS=("${LLM_SPEEDTEST_BASE_URL%/}")
+else
+  BASE_URLS=(
+    "https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main"
+    "https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main"
+    "https://fastly.jsdelivr.net/gh/oktothemoon/llm-speedtest@main"
+    "https://gcore.jsdelivr.net/gh/oktothemoon/llm-speedtest@main"
+  )
+fi
 INSTALL_DIR="${LLM_SPEEDTEST_DIR:-$HOME/llm-speedtest}"
 OS_NAME="$(uname -s 2>/dev/null || echo unknown)"
 
@@ -201,16 +210,17 @@ download_file() {
   local ok_dl=0
 
   if command -v curl >/dev/null 2>&1; then
-    if curl -fsSL --connect-timeout 15 --max-time 60 -o "$tmp" "$url"; then
+    # connect-timeout 覆盖 TCP + TLS 握手，握手被静默丢包时 10 秒内放弃，不会一直卡住
+    if curl -fsSL --connect-timeout 10 --max-time 90 -o "$tmp" "$url"; then
       ok_dl=1
     fi
   elif command -v wget >/dev/null 2>&1; then
-    if wget -q --timeout=15 -O "$tmp" "$url"; then
+    if wget -q --timeout=10 --tries=1 -O "$tmp" "$url"; then
       ok_dl=1
     fi
   else
     err "未找到 curl 或 wget，无法自动下载测速脚本。"
-    echo "请手动访问 https://github.com/oktothemoon/llm-speedtest 下载 speedtest.py 和 ui.py。" >&2
+    echo "请手动访问 https://github.com/oktothemoon/llm-speedtest 下载 speedtest.py。" >&2
     exit 1
   fi
 
@@ -234,12 +244,12 @@ sync_files() {
   if [ -d "$INSTALL_DIR/.git" ] && [ -n "$git_bin" ]; then
     info "检测到本地 Git 仓库（$INSTALL_DIR），正在更新..."
     if "$git_bin" -C "$INSTALL_DIR" pull --ff-only >/dev/null 2>&1; then
-      if [ -f "$INSTALL_DIR/speedtest.py" ] && [ -f "$INSTALL_DIR/ui.py" ]; then
+      if [ -f "$INSTALL_DIR/speedtest.py" ]; then
         ok "已通过 Git 更新到最新版本。"
         return 0
       fi
     else
-      if [ -f "$INSTALL_DIR/speedtest.py" ] && [ -f "$INSTALL_DIR/ui.py" ]; then
+      if [ -f "$INSTALL_DIR/speedtest.py" ]; then
         warn "Git 自动更新未完成（可能网络异常或存在本地修改），将继续使用本地文件。"
         return 0
       fi
@@ -247,24 +257,36 @@ sync_files() {
   fi
 
   info "正在下载最新测速脚本到 $INSTALL_DIR ..."
-  # 两个文件都下载成功后再一起替换，避免只更新了一个导致新旧版本混用
-  if download_file "$BASE_URL/speedtest.py" "$INSTALL_DIR/speedtest.py.new" && \
-     download_file "$BASE_URL/ui.py" "$INSTALL_DIR/ui.py.new"; then
-    mv -f "$INSTALL_DIR/speedtest.py.new" "$INSTALL_DIR/speedtest.py"
-    mv -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
-  else
-    rm -f "$INSTALL_DIR/speedtest.py.new" "$INSTALL_DIR/ui.py.new"
-    if [ -f "$INSTALL_DIR/speedtest.py" ] && [ -f "$INSTALL_DIR/ui.py" ]; then
-      warn "在线更新失败（可能是 GitHub 网络连接超时），将继续使用本地已有版本。"
+  # 只有 speedtest.py 是必需的；ui.py 是网页界面（仅 --ui 用到），从同一个源顺带下载，失败不影响测速
+  local base="" host="" downloaded=0
+  for base in "${BASE_URLS[@]}"; do
+    host="${base#https://}"; host="${host#http://}"; host="${host%%/*}"
+    info "尝试下载源：$host"
+    if download_file "$base/speedtest.py" "$INSTALL_DIR/speedtest.py.new"; then
+      mv -f "$INSTALL_DIR/speedtest.py.new" "$INSTALL_DIR/speedtest.py"
+      if download_file "$base/ui.py" "$INSTALL_DIR/ui.py.new" 2>/dev/null; then
+        mv -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
+      else
+        # 旧版 ui.py 可能和新 speedtest.py 不匹配，删掉比混用安全
+        rm -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
+      fi
+      downloaded=1
+      break
+    fi
+    rm -f "$INSTALL_DIR/speedtest.py.new"
+    warn "$host 连接失败，换下一个下载源..."
+  done
+  if [ "$downloaded" -ne 1 ]; then
+    if [ -f "$INSTALL_DIR/speedtest.py" ]; then
+      warn "所有下载源都连接失败，将继续使用本地已有版本。"
       return 0
     fi
-    err "下载失败：$BASE_URL"
+    err "所有下载源都连接失败（GitHub raw 和 jsDelivr 都连不上）。"
     echo "" >&2
-    echo "可能原因：当前网络无法直连 GitHub raw。" >&2
-    echo "建议排查：" >&2
-    echo "  1. 检查网络/代理设置后重试" >&2
-    echo "  2. 或打开浏览器下载仓库源码压缩包：https://github.com/oktothemoon/llm-speedtest" >&2
-    echo "  3. 若有镜像源，可设置环境变量 LLM_SPEEDTEST_BASE_URL 后重试" >&2
+    echo "这通常是临时的网络波动，请过一两分钟后重新运行同一条命令。" >&2
+    echo "如果多次重试仍然失败：" >&2
+    echo "  1. 检查网络或代理设置" >&2
+    echo "  2. 或用浏览器打开 https://github.com/oktothemoon/llm-speedtest ，点 Code → Download ZIP，解压后运行 python3 speedtest.py" >&2
     exit 1
   fi
   chmod +x "$INSTALL_DIR/speedtest.py" 2>/dev/null || true
