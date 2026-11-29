@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.32"
+CLIENT_VERSION = "0.3.33"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -883,37 +883,83 @@ KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
 ]
 
 
+# Family name followed by its version. The minor digit may come with or without a dot, so "qwen3.8" and the
+# leaderboard id "qwen38" both read as 3.8, while "qwen3-27b" stays 3 and "qwen4-35b" stays 4.
+_MODEL_FAMILY_RES: List[Tuple[str, "re.Pattern[str]"]] = [
+    ("qwen", re.compile(r"qwen[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    ("gemma", re.compile(r"gemma[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    ("deepseek", re.compile(r"(?:deepseek|\bds)[\s_-]*v(\d)(?:\.?(\d))?(?![\d.])")),
+    ("glm", re.compile(r"glm[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    ("kimi", re.compile(r"kimi[\s_-]*k(\d)(?:\.?(\d))?(?![\d.])")),
+    ("gpt-oss", re.compile(r"gpt[\s_-]*oss()()")),
+]
+# Total parameter count like "27b" / "35b"; the active count of an MoE ("a3b") and "4bit" are not sizes
+_MODEL_SIZE_RE = re.compile(r"(?<![a-z\d.])(\d+(?:\.\d+)?)b(?![a-z\d])")
+
+# leaderboard id -> (family, version, total size in B or None, extra words that must all appear)
+_MODEL_ID_RULES: List[Tuple[str, str, str, Optional[str], Tuple[str, ...]]] = [
+    ("qwen38-flash-next", "qwen", "3.8", None, ("flash", "next")),
+    ("qwen38-27b", "qwen", "3.8", "27", ()),
+    ("qwen36-35b-a3b", "qwen", "3.6", "35", ()),
+    ("qwen36-27b", "qwen", "3.6", "27", ()),
+    ("qwen35-9b", "qwen", "3.5", "9", ()),
+    ("qwen35-4b", "qwen", "3.5", "4", ()),
+    ("ds-v41-flash", "deepseek", "4.1", None, ("flash",)),
+    ("glm-53-flash", "glm", "5.3", None, ("flash",)),
+    ("kimi-k3", "kimi", "3", None, ()),
+    ("gpt-oss-120b", "gpt-oss", "", "120", ()),
+    ("gpt-oss-20b", "gpt-oss", "", "20", ()),
+    ("gemma4-31b", "gemma", "4", "31", ()),
+    ("gemma4-26b-a4b", "gemma", "4", "26", ()),
+    ("gemma4-12b", "gemma", "4", "12", ()),
+]
+
+
+def parse_model_name(raw: str) -> Optional[Tuple[str, str, Optional[str], str]]:
+    """(family, version, total size in B, lowercased text after the family) or None for an unknown family."""
+    s = (raw or "").lower().replace("\\", "/")
+    best = None
+    for family, rx in _MODEL_FAMILY_RES:
+        m = rx.search(s)
+        if m and (best is None or m.start() < best[1].start()):
+            best = (family, m)
+    if not best:
+        return None
+    family, m = best
+    version = m.group(1) + (f".{m.group(2)}" if m.group(2) else "")
+    tail = s[m.end():]
+    size_m = _MODEL_SIZE_RE.search(tail)
+    size = size_m.group(1) if size_m else None
+    return family, version, size, tail
+
+
 def map_model_id(raw: str) -> Optional[str]:
-    s = (raw or "").lower()
-    if "kimi" in s and "k3" in s:
-        return "kimi-k3"
-    if "deepseek" in s and ("4.1" in s or "41" in s) and "flash" in s:
-        return "ds-v41-flash"
-    if "glm" in s and ("5.3" in s or "53" in s) and "flash" in s:
-        return "glm-53-flash"
-    if "qwen" in s and ("3.8" in s or "38" in s) and "flash" in s and "next" in s:
-        return "qwen38-flash-next"
-    if "qwen" in s and ("3.8" in s or "38" in s) and "27b" in s:
-        return "qwen38-27b"
-    if "qwen" in s and ("3.6" in s or "36" in s) and "27b" in s:
-        return "qwen36-27b"
-    if "qwen" in s and ("3.6" in s or "36" in s) and "35b" in s:
-        return "qwen36-35b-a3b"
-    if "qwen" in s and ("3.5" in s or "35" in s) and "9b" in s:
-        return "qwen35-9b"
-    if "qwen" in s and ("3.5" in s or "35" in s) and "4b" in s:
-        return "qwen35-4b"
-    if "gpt-oss" in s and "120b" in s:
-        return "gpt-oss-120b"
-    if "gpt-oss" in s and "20b" in s:
-        return "gpt-oss-20b"
-    if "gemma" in s and "4" in s and "31b" in s:
-        return "gemma4-31b"
-    if "gemma" in s and "4" in s and "26b" in s:
-        return "gemma4-26b-a4b"
-    if "gemma" in s and "4" in s and "12b" in s:
-        return "gemma4-12b"
+    """Map a model name to a leaderboard model id by exact family, version and size; None when unsure.
+
+    Versions and sizes are compared whole: Gemma-3 with a Q4 quant is not Gemma-4, and
+    Qwen4-35B-A4B is neither Qwen3.5 nor a 4B model."""
+    parsed = parse_model_name(raw)
+    if not parsed:
+        return None
+    family, version, size, tail = parsed
+    words = set(re.findall(r"[a-z]+", tail))
+    for mid, r_family, r_version, r_size, r_words in _MODEL_ID_RULES:
+        if family != r_family or version != r_version:
+            continue
+        if r_size is not None and size != r_size:
+            continue
+        if any(w not in words for w in r_words):
+            continue
+        return mid
     return None
+
+
+def normalize_typed_model_id(text: str) -> Optional[str]:
+    """Turn a model name the user typed ("Qwen4 27B", "qwen4.5-27b") into an id shaped like the
+    leaderboard's ("qwen4-27b", "qwen45-27b"); None when nothing usable is left."""
+    s = strip_local_model_path(text or "").lower().replace(".", "")
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:48].strip("-")
+    return s or None
 
 
 def infer_quant(raw: str) -> Optional[str]:
@@ -3743,18 +3789,18 @@ def run_interactive_wizard(
             ),
             file=sys.stderr,
         )
-        default_label = KNOWN_LEADERBOARD_MODELS[0][1]
-        print(f"  请选择实际测试的模型编号（或直接输入模型名，直接回车默认 1) {default_label}）：", file=sys.stderr)
+        # 回车不默认归到某个榜单模型：新模型（如刚发布的 Qwen4）的成绩被记到别的模型下比不上榜更糟
+        print("  如果实际测的是下面某个模型，输入编号；也可以输入模型名；直接回车 = 不归入任何榜单，只上传原始模型名：",
+              file=sys.stderr)
         for idx, (_mid, label) in enumerate(KNOWN_LEADERBOARD_MODELS, 1):
             print(f"   {idx:>2}) {label}", file=sys.stderr)
-        pick_raw = _ask(f"模型编号或名称（直接回车 = 1 {default_label}）") or "1"
-        if pick_raw:
-            if pick_raw.isdigit():
-                idx = int(pick_raw)
-                if 1 <= idx <= len(KNOWN_LEADERBOARD_MODELS):
-                    args.model_id = KNOWN_LEADERBOARD_MODELS[idx - 1][0]
-            else:
-                args.model_id = map_model_id(pick_raw) or pick_raw.strip().lower()
+        pick_raw = _ask("模型编号或名称（直接回车 = 不归入榜单）").strip()
+        if pick_raw.isdigit():
+            idx = int(pick_raw)
+            if 1 <= idx <= len(KNOWN_LEADERBOARD_MODELS):
+                args.model_id = KNOWN_LEADERBOARD_MODELS[idx - 1][0]
+        elif pick_raw:
+            args.model_id = map_model_id(pick_raw) or normalize_typed_model_id(pick_raw)
     guessed_q = args.quant
     ctx_str = args.ctx or DEFAULT_CTX_STR
 

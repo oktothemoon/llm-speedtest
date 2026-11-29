@@ -515,6 +515,8 @@ function setLbModels(list) {{
   lbModels = list;
   const sel = $('lb-model-select');
   sel.innerHTML = '';
+  const none = document.createElement('option'); none.value = ''; none.textContent = '不在列表中（不归入榜单）';
+  sel.appendChild(none);
   for (const [id, label] of list) {{
     const o = document.createElement('option'); o.value = id; o.textContent = label; sel.appendChild(o);
   }}
@@ -528,8 +530,8 @@ function applyDetectedModelId(modelId, rawName) {{
     sel.value = modelId;
     hint.classList.add('hidden');
   }} else {{
-    sel.value = lbModels[0][0];
-    hint.textContent = '接口返回的模型名为「' + (rawName || '?') + '」，无法自动识别，已默认选「' + lbModels[0][1] + '」，如不是请手动改。';
+    sel.value = '';
+    hint.textContent = '接口返回的模型名为「' + (rawName || '?') + '」，无法自动识别，将不归入任何榜单；如果实际是列表里的某个模型，请手动选择。';
     hint.classList.remove('hidden');
   }}
 }}

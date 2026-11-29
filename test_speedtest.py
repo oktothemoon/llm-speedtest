@@ -1113,11 +1113,47 @@ class WizardModelPickTests(unittest.TestCase):
                 pass
         return args.model_id
 
-    def test_enter_defaults_to_first_leaderboard_model(self):
-        self.assertEqual(self._run([""]), speedtest.KNOWN_LEADERBOARD_MODELS[0][0])
+    def test_enter_leaves_unknown_model_off_the_leaderboard(self):
+        # A model the leaderboard doesn't list yet (say Qwen4-27B) must not be filed under Qwen3.8-Flash-Next
+        self.assertIsNone(self._run([""]))
 
     def test_explicit_number_still_works(self):
         self.assertEqual(self._run(["2"]), speedtest.KNOWN_LEADERBOARD_MODELS[1][0])
+
+    def test_typed_name_is_mapped_or_normalized(self):
+        self.assertEqual(self._run(["Qwen3.8 27B"]), "qwen38-27b")
+        self.assertEqual(self._run(["Qwen4 27B"]), "qwen4-27b")
+
+
+class StrictModelMatchTests(unittest.TestCase):
+    def test_known_names_map(self):
+        for name, mid in (
+            ("Qwen3.8-27B-UD-Q4_K_M", "qwen38-27b"), ("qwen3.8:27b", "qwen38-27b"), ("Qwen/Qwen3.8-27B", "qwen38-27b"),
+            ("qwen3.8-27b-mlx-4bit", "qwen38-27b"), ("qwen38-27b", "qwen38-27b"),
+            ("Qwen3.8-Flash-Next-IQ3_S", "qwen38-flash-next"), ("Qwen3.6-35B-A3B-UD-Q4", "qwen36-35b-a3b"),
+            ("Qwen3.5-9B-Q4", "qwen35-9b"), ("DeepSeek-V4.1-Flash", "ds-v41-flash"), ("GLM-5.3-Flash", "glm-53-flash"),
+            ("Kimi-K3", "kimi-k3"), ("gpt-oss-20b-mxfp4", "gpt-oss-20b"), ("gpt-oss-120b", "gpt-oss-120b"),
+            ("google_gemma-4-12b-it-Q4_K_M", "gemma4-12b"), ("Gemma-4-26B-A4B", "gemma4-26b-a4b"),
+        ):
+            self.assertEqual(speedtest.map_model_id(name), mid, name)
+        # every leaderboard id maps to itself
+        for mid, _label in speedtest.KNOWN_LEADERBOARD_MODELS:
+            self.assertEqual(speedtest.map_model_id(mid), mid, mid)
+
+    def test_lookalikes_do_not_map(self):
+        for name in (
+            "gemma-3-12b-it-Q4_K_M",   # the 4 in Q4 is not Gemma 4
+            "gemma-3-12b-it-mlx-4bit",
+            "Qwen4-35B-A4B",           # not Qwen3.5, and A4B is the active size, not 4B
+            "Qwen4-27B-Q4_K_M", "Qwen4-38B", "Qwen3.5-27B", "Qwen3-27B", "Qwen3.8-270B", "Qwen3.8-32B",
+            "Kimi-K3.5", "GLM-4.5-Flash", "DeepSeek-V3-Flash",
+        ):
+            self.assertIsNone(speedtest.map_model_id(name), name)
+
+    def test_normalize_typed_model_id(self):
+        self.assertEqual(speedtest.normalize_typed_model_id("Qwen4 27B"), "qwen4-27b")
+        self.assertEqual(speedtest.normalize_typed_model_id("qwen4.5-27b"), "qwen45-27b")
+        self.assertIsNone(speedtest.normalize_typed_model_id("  "))
 
 
 if __name__ == "__main__":
