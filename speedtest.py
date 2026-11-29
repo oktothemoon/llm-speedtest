@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.33"
+CLIENT_VERSION = "0.3.34"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -881,6 +881,23 @@ KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
     ("gemma4-26b-a4b", "Gemma-4-26B-A4B"),
     ("gemma4-12b", "Gemma-4-12B"),
 ]
+
+# 天梯图网页目前真正有榜单展示的模型。服务端会收下所有模型的成绩，但这里之外的模型在网页上暂时看不到；
+# 网站开放新模型的榜单后在这里加上它的 id。服务端回了排名（ranking）也视为已有榜单。
+LIVE_BOARD_MODEL_IDS = ("qwen38-flash-next", "qwen38-27b", "gemma4-26b-a4b", "ds-v41-flash")
+
+
+def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
+    """None when the result shows on the website's leaderboard; otherwise one honest line saying it is saved
+    but not on a board yet, so the upload card doesn't claim "上榜" for a model the site doesn't display."""
+    if ranking or (model_id and model_id in LIVE_BOARD_MODEL_IDS):
+        return None
+    labels = dict(KNOWN_LEADERBOARD_MODELS)
+    live = "、".join(labels.get(m, m) for m in LIVE_BOARD_MODEL_IDS)
+    if not model_id:
+        return f"成绩已保存，但没有匹配到天梯图的榜单模型，不会出现在天梯图上（天梯图目前只展示 {live}）。"
+    name = labels.get(model_id, model_id)
+    return f"成绩已保存。天梯图目前只展示 {live}，{name} 的榜单开放后就能在天梯图上看到这条成绩。"
 
 
 # Family name followed by its version. The minor digit may come with or without a dot, so "qwen3.8" and the
@@ -4088,8 +4105,11 @@ def print_upload_ceremony(
     has_flagged = any(
         isinstance(r, dict) and r.get("status") == "flagged" for r in (resp.get("results") or [])
     ) if isinstance(resp.get("results"), list) else False
+    not_on_board = board_notice(mdl.get("model_id"), ranking)
     if has_flagged and not ranking:
         title = "★ 成绩已提交，等待人工审核后上榜 ★"
+    elif not_on_board:
+        title = "★ 实测已提交！该模型的天梯榜单暂未开放 ★"
     elif is_king:
         title = "★ 新王登基！你的本机实测已登顶同配置同模型榜首！ ★"
     elif is_pioneer:
@@ -4181,6 +4201,8 @@ def print_upload_ceremony(
             )
 
     community_lines: List[str] = [f"  ! {line}" for line in review]
+    if not_on_board:
+        community_lines.append(f"  ◆ {not_on_board}")
     if resp.get("total_contributors"):
         community_lines.append(f"  ◆ {community_text(resp)}")
     if stats and isinstance(stats.get("group"), dict) and stats["group"].get("contributors"):
@@ -4202,6 +4224,10 @@ def print_upload_ceremony(
         if (not pb["is_pb"] and pb["best_id"] and rec_id and pb["best_id"] != rec_id)
         else "直达天梯图高亮我的成绩"
     )
+    if not_on_board:
+        # 高亮链接在没有榜单的模型上什么也定位不到，只给天梯图首页
+        ladder_url = "https://itbanana.com/llm-speed"
+        footer_label = "看看天梯图"
 
     title_w = _display_width(title)
     # 卡片宽度不超过终端宽度：过宽时终端会把每条边框折行，整张卡片就散了

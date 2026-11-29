@@ -795,7 +795,7 @@ $('btn-upload').onclick = async () => {{
     const verLabel = '🔒 本机实采';
     const pageUrl = ranking && ranking.ladder_url
       ? ranking.ladder_url
-      : (recId
+      : (recId && !res.board_notice
         ? `https://itbanana.com/llm-speed?highlight=${{recId}}`
         : 'https://itbanana.com/llm-speed');
 
@@ -889,6 +889,13 @@ $('btn-upload').onclick = async () => {{
       extraLine += `${{extraLine ? ' ' : ''}}${{refTxt}}`;
     }}
 
+    // 网站还没开放这个模型的榜单：不说「上榜」，链接也不带高亮（定位不到）
+    const boardNotice = res.board_notice || '';
+    if (boardNotice) {{
+      celebTitle = '📮 实测已提交！该模型的天梯榜单暂未开放';
+      extraLine = boardNotice + (extraLine ? ' ' + extraLine : '');
+    }}
+
     const reviewNotes = Array.isArray(res.review_notes) ? res.review_notes : [];
     if (reviewNotes.length) {{
       const hasFlagged = (resp.results || []).some((r) => r && r.status === 'flagged');
@@ -900,7 +907,9 @@ $('btn-upload').onclick = async () => {{
       ? (bestRecId && bestRecId !== recId
         ? `🏆 去速度天梯图查看本次 #${{recId}} 与个人最佳 #${{bestRecId}} →`
         : `🏆 去速度天梯图查看我的 #${{recId}} 排名与同卡配方 →`)
-      : (recId ? `去 itbanana.com 查看我的 #${{recId}} 实测记录 →` : '前往 itbanana.com/llm-speed 查看实测榜 →');
+      : (boardNotice
+        ? '去 itbanana.com/llm-speed 看看天梯图 →'
+        : (recId ? `去 itbanana.com 查看我的 #${{recId}} 实测记录 →` : '前往 itbanana.com/llm-speed 查看实测榜 →'));
     const mdlRaw = String(mdl.model_raw || '-');
     const quantSuffix = (mdl.quant && String(mdl.quant).toLowerCase() !== mdlRaw.trim().toLowerCase())
       ? ' · ' + mdl.quant
@@ -1268,6 +1277,9 @@ def create_ui_server(
                     "response": resp,
                     "stats": stats,
                     "review_notes": st_module.review_notice(resp) if isinstance(resp, dict) else [],
+                    "board_notice": st_module.board_notice(
+                        model_id, resp.get("ranking") if isinstance(resp, dict) else None
+                    ),
                 })
             else:
                 self._send_json(404, {"error": "Not found"})

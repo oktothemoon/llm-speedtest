@@ -1125,6 +1125,37 @@ class WizardModelPickTests(unittest.TestCase):
         self.assertEqual(self._run(["Qwen4 27B"]), "qwen4-27b")
 
 
+class BoardNoticeTests(unittest.TestCase):
+    def test_live_board_and_ranked_results_get_no_notice(self):
+        self.assertIsNone(speedtest.board_notice("qwen38-flash-next"))
+        self.assertIsNone(speedtest.board_notice("qwen38-27b"))
+        self.assertIsNone(speedtest.board_notice("qwen4-27b", {"same_hw_rank": 1}))
+
+    def test_model_without_board_is_not_called_on_the_board(self):
+        n = speedtest.board_notice("qwen4-27b")
+        self.assertIn("qwen4-27b", n)
+        self.assertIn("Qwen3.8-Flash-Next", n)
+        self.assertIn("没有匹配", speedtest.board_notice(None))
+
+    def _card(self, model_id):
+        payload = {"hardware": {"hw_raw": "AMD Radeon AI PRO R9700", "gpu_count": 1}, "software": {},
+                   "model": {"model_id": model_id, "model_raw": "m", "quant": "Q4_K_M"},
+                   "results": [{"ctx_prompt": 1024, "tg_tps": 49.75, "pp_tps": 876.5}]}
+        out = io.StringIO()
+        with mock.patch("sys.stderr", out), mock.patch("sys.stdout", out):
+            speedtest.print_upload_ceremony(payload, {"record_id": 210})
+        return out.getvalue()
+
+    def test_upload_card(self):
+        card = self._card("qwen4-27b")
+        self.assertIn("暂未开放", card)
+        self.assertNotIn("成功上榜", card)
+        self.assertNotIn("highlight=", card)
+        card = self._card("qwen38-flash-next")
+        self.assertIn("成功上榜", card)
+        self.assertIn("highlight=210", card)
+
+
 class StrictModelMatchTests(unittest.TestCase):
     def test_known_names_map(self):
         for name, mid in (
