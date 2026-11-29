@@ -2296,7 +2296,8 @@ class MultiServiceDiscoveryTests(unittest.TestCase):
 
     def test_choosing_a_keyed_service_asks_for_the_key(self):
         a = _serve_routes(self, {}, model="open-model")
-        locked = _serve_routes(self, {"GET /v1/models": (401, {"error": "key"}), "GET /models": (401, {"error": "key"})})
+        locked = _serve_routes(self, {"GET /v1/models": (401, {"error": "key"}), "GET /models": (401, {"error": "key"}),
+                                      "GET /health": (200, {"service": "basalt", "model": "other-model"})})
         with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [a]), \
              mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[locked]):
             with self.assertRaises(speedtest.AuthRequiredError) as cm:
@@ -2368,3 +2369,64 @@ class SelfReportEndToEndTests(unittest.TestCase):
         self.assertEqual(args.engine, "basalt")
         self.assertEqual(args.kv_cache, "int8")
         self.assertFalse(any("MTP" in a for a in asked), asked)
+
+
+class SameServerPortsTests(unittest.TestCase):
+    """Windows + Strata desktop: the app's port forwards /v1/* (keyless, short model name), the engine's own port
+    needs a key but answers /health, and an unrelated port answers 401 to everything."""
+
+    def _layout(self):
+        html = "<!doctype html><html><head><title>Strata</title></head></html>"
+        app = _serve_routes(self, {
+            "GET /v1/models": (200, {"object": "list", "data": [{"id": "iq3_s", "object": "model", "owned_by": "strata"}]}),
+            "GET /health": (200, html), "GET /metrics": (200, html), "GET /props": (200, html),
+        })
+        engine = _serve_routes(self, {
+            "GET /health": (200, {"status": "ok", "model": "qwen3.8-flash-next-iq3_s", "api_key": True, "service": "strata"}),
+            "GET /v1/models": (401, {"error": "key"}), "GET /models": (401, {"error": "key"}),
+            "GET /metrics": (401, {"error": "key"}),
+        })
+        mystery = _serve_routes(self, {"*": (401, {"error": "key"})})
+        return app, engine, mystery
+
+    def test_one_strata_behind_three_ports_needs_no_choice(self):
+        app, engine, mystery = self._layout()
+        chooser = mock.Mock(side_effect=AssertionError("must not ask"))
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [mystery]), \
+             mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[app, engine]):
+            ep, models = speedtest.discover_endpoint(chooser=chooser)
+        self.assertEqual((ep, models), (app, ["iq3_s"]))
+        self.assertEqual(speedtest.other_running_services(app), [])
+        self.assertEqual(speedtest.LAST_DISCOVERY["aliases"], {engine: app})
+        self.assertEqual(speedtest.LAST_DISCOVERY["unknown_auth"], [mystery])
+        self.assertEqual(speedtest.probe_server(app, "iq3_s").get("engine"), "strata")
+        self.assertEqual(speedtest.infer_engine_auto(app, "iq3_s"), "strata")
+
+    def test_only_unknown_keyed_port_still_asks_for_key(self):
+        mystery = _serve_routes(self, {"*": (401, {"error": "key"})})
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [mystery]), \
+             mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[]):
+            with self.assertRaises(speedtest.AuthRequiredError):
+                speedtest.discover_endpoint()
+
+    def test_two_different_servers_are_still_offered(self):
+        app, engine, _ = self._layout()
+        basalt = _serve_routes(self, {"GET /health": (200, {"service": "basalt", "model": "qwen3.8-flash-next-iq3-xxs"})},
+                               model="qwen3.8-flash-next-iq3-xxs")
+        seen = {}
+
+        def chooser(hits, auth):
+            seen["n"] = len(hits) + len(auth)
+            return hits[0][0]
+
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [basalt]), \
+             mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[app, engine]):
+            speedtest.discover_endpoint(chooser=chooser)
+        self.assertEqual(seen["n"], 2)
+        self.assertEqual(speedtest.other_running_services(basalt), [app])
+
+    def test_same_model_tail_match(self):
+        self.assertTrue(speedtest._same_model("iq3_s", "qwen3.8-flash-next-iq3_s"))
+        self.assertTrue(speedtest._same_model("Qwen3.8-Flash-Next-IQ3_S", "qwen3.8-flash-next-iq3_s"))
+        self.assertFalse(speedtest._same_model("iq3_s", "qwen3.8-flash-next-iq3_xxs"))
+        self.assertFalse(speedtest._same_model(None, "x"))

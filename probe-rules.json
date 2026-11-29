@@ -65,6 +65,12 @@
       "value": "vllm"
     },
     {
+      "field": "runtime",
+      "get": "/v1/models",
+      "key": "data.0.owned_by",
+      "map": "engine_text"
+    },
+    {
       "field": "engine_version",
       "only": [
         "maya"

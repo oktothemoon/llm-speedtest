@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.29"
+CLIENT_VERSION = "0.3.30"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1779,7 +1779,7 @@ def _is_empty_models_payload(data: Any) -> bool:
 
 
 # 最近一次自动扫描发现的全部本机推理服务：hits=[(endpoint, models)]，auth=[endpoint]（需要 API Key）
-LAST_DISCOVERY: Dict[str, Any] = {"hits": [], "auth": []}
+LAST_DISCOVERY: Dict[str, Any] = {"hits": [], "auth": [], "aliases": {}, "unknown_auth": [], "identity": {}}
 
 
 def _port_of(url: str) -> Optional[int]:
@@ -1862,9 +1862,10 @@ def discover_endpoint(
             continue
         seen_ports.add(port)
         uniq_auth.append(ep)
-    LAST_DISCOVERY["hits"], LAST_DISCOVERY["auth"] = uniq_hits, uniq_auth
+    uniq_hits, uniq_auth, aliases = group_service_ports(uniq_hits, uniq_auth, api_key=api_key)
+    LAST_DISCOVERY["hits"], LAST_DISCOVERY["auth"], LAST_DISCOVERY["aliases"] = uniq_hits, uniq_auth, aliases
 
-    if uniq_hits and chooser and len(uniq_hits) + len(uniq_auth) > 1:
+    if uniq_hits and chooser and len(uniq_hits) + len(uniq_auth) > 1:  # (several DIFFERENT servers)
         picked = chooser(uniq_hits, uniq_auth)
         for ep, models in uniq_hits:
             if ep == picked:
@@ -1874,8 +1875,9 @@ def discover_endpoint(
     if uniq_hits:
         return uniq_hits[0]
 
-    if uniq_auth:
-        raise AuthRequiredError(uniq_auth[0], 401)
+    keyed = uniq_auth or LAST_DISCOVERY.get("unknown_auth") or []
+    if keyed:
+        raise AuthRequiredError(keyed[0], 401)
     if empty_cand:
         raise RuntimeError(
             f"已发现本机服务 {empty_cand}，但当前未加载任何模型（/models 返回空列表），请先在客户端中加载并启动模型。"
@@ -1885,6 +1887,79 @@ def discover_endpoint(
         "  · 如果你使用的是 Strata / LM Studio 等桌面客户端，请确认已加载模型并开启本地 API 服务；\n"
         "  · 如果使用了自定义端口，可在下方直接输入端口号（如 8080 或 17880）。"
     )
+
+
+def _health_identity(endpoint: str) -> Tuple[Optional[str], Optional[str]]:
+    """(engine, model) from a server's /health without any API key (Strata / Basalt answer it even when
+    the rest of the API needs a key). (None, None) when it does not say."""
+    root = re.sub(r"/v1$", "", endpoint.rstrip("/"), flags=re.IGNORECASE)
+    try:
+        data = http_json(f"{root}/health", timeout=1.5)
+    except Exception:
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    eng = infer_engine_from_text(str(data.get("service") or "")) if data.get("service") else None
+    model = data.get("model") if isinstance(data.get("model"), str) else None
+    return eng, model
+
+
+def _same_model(a: Optional[str], b: Optional[str]) -> bool:
+    """Model names of one server seen through two ports: equal, or one is the tail of the other
+    ('iq3_s' from a desktop app's proxy vs 'qwen3.8-flash-next-iq3_s' from the engine itself)."""
+    if not a or not b:
+        return False
+    x, y = a.strip().lower(), b.strip().lower()
+    return x == y or x.endswith(y) or y.endswith(x)
+
+
+def group_service_ports(
+    hits: List[Tuple[str, List[str]]], auth: List[str], api_key: Optional[str] = None,
+) -> Tuple[List[Tuple[str, List[str]]], List[str], Dict[str, str]]:
+    """Fold several ports of ONE inference server into one entry.
+
+    A desktop app may forward /v1/* from its own port (keyless) to the engine's port (keyed): the same engine and
+    model on both is one server, reached through the keyless port. A keyed port that does not say what it is (every
+    path 401) is not counted as an inference server; it is kept in LAST_DISCOVERY["unknown_auth"] only as a last
+    resort. Returns (hits, auth, aliases) where aliases maps a folded port's endpoint to the one kept."""
+    ident: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
+    for ep, models in hits:
+        eng = probe_server(ep, models[0] if models else "", api_key=api_key).get("engine")
+        h_eng, h_model = _health_identity(ep)
+        ident[ep] = (eng or h_eng, models[0] if models else h_model)
+    for ep in auth:
+        ident[ep] = _health_identity(ep)
+
+    groups: List[List[str]] = []
+    for ep in [e for e, _m in hits] + list(auth):
+        eng, model = ident[ep]
+        for g in groups:
+            g_eng, g_model = ident[g[0]]
+            if eng and eng == g_eng and _same_model(model, g_model):
+                g.append(ep)
+                break
+        else:
+            groups.append([ep])
+
+    models_of = dict(hits)
+    out_hits: List[Tuple[str, List[str]]] = []
+    out_auth: List[str] = []
+    unknown_auth: List[str] = []
+    aliases: Dict[str, str] = {}
+    for g in groups:
+        keep = next((e for e in g if e in models_of), g[0])   # a keyless port first
+        for e in g:
+            if e != keep:
+                aliases[e] = keep
+        if keep in models_of:
+            out_hits.append((keep, models_of[keep]))
+        elif ident[keep][0]:
+            out_auth.append(keep)
+        else:
+            unknown_auth.append(keep)
+    LAST_DISCOVERY["unknown_auth"] = unknown_auth
+    LAST_DISCOVERY["identity"] = ident
+    return out_hits, out_auth, aliases
 
 
 def other_running_services(chosen_endpoint: str) -> List[str]:
@@ -1912,7 +1987,11 @@ def describe_service(endpoint: str, models: List[str], api_key: Optional[str] = 
 def choose_service_interactive(hits: List[Tuple[str, List[str]]], auth: List[str]) -> Optional[str]:
     """Let the person pick which of several running inference servers to test."""
     rows: List[Tuple[str, str]] = [(ep, describe_service(ep, models)) for ep, models in hits]
-    rows += [(ep, f"端口 {_port_of(ep)} · 需要 API Key") for ep in auth]
+    ident = LAST_DISCOVERY.get("identity") or {}
+    for ep in auth:
+        eng, model = ident.get(ep, (None, None))
+        what = " · ".join(x for x in (eng, model) if x)
+        rows.append((ep, f"端口 {_port_of(ep)}{' · ' + what if what else ''} · 需要 API Key"))
     print("\n◆ 本机发现多个推理服务，请选择要测速的那个：", file=sys.stderr)
     for idx, (_ep, label) in enumerate(rows, 1):
         print(f"   {idx}) {label}", file=sys.stderr)
@@ -1955,6 +2034,8 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "get": "/api/v0/models", "key": "data.0.compatibility_type", "map": "lmstudio"},
         {"field": "runtime", "get": "/api/version", "has": ["version"], "value": "ollama"},
         {"field": "runtime", "text": "/metrics", "contains": "vllm:", "value": "vllm"},
+        # 桌面应用的转发端口（如 Strata 应用的 47831）只转发 /v1/*，靠 /v1/models 的 owned_by 认出背后的引擎
+        {"field": "runtime", "get": "/v1/models", "key": "data.0.owned_by", "map": "engine_text"},
         # ---- engine_version
         {"field": "engine_version", "only": ["maya"], "get": "/health", "key": "version"},
         {"field": "engine_version", "get": "/metrics", "key": "engine.version"},
@@ -4165,7 +4246,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args.gen_tokens = max(16, min(4096, int(args.gen_tokens or 256)))
 
     # 2. Discover or resolve local-only endpoint
-    LAST_DISCOVERY["hits"], LAST_DISCOVERY["auth"] = [], []
+    LAST_DISCOVERY.update(hits=[], auth=[], aliases={}, unknown_auth=[], identity={})
     if args.endpoint:
         try:
             endpoint, models = resolve_endpoint(args.endpoint, api_key=args.api_key, explicit_model=args.model)
