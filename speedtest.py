@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.30"
+CLIENT_VERSION = "0.3.31"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -2441,6 +2441,30 @@ def _strip_model_file_ext(name: str) -> str:
     return re.sub(r"\.(?:gguf|bin|safetensors|mlx)$", "", name.strip(), flags=re.IGNORECASE)
 
 
+_MODEL_FILE_EXT_RE = re.compile(r"\.(?:gguf|bin|safetensors|mlx)$", re.IGNORECASE)
+
+
+def strip_local_model_path(name: str) -> str:
+    """Drop local directories from a model name the server reports as a file path.
+
+    llama.cpp reports '-m /home/<user>/models/X.gguf' verbatim as the model name; only 'X' may leave the
+    machine. Hub-style names like 'Qwen/Qwen3.8-27B' and ollama tags like 'qwen3.8:27b' stay as they are."""
+    s = (name or "").strip()
+    if not s:
+        return s
+    norm = s.replace("\\", "/")
+    looks_like_path = (
+        norm.startswith(("/", "~", "./", "../"))
+        or re.match(r"^[A-Za-z]:/", norm) is not None
+        or norm.count("/") >= 2
+        or ("/" in norm and _MODEL_FILE_EXT_RE.search(norm) is not None)
+    )
+    if not looks_like_path:
+        return s
+    base = os.path.basename(norm.rstrip("/"))
+    return _strip_model_file_ext(base) or base
+
+
 def resolve_model_raw(
     endpoint: str,
     model_name: str,
@@ -2453,7 +2477,7 @@ def resolve_model_raw(
     When API only returned a short alias (e.g. 'iq3_s'), prefer the pure filename stem
     from local /props or /models metadata; otherwise fall back to '<Label> (<alias>)'.
     """
-    raw = (model_name or "").strip()
+    raw = strip_local_model_path(model_name)
     if not raw or map_model_id(raw):
         return raw
 
@@ -3766,7 +3790,7 @@ def run_interactive_wizard(
     if not args.engine:
         missing.append("引擎如 Strata/llama.cpp")
     if not args.kv_cache:
-        missing.append("KV如 kv int8/q8_0/fp8/f16")
+        missing.append("KV 如 kv f16 / kv q8_0 / kv int8")
     if hw.get("kind") == "gpu" and not hw.get("ram_type"):
         missing.append("内存如 DDR4/DDR5 双通道")
     if args.mtp is None and sensitive:

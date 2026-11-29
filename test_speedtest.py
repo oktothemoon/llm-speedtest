@@ -1010,6 +1010,20 @@ class TestLocalListeningDiscovery(unittest.TestCase):
         ):
             self.assertEqual(speedtest._detect_http_engine("http://127.0.0.1:47831/v1"), "strata")
 
+    def test_resolve_model_raw_strips_local_path(self):
+        # llama.cpp reports the -m path verbatim; the user name and folders must never be uploaded
+        for raw in (
+            "/home/alice/DSH/models/Qwen3.8-27B-UD-Q4_K_M.gguf",
+            "C:\\Users\\alice\\models\\Qwen3.8-27B-UD-Q4_K_M.gguf",
+            "~/models/Qwen3.8-27B-UD-Q4_K_M.gguf",
+            "models/Qwen3.8-27B-UD-Q4_K_M.gguf",
+        ):
+            got = speedtest.resolve_model_raw("http://127.0.0.1:8080/v1", raw)
+            self.assertEqual(got, "Qwen3.8-27B-UD-Q4_K_M", raw)
+        # Hub org/name and ollama tags are not paths and stay as they are
+        self.assertEqual(speedtest.strip_local_model_path("Qwen/Qwen3.8-27B"), "Qwen/Qwen3.8-27B")
+        self.assertEqual(speedtest.strip_local_model_path("qwen3.8:27b"), "qwen3.8:27b")
+
     def test_resolve_model_raw_privacy_and_fallback(self):
         # Recognizable API name stays untouched
         self.assertEqual(
