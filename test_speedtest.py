@@ -34,6 +34,8 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 5000 Blackwell", 48), "rtxpro5000")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 95), "rtxpro6000")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000D", 84), "rtxpro6000d")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 5500 Blackwell", 84), "rtxpro5500")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 5500 Blackwell", None), "rtxpro5500")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000D", None), "rtxpro6000d")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000 Blackwell", 82), "rtxpro6000d")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA GeForce RTX 5060 Ti", 16), "rtx5060ti16")
