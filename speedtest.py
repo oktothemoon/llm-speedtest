@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.39"
+CLIENT_VERSION = "0.3.40"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -345,7 +345,7 @@ HW_ID_LABELS = {
     "rtx2080ti-22": "RTX 2080 Ti 22GB",
     "rtxpro6000": "RTX PRO 6000 Blackwell", "rtxpro6000d": "RTX PRO 6000D", "rtxpro5500": "RTX PRO 5500 Blackwell", "rtxpro5000-72": "RTX PRO 5000 Blackwell 72GB",
     "rtxpro5000": "RTX PRO 5000 Blackwell 48GB", "rtxpro4500": "RTX PRO 4500 Blackwell", "rtxpro4000": "RTX PRO 4000 Blackwell",
-    "v100-16": "Tesla V100 16GB", "v100-32": "Tesla V100 32GB",
+    "v100-16": "Tesla V100 16GB", "v100-32": "Tesla V100 32GB", "t10": "Tesla T10 16GB",
     "rx7900xtx": "RX 7900 XTX", "rx7900xt": "RX 7900 XT", "r9700": "Radeon AI PRO R9700",
     "rx9070xt": "RX 9070 XT", "rx9070": "RX 9070", "rx9060xt16": "RX 9060 XT 16GB",
     "w7900": "Radeon PRO W7900", "w7800-48": "Radeon PRO W7800 48GB", "mi50": "Instinct MI50 16GB",
@@ -364,7 +364,7 @@ HW_DEFAULT_VRAM = {
     "rtx4070tis": 16, "rtx4070ti": 12, "rtx4070s": 12, "rtx4070": 12, "rtx4060ti16": 16,
     "rtx3090": 24, "rtx3080-20": 20, "rtx3080ti": 12, "rtx3060": 12, "rtx2080ti-22": 22,
     "rtxpro6000": 96, "rtxpro6000d": 84, "rtxpro5500": 84, "rtxpro5000-72": 72, "rtxpro5000": 48, "rtxpro4500": 32, "rtxpro4000": 24,
-    "v100-16": 16, "v100-32": 32,
+    "v100-16": 16, "v100-32": 32, "t10": 16,
     "rx7900xtx": 24, "rx7900xt": 20, "r9700": 32, "rx9070xt": 16, "rx9070": 16, "rx9060xt16": 16,
     "w7900": 48, "w7800-48": 48, "mi50": 16,
     "arcprob70": 32, "arcprob60": 24, "arcb580": 12, "arca770": 16,
@@ -808,6 +808,10 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtx2080ti-22"
     if "v100" in s:
         return "v100-32" if v >= 28 else ("v100-16" if v >= 14 else None)
+    # Tesla T10：GeForce NOW 服务器拆机卡（TU102 阉割，16GB GDDR6），nvidia-smi 名为 "Tesla T10"
+    # 另有少见的 24GB 版本，硬件库里还没有，显存 ≥20GB 时先不归到 16GB 这一档
+    if re.search(r"\bt10\b", s) and ("tesla" in s or "nvidia" in s or v >= 14) and v < 20:
+        return "t10"
 
     # AMD
     if "7900 xtx" in s:
