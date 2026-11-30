@@ -2599,3 +2599,47 @@ class SameServerPortsTests(unittest.TestCase):
         self.assertTrue(speedtest._same_model("Qwen3.8-Flash-Next-IQ3_S", "qwen3.8-flash-next-iq3_s"))
         self.assertFalse(speedtest._same_model("iq3_s", "qwen3.8-flash-next-iq3_xxs"))
         self.assertFalse(speedtest._same_model(None, "x"))
+
+
+class UnlistedGpuTests(unittest.TestCase):
+    def test_catalog_cards_map(self):
+        cases = [
+            ("NVIDIA H100 80GB HBM3", 80, "h100"), ("NVIDIA H100 PCIe", 80, "h100-pcie"), ("NVIDIA H20", 96, "h20"),
+            ("NVIDIA A100-SXM4-80GB", 80, "a100-80"), ("NVIDIA A100-PCIE-40GB", 40, "a100-40"),
+            ("NVIDIA L40S", 48, "l40s"), ("NVIDIA L20", 48, "l20"), ("NVIDIA A10G", 24, "a10"),
+            ("Tesla T4", 16, "t4"), ("Tesla P40", 24, "p40"), ("Tesla P100-PCIE-16GB", 16, "p100-16"),
+            ("NVIDIA RTX 6000 Ada Generation", 48, "rtx6000ada"), ("NVIDIA RTX A6000", 48, "rtxa6000"),
+            ("NVIDIA GeForce RTX 4080", 16, "rtx4080"), ("NVIDIA GeForce RTX 4060 Ti", 8, "rtx4060ti8"),
+            ("NVIDIA GeForce RTX 3090 Ti", 24, "rtx3090ti"), ("NVIDIA GeForce RTX 3080", 10, "rtx3080"),
+            ("NVIDIA GeForce RTX 3080", 12, "rtx3080-12"), ("NVIDIA GeForce RTX 3070", 8, "rtx3070"),
+            ("NVIDIA GeForce RTX 2080 Ti", 11, "rtx2080ti"), ("AMD Radeon RX 7900 GRE", 16, "rx7900gre"),
+            ("AMD Radeon RX 6800", 16, "rx6800"), ("AMD Radeon PRO W7800", 32, "w7800"),
+        ]
+        for name, v, want in cases:
+            self.assertEqual(speedtest.map_gpu_id(name, v), want, name)
+        for name, v in [("AMD A10-7850K Radeon R7 Graphics", 2), ("AMD Radeon RX 6800M", 12),
+                        ("NVIDIA GeForce RTX 4060 Laptop GPU", 8), ("NVIDIA H100 NVL", 94)]:
+            self.assertIsNone(speedtest.map_gpu_id(name, v), name)
+        # 每张独立显卡都有显示名和默认显存（统一内存设备没有默认显存）
+        self.assertEqual(set(speedtest.HW_ID_LABELS) - speedtest.UNIFIED_IDS, set(speedtest.HW_DEFAULT_VRAM))
+
+    def test_ceremony_unlisted_gpu(self):
+        payload = {
+            "hardware": {"hw_raw": "Tesla T99", "gpu_count": 4, "ram_gb": 96, "ram_type": "DDR4"},
+            "software": {"kv_cache": None},
+            "model": {"model_id": "qwen38-flash-next", "model_raw": "q4", "quant": "UD-Q4_K_XL"},
+            "results": [{"ctx_prompt": 1024, "tg_tps": 51.2, "pp_tps": 358.2, "ttft_ms": 2893, "runs": 3}],
+        }
+        resp = {"record_id": 239, "ranking": {
+            "unlisted_hw": True, "hw_raw": "Tesla T99", "unlisted_rank": 1, "unlisted_total": 3,
+            "record_id": 239, "ladder_url": "https://itbanana.com/llm-speed?highlight=239",
+        }}
+        buf = io.StringIO()
+        with mock.patch("sys.stderr", buf):
+            speedtest.print_upload_ceremony(payload, resp, None)
+        out = buf.getvalue()
+        self.assertIn("暂未收录", out)
+        self.assertIn("Tesla T99", out)
+        self.assertIn("highlight=239", out)
+        self.assertNotIn("同配置同模型速度排名", out)
+        self.assertNotIn("新王登基", out)

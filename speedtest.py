@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.40"
+CLIENT_VERSION = "0.3.41"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -356,6 +356,50 @@ HW_ID_LABELS = {
     "m3ultra": "Apple M3 Ultra", "m4max": "Apple M4 Max", "m4pro": "Apple M4 Pro", "m4": "Apple M4",
     "m2ultra": "Apple M2 Ultra", "m2max": "Apple M2 Max",
     "aimax395": "AMD Ryzen AI Max+ 395", "dgxspark": "NVIDIA DGX Spark",
+    # 与站点硬件库 catalog/gpus.json 同步补齐
+    "rtx4080": "RTX 4080",
+    "rtx4060ti8": "RTX 4060 Ti 8GB",
+    "rtx4060": "RTX 4060",
+    "rtx3090ti": "RTX 3090 Ti",
+    "rtx3080-12": "RTX 3080 12GB",
+    "rtx3080": "RTX 3080 10GB",
+    "rtx3070ti": "RTX 3070 Ti",
+    "rtx3070": "RTX 3070",
+    "rtx3060ti": "RTX 3060 Ti",
+    "rtx2080ti": "RTX 2080 Ti",
+    "titanrtx": "TITAN RTX",
+    "rtx6000ada": "RTX 6000 Ada",
+    "rtx5000ada": "RTX 5000 Ada",
+    "rtx4500ada": "RTX 4500 Ada",
+    "rtx4000ada": "RTX 4000 Ada",
+    "rtxa6000": "RTX A6000",
+    "rtxa5000": "RTX A5000",
+    "rtxa4000": "RTX A4000",
+    "h200": "H200",
+    "h100": "H100 SXM",
+    "h100-pcie": "H100 PCIe",
+    "h20": "H20",
+    "a100-80": "A100 80GB",
+    "a100-40": "A100 40GB",
+    "a800-80": "A800 80GB",
+    "l40s": "L40S",
+    "l40": "L40",
+    "l20": "L20",
+    "a40": "A40",
+    "a30": "A30",
+    "a10": "A10",
+    "l4": "L4",
+    "t4": "Tesla T4",
+    "p100-16": "Tesla P100 16GB",
+    "p40": "Tesla P40",
+    "rx7900gre": "RX 7900 GRE",
+    "rx7800xt": "RX 7800 XT",
+    "rx7600xt": "RX 7600 XT 16GB",
+    "rx6900xt": "RX 6900 XT",
+    "rx6800xt": "RX 6800 XT",
+    "rx6800": "RX 6800",
+    "w7800": "Radeon PRO W7800",
+    "mi100": "Instinct MI100",
 }
 
 HW_DEFAULT_VRAM = {
@@ -368,6 +412,50 @@ HW_DEFAULT_VRAM = {
     "rx7900xtx": 24, "rx7900xt": 20, "r9700": 32, "rx9070xt": 16, "rx9070": 16, "rx9060xt16": 16,
     "w7900": 48, "w7800-48": 48, "mi50": 16,
     "arcprob70": 32, "arcprob60": 24, "arcb580": 12, "arca770": 16,
+    # 与站点硬件库 catalog/gpus.json 同步补齐
+    "rtx4080": 16,
+    "rtx4060ti8": 8,
+    "rtx4060": 8,
+    "rtx3090ti": 24,
+    "rtx3080-12": 12,
+    "rtx3080": 10,
+    "rtx3070ti": 8,
+    "rtx3070": 8,
+    "rtx3060ti": 8,
+    "rtx2080ti": 11,
+    "titanrtx": 24,
+    "rtx6000ada": 48,
+    "rtx5000ada": 32,
+    "rtx4500ada": 24,
+    "rtx4000ada": 20,
+    "rtxa6000": 48,
+    "rtxa5000": 24,
+    "rtxa4000": 16,
+    "h200": 141,
+    "h100": 80,
+    "h100-pcie": 80,
+    "h20": 96,
+    "a100-80": 80,
+    "a100-40": 40,
+    "a800-80": 80,
+    "l40s": 48,
+    "l40": 48,
+    "l20": 48,
+    "a40": 48,
+    "a30": 24,
+    "a10": 24,
+    "l4": 24,
+    "t4": 16,
+    "p100-16": 16,
+    "p40": 24,
+    "rx7900gre": 16,
+    "rx7800xt": 16,
+    "rx7600xt": 16,
+    "rx6900xt": 16,
+    "rx6800xt": 16,
+    "rx6800": 16,
+    "w7800": 32,
+    "mi100": 32,
 }
 
 
@@ -751,6 +839,53 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     """Map raw GPU name + VRAM (GB) to canonical hw_id (supports modded VRAM cards)."""
     s = re.sub(r"\s+", " ", (name or "").lower()).strip()
     v = vram_gb or 0
+    compact = s.replace(" ", "")
+
+    # NVIDIA 数据中心 / 工作站卡：型号号码会和消费卡撞（如 RTX 4000 Ada 含 4000），先判断
+    # AMD APU 名字里也有 A10 / A8 之类，带 amd / radeon / intel 的名字不走这一段
+    if not any(k in s for k in ("amd", "radeon", "intel")):
+        if "h200" in s:
+            return "h200"
+        if re.search(r"\bh100\b", s):
+            if "nvl" in s:
+                return None  # H100 NVL 是 94GB / 3.9TB/s，库里还没有
+            return "h100-pcie" if "pcie" in s else "h100"
+        if re.search(r"\bh20\b", s):
+            return "h20" if v < 120 else None  # 另有 141GB 版，库里还没有
+        if re.search(r"\ba100\b", s):
+            if v >= 60 or "80gb" in compact:
+                return "a100-80"
+            return "a100-40" if (0 < v < 60 or "40gb" in compact) else None
+        if re.search(r"\ba800\b", s):
+            return "a800-80" if (v >= 60 or "80gb" in compact) else None
+        if re.search(r"\bl40s\b", s):
+            return "l40s"
+        if re.search(r"\bl40\b", s):
+            return "l40"
+        if re.search(r"\bl20\b", s):
+            return "l20"
+        if re.search(r"\bl4\b", s):
+            return "l4"
+        if re.search(r"\ba40\b", s):
+            return "a40"
+        if re.search(r"\ba30\b", s):
+            return "a30"
+        if re.search(r"\ba10g?\b", s):  # AWS 的 A10G 同为 24GB / 600GB/s
+            return "a10"
+        if re.search(r"\bt4\b", s):
+            return "t4"
+        if re.search(r"\bp40\b", s):
+            return "p40"
+        if re.search(r"\bp100\b", s):
+            return "p100-16" if (v >= 14 or "16gb" in compact) else None
+        m_ada = re.search(r"rtx (6000|5000|4500|4000) ada", s)
+        if m_ada:
+            return f"rtx{m_ada.group(1)}ada"
+        m_amp = re.search(r"rtx a(6000|5000|4000)\b", s)
+        if m_amp:
+            return f"rtxa{m_amp.group(1)}"
+        if "titan rtx" in s:
+            return "titanrtx"
 
     # NVIDIA Blackwell PRO / GeForce
     # 中国特供 RTX PRO 6000D 是 84GB（满血 6000 是 96GB）：名字带 6000D，或名字只写 6000 但显存明显不到 96GB
@@ -786,6 +921,8 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtx4090-48" if v >= 40 else "rtx4090"
     if "4080 super" in s:
         return "rtx4080s-32" if v >= 28 else "rtx4080s"
+    if "4080" in s and "laptop" not in s:
+        return "rtx4080"
     if "4070 ti super" in s:
         return "rtx4070tis"
     if "4070 ti" in s:
@@ -796,16 +933,32 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtx4070"
     if "4060 ti" in s and v >= 14:
         return "rtx4060ti16"
+    if "4060 ti" in s and "laptop" not in s:
+        return "rtx4060ti8"
+    if "4060" in s and "ti" not in s and "laptop" not in s:
+        return "rtx4060"
+    if "3090 ti" in s:
+        return "rtx3090ti"
     if "3090" in s:
         return "rtx3090"
     if "3080 ti" in s:
         return "rtx3080ti"
     if "3080" in s and "laptop" not in s and v >= 18:
         return "rtx3080-20"
+    if "3080" in s and "laptop" not in s:
+        return "rtx3080-12" if v >= 11 else "rtx3080"
+    if "3070 ti" in s and "laptop" not in s:
+        return "rtx3070ti"
+    if "3070" in s and "laptop" not in s:
+        return "rtx3070"
+    if "3060 ti" in s:
+        return "rtx3060ti"
     if "3060" in s and "ti" not in s and "laptop" not in s and v >= 10:
         return "rtx3060"
     if "2080 ti" in s and v >= 20:
         return "rtx2080ti-22"
+    if "2080 ti" in s and "laptop" not in s:
+        return "rtx2080ti"
     if "v100" in s:
         return "v100-32" if v >= 28 else ("v100-16" if v >= 14 else None)
     # Tesla T10：GeForce NOW 服务器拆机卡（TU102 阉割，16GB GDDR6），nvidia-smi 名为 "Tesla T10"
@@ -816,6 +969,8 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     # AMD
     if "7900 xtx" in s:
         return "rx7900xtx"
+    if "7900 gre" in s:
+        return "rx7900gre"
     if "7900 xt" in s:
         return "rx7900xt"
     if "r9700" in s:
@@ -828,12 +983,26 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rx9070"
     if "9060 xt" in s and v >= 14:
         return "rx9060xt16"
+    if "7800 xt" in s:
+        return "rx7800xt"
+    if "7600 xt" in s and v >= 14:
+        return "rx7600xt"
+    if "6900 xt" in s:
+        return "rx6900xt"
+    if "6800 xt" in s:
+        return "rx6800xt"
+    if re.search(r"\b6800\b", s) and "m" not in s.split("6800", 1)[1][:2]:
+        return "rx6800"
     if "w7900" in s:
         return "w7900"
     if "w7800" in s and v >= 40:
         return "w7800-48"
+    if "w7800" in s:
+        return "w7800"
     if "mi50" in s:
         return "mi50"
+    if "mi100" in s:
+        return "mi100"
 
     # Intel
     if "arc pro b70" in s or "b70" in s and "arc" in s:
@@ -4167,13 +4336,17 @@ def print_upload_ceremony(
     ) if isinstance(resp.get("results"), list) else False
     not_on_board = board_notice(mdl.get("model_id"), ranking)
     is_low = bool(ranking and ranking.get("low_quant"))
-    if is_low:
-        # 1-bit 极限量化成绩：不算主榜 / 同配置排名，下面的榜首类称号都不适用
+    # 显卡还没收录进网站硬件库：成绩已先列在天梯的「暂未收录的显卡」分区，不参与同配置排名
+    is_unlisted = bool(ranking and ranking.get("unlisted_hw"))
+    if is_low or is_unlisted:
+        # 1-bit 极限量化 / 未收录显卡的成绩：不算主榜 / 同配置排名，下面的榜首类称号都不适用
         is_king = is_pioneer = is_defend = is_new_pb = False
     if has_flagged and not ranking:
         title = "★ 成绩已提交，等待人工审核后上榜 ★"
     elif not_on_board:
         title = "★ 实测已提交！该模型的天梯榜单暂未开放 ★"
+    elif is_unlisted:
+        title = "★ 成绩已上天梯！你的显卡暂未收录，先列在「暂未收录的显卡」分区 ★"
     elif is_low:
         title = "★ 已收录！1-bit 极限量化成绩单独排名，不计入主榜 ★"
     elif is_king:
@@ -4226,7 +4399,13 @@ def print_upload_ceremony(
         info_lines.append(f"  ◆ 备注：{payload['note']}")
 
     ranking_lines: List[str] = []
-    if is_low:
+    if is_unlisted:
+        u_name = ranking.get("hw_raw") or hw.get("hw_raw") or "这张显卡"
+        u_rank, u_total = ranking.get("unlisted_rank"), ranking.get("unlisted_total")
+        rank_txt = f"（该分区第 {_c(str(u_rank), '1;33')} / {u_total} 名）" if (u_rank and u_total) else ""
+        ranking_lines.append(f"  ★ 显卡「{u_name}」暂未收录进天梯硬件库，成绩已先列在「暂未收录的显卡」分区{rank_txt}")
+        ranking_lines.append("  ★ 我们会尽快收录这张卡，收录后成绩自动并入主榜参与排名，不用重测")
+    elif is_low:
         low_rank, low_total = ranking.get("low_rank"), ranking.get("low_total")
         if low_rank is not None and low_total is not None:
             ranking_lines.append(
@@ -4297,7 +4476,7 @@ def print_upload_ceremony(
     footer_label = (
         f"直达天梯图查看本次成绩 #{rec_id}（天梯展示你的个人最佳 #{pb['best_id']}）"
         if (not pb["is_pb"] and pb["best_id"] and rec_id and pb["best_id"] != rec_id)
-        else "直达天梯图高亮我的成绩"
+        else ("直达天梯图查看我的成绩" if is_unlisted else "直达天梯图高亮我的成绩")
     )
     if not_on_board:
         # 高亮链接在没有榜单的模型上什么也定位不到，只给天梯图首页
