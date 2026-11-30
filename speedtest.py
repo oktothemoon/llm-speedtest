@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.37"
+CLIENT_VERSION = "0.3.38"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -336,14 +336,14 @@ UNIFIED_IDS = {
 
 HW_ID_LABELS = {
     "rtx5090": "RTX 5090", "rtx5080": "RTX 5080", "rtx5070ti": "RTX 5070 Ti", "rtx5070": "RTX 5070",
-    "rtx5060ti16": "RTX 5060 Ti 16GB", "rtx5060": "RTX 5060",
+    "rtx5060ti16": "RTX 5060 Ti 16GB", "rtx5060ti8": "RTX 5060 Ti 8GB", "rtx5060": "RTX 5060",
     "rtx4090": "RTX 4090", "rtx4090-48": "RTX 4090 48GB",
     "rtx4080s": "RTX 4080 Super", "rtx4080s-32": "RTX 4080 Super 32GB",
     "rtx4070tis": "RTX 4070 Ti Super", "rtx4070ti": "RTX 4070 Ti", "rtx4070s": "RTX 4070 Super", "rtx4070": "RTX 4070",
     "rtx4060ti16": "RTX 4060 Ti 16GB",
     "rtx3090": "RTX 3090", "rtx3080-20": "RTX 3080 20GB", "rtx3080ti": "RTX 3080 Ti", "rtx3060": "RTX 3060 12GB",
     "rtx2080ti-22": "RTX 2080 Ti 22GB",
-    "rtxpro6000": "RTX PRO 6000 Blackwell", "rtxpro5000-72": "RTX PRO 5000 Blackwell 72GB",
+    "rtxpro6000": "RTX PRO 6000 Blackwell", "rtxpro6000d": "RTX PRO 6000D", "rtxpro5000-72": "RTX PRO 5000 Blackwell 72GB",
     "rtxpro5000": "RTX PRO 5000 Blackwell 48GB", "rtxpro4500": "RTX PRO 4500 Blackwell", "rtxpro4000": "RTX PRO 4000 Blackwell",
     "v100-16": "Tesla V100 16GB", "v100-32": "Tesla V100 32GB",
     "rx7900xtx": "RX 7900 XTX", "rx7900xt": "RX 7900 XT", "r9700": "Radeon AI PRO R9700",
@@ -359,11 +359,11 @@ HW_ID_LABELS = {
 }
 
 HW_DEFAULT_VRAM = {
-    "rtx5090": 32, "rtx5080": 16, "rtx5070ti": 16, "rtx5070": 12, "rtx5060ti16": 16, "rtx5060": 8,
+    "rtx5090": 32, "rtx5080": 16, "rtx5070ti": 16, "rtx5070": 12, "rtx5060ti16": 16, "rtx5060ti8": 8, "rtx5060": 8,
     "rtx4090": 24, "rtx4090-48": 48, "rtx4080s": 16, "rtx4080s-32": 32,
     "rtx4070tis": 16, "rtx4070ti": 12, "rtx4070s": 12, "rtx4070": 12, "rtx4060ti16": 16,
     "rtx3090": 24, "rtx3080-20": 20, "rtx3080ti": 12, "rtx3060": 12, "rtx2080ti-22": 22,
-    "rtxpro6000": 96, "rtxpro5000-72": 72, "rtxpro5000": 48, "rtxpro4500": 32, "rtxpro4000": 24,
+    "rtxpro6000": 96, "rtxpro6000d": 84, "rtxpro5000-72": 72, "rtxpro5000": 48, "rtxpro4500": 32, "rtxpro4000": 24,
     "v100-16": 16, "v100-32": 32,
     "rx7900xtx": 24, "rx7900xt": 20, "r9700": 32, "rx9070xt": 16, "rx9070": 16, "rx9060xt16": 16,
     "w7900": 48, "w7800-48": 48, "mi50": 16,
@@ -753,6 +753,9 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     v = vram_gb or 0
 
     # NVIDIA Blackwell PRO / GeForce
+    # 中国特供 RTX PRO 6000D 是 84GB（满血 6000 是 96GB）：名字带 6000D，或名字只写 6000 但显存明显不到 96GB
+    if re.search(r"rtx pro 6000 ?d\b", s) or ("rtx pro 6000" in s and 0 < v < 90):
+        return "rtxpro6000d"
     if "rtx pro 6000" in s:
         return "rtxpro6000"
     if "rtx pro 5000" in s:
@@ -771,6 +774,8 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtx5070"
     if "5060 ti" in s and v >= 14:
         return "rtx5060ti16"
+    if "5060 ti" in s and 0 < v < 12 and "laptop" not in s:
+        return "rtx5060ti8"
     if "5060" in s and "ti" not in s and "laptop" not in s:
         return "rtx5060"
 

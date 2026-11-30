@@ -32,6 +32,13 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.map_gpu_id("AMD Radeon AI PRO R9700", 32), "r9700")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 5000 Blackwell", 72), "rtxpro5000-72")
         self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 5000 Blackwell", 48), "rtxpro5000")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 95), "rtxpro6000")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000D", 84), "rtxpro6000d")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000D", None), "rtxpro6000d")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA RTX PRO 6000 Blackwell", 82), "rtxpro6000d")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA GeForce RTX 5060 Ti", 16), "rtx5060ti16")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA GeForce RTX 5060 Ti", 8), "rtx5060ti8")
+        self.assertEqual(speedtest.map_gpu_id("NVIDIA GeForce RTX 5060", 8), "rtx5060")
 
     def test_map_apple_id(self):
         self.assertEqual(speedtest.map_apple_id("Apple M5 Ultra", 80), "m5ultra")
