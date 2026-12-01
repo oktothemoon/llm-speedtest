@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.42"
+CLIENT_VERSION = "0.3.43"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -841,6 +841,11 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     v = vram_gb or 0
     compact = s.replace(" ", "")
 
+    # 笔记本显卡和同名桌面卡的显存、带宽不一样，必须最先判断。库里目前只有笔记本 RTX 5090，
+    # 其余一律按「暂未收录」处理。专业卡的 Max-Q 是桌面版（如 RTX PRO 6000 Max-Q），不算笔记本
+    if re.search(r"laptop|mobile", s) or ("max-q" in s and "pro" not in s and "workstation" not in s):
+        return "rtx5090-laptop" if "5090" in s else None
+
     # NVIDIA 数据中心 / 工作站卡：型号号码会和消费卡撞（如 RTX 4000 Ada 含 4000），先判断
     # AMD APU 名字里也有 A10 / A8 之类，带 amd / radeon / intel 的名字不走这一段
     if not any(k in s for k in ("amd", "radeon", "intel")):
@@ -902,32 +907,29 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     if "rtx pro 4000" in s:
         return "rtxpro4000"
     if "5090" in s:
-        # 笔记本版是 24GB / 896GB/s，和桌面版不是一张卡
-        if any(k in s for k in ("laptop", "mobile", "max-q")):
-            return "rtx5090-laptop"
         # 国行 5090 D v2 是 24GB / 1344GB/s；初代 5090 D 与 5090 同为 32GB / 1792GB/s
         if re.search(r"5090 ?d\b", s) and ("v2" in s or 0 < v < 28):
             return "rtx5090d-v2"
         return "rtx5090"
-    if "5080" in s and "laptop" not in s:
+    if "5080" in s:
         return "rtx5080"
-    if "5070 ti" in s and "laptop" not in s:
+    if "5070 ti" in s:
         return "rtx5070ti"
-    if "5070" in s and "laptop" not in s:
+    if "5070" in s:
         return "rtx5070"
     if "5060 ti" in s and v >= 14:
         return "rtx5060ti16"
-    if "5060 ti" in s and 0 < v < 12 and "laptop" not in s:
+    if "5060 ti" in s and 0 < v < 12:
         return "rtx5060ti8"
-    if "5060" in s and "ti" not in s and "laptop" not in s:
+    if "5060" in s and "ti" not in s:
         return "rtx5060"
 
     # NVIDIA 40/30/20 series (including modded VRAM variants)
-    if "4090" in s and "laptop" not in s:
+    if "4090" in s:
         return "rtx4090-48" if v >= 40 else "rtx4090"
     if "4080 super" in s:
         return "rtx4080s-32" if v >= 28 else "rtx4080s"
-    if "4080" in s and "laptop" not in s:
+    if "4080" in s:
         return "rtx4080"
     if "4070 ti super" in s:
         return "rtx4070tis"
@@ -935,13 +937,13 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtx4070ti"
     if "4070 super" in s:
         return "rtx4070s"
-    if "4070" in s and "laptop" not in s:
+    if "4070" in s:
         return "rtx4070"
     if "4060 ti" in s and v >= 14:
         return "rtx4060ti16"
-    if "4060 ti" in s and "laptop" not in s:
+    if "4060 ti" in s:
         return "rtx4060ti8"
-    if "4060" in s and "ti" not in s and "laptop" not in s:
+    if "4060" in s and "ti" not in s:
         return "rtx4060"
     if "3090 ti" in s:
         return "rtx3090ti"
@@ -949,21 +951,21 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtx3090"
     if "3080 ti" in s:
         return "rtx3080ti"
-    if "3080" in s and "laptop" not in s and v >= 18:
+    if "3080" in s and v >= 18:
         return "rtx3080-20"
-    if "3080" in s and "laptop" not in s:
+    if "3080" in s:
         return "rtx3080-12" if v >= 11 else "rtx3080"
-    if "3070 ti" in s and "laptop" not in s:
+    if "3070 ti" in s:
         return "rtx3070ti"
-    if "3070" in s and "laptop" not in s:
+    if "3070" in s:
         return "rtx3070"
     if "3060 ti" in s:
         return "rtx3060ti"
-    if "3060" in s and "ti" not in s and "laptop" not in s and v >= 10:
+    if "3060" in s and "ti" not in s and v >= 10:
         return "rtx3060"
     if "2080 ti" in s and v >= 20:
         return "rtx2080ti-22"
-    if "2080 ti" in s and "laptop" not in s:
+    if "2080 ti" in s:
         return "rtx2080ti"
     if "v100" in s:
         return "v100-32" if v >= 28 else ("v100-16" if v >= 14 else None)

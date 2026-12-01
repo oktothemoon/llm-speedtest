@@ -2621,7 +2621,12 @@ class UnlistedGpuTests(unittest.TestCase):
         for name, v, want in cases:
             self.assertEqual(speedtest.map_gpu_id(name, v), want, name)
         for name, v in [("AMD A10-7850K Radeon R7 Graphics", 2), ("AMD Radeon RX 6800M", 12),
-                        ("NVIDIA GeForce RTX 4060 Laptop GPU", 8), ("NVIDIA H100 NVL", 94)]:
+                        ("NVIDIA GeForce RTX 4060 Laptop GPU", 8), ("NVIDIA H100 NVL", 94),
+                        # 笔记本显卡不能认成同名桌面卡
+                        ("NVIDIA GeForce RTX 3080 Ti Laptop GPU", 16), ("GeForce RTX 3080 Mobile", 16),
+                        ("GeForce RTX 3080 Max-Q", 8), ("GeForce RTX 4090 Mobile", 16),
+                        ("NVIDIA RTX A5000 Laptop GPU", 16), ("NVIDIA RTX 5000 Ada Generation Laptop GPU", 16),
+                        ("NVIDIA RTX PRO 5000 Blackwell Generation Laptop GPU", 24)]:
             self.assertIsNone(speedtest.map_gpu_id(name, v), name)
         # 每张独立显卡都有显示名和默认显存（统一内存设备没有默认显存）
         self.assertEqual(set(speedtest.HW_ID_LABELS) - speedtest.UNIFIED_IDS, set(speedtest.HW_DEFAULT_VRAM))
