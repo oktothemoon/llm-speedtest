@@ -51,6 +51,11 @@ irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | i
 
 > 🌐 **报 `curl: (35) TLS connect error`、`unexpected eof`，或者长时间没反应？** 这是网络临时连不上 GitHub（国内网络常见），过一两分钟重新运行即可。多次失败的话，macOS / Linux 可以改用 jsDelivr 镜像：`curl -fsSL https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.sh | bash`。
 
+> 🪟 **Windows 报 `基础连接已经关闭: 发送时发生错误`（英文系统为 `The underlying connection was closed`）？** 这是 Windows PowerShell 5.1 默认没开 TLS 1.2，或者网络连不上 GitHub。改用下面这条命令，它会先开启 TLS 1.2，再从 jsDelivr 镜像下载：
+> ```powershell
+> [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.ps1 | iex
+> ```
+
 <details>
 <summary>不想管道运行？查看手动下载 / Git 克隆运行方式（方便先审计源码）</summary>
 

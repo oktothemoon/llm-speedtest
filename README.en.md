@@ -52,6 +52,11 @@ irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | i
 
 > 🌐 **Seeing `curl: (35) TLS connect error` / `unexpected eof`, or the command just hangs?** Your network temporarily can't reach GitHub (common in mainland China); wait a minute or two and run it again. If it keeps failing on macOS / Linux, use the jsDelivr mirror: `curl -fsSL https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.sh | bash`.
 
+> 🪟 **Windows says `The underlying connection was closed: An unexpected error occurred on a send`?** Windows PowerShell 5.1 doesn't enable TLS 1.2 by default, or your network can't reach GitHub. Use this command instead: it enables TLS 1.2 first, then downloads from the jsDelivr mirror:
+> ```powershell
+> [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.ps1 | iex
+> ```
+
 <details>
 <summary>Prefer not to pipe into a shell? Manual download / Git clone (so you can audit the source first)</summary>
 
