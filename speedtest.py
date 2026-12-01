@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.41"
+CLIENT_VERSION = "0.3.42"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -335,7 +335,7 @@ UNIFIED_IDS = {
 }
 
 HW_ID_LABELS = {
-    "rtx5090": "RTX 5090", "rtx5080": "RTX 5080", "rtx5070ti": "RTX 5070 Ti", "rtx5070": "RTX 5070",
+    "rtx5090": "RTX 5090", "rtx5090d-v2": "RTX 5090 D v2", "rtx5090-laptop": "RTX 5090 Laptop", "rtx5080": "RTX 5080", "rtx5070ti": "RTX 5070 Ti", "rtx5070": "RTX 5070",
     "rtx5060ti16": "RTX 5060 Ti 16GB", "rtx5060ti8": "RTX 5060 Ti 8GB", "rtx5060": "RTX 5060",
     "rtx4090": "RTX 4090", "rtx4090-48": "RTX 4090 48GB",
     "rtx4080s": "RTX 4080 Super", "rtx4080s-32": "RTX 4080 Super 32GB",
@@ -403,7 +403,7 @@ HW_ID_LABELS = {
 }
 
 HW_DEFAULT_VRAM = {
-    "rtx5090": 32, "rtx5080": 16, "rtx5070ti": 16, "rtx5070": 12, "rtx5060ti16": 16, "rtx5060ti8": 8, "rtx5060": 8,
+    "rtx5090": 32, "rtx5090d-v2": 24, "rtx5090-laptop": 24, "rtx5080": 16, "rtx5070ti": 16, "rtx5070": 12, "rtx5060ti16": 16, "rtx5060ti8": 8, "rtx5060": 8,
     "rtx4090": 24, "rtx4090-48": 48, "rtx4080s": 16, "rtx4080s-32": 32,
     "rtx4070tis": 16, "rtx4070ti": 12, "rtx4070s": 12, "rtx4070": 12, "rtx4060ti16": 16,
     "rtx3090": 24, "rtx3080-20": 20, "rtx3080ti": 12, "rtx3060": 12, "rtx2080ti-22": 22,
@@ -901,7 +901,13 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
         return "rtxpro4500"
     if "rtx pro 4000" in s:
         return "rtxpro4000"
-    if "5090" in s and "laptop" not in s:
+    if "5090" in s:
+        # 笔记本版是 24GB / 896GB/s，和桌面版不是一张卡
+        if any(k in s for k in ("laptop", "mobile", "max-q")):
+            return "rtx5090-laptop"
+        # 国行 5090 D v2 是 24GB / 1344GB/s；初代 5090 D 与 5090 同为 32GB / 1792GB/s
+        if re.search(r"5090 ?d\b", s) and ("v2" in s or 0 < v < 28):
+            return "rtx5090d-v2"
         return "rtx5090"
     if "5080" in s and "laptop" not in s:
         return "rtx5080"

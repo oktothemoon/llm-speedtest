@@ -2614,6 +2614,9 @@ class UnlistedGpuTests(unittest.TestCase):
             ("NVIDIA GeForce RTX 3080", 12, "rtx3080-12"), ("NVIDIA GeForce RTX 3070", 8, "rtx3070"),
             ("NVIDIA GeForce RTX 2080 Ti", 11, "rtx2080ti"), ("AMD Radeon RX 7900 GRE", 16, "rx7900gre"),
             ("AMD Radeon RX 6800", 16, "rx6800"), ("AMD Radeon PRO W7800", 32, "w7800"),
+            ("NVIDIA GeForce RTX 5090", 32, "rtx5090"), ("NVIDIA GeForce RTX 5090 D", 32, "rtx5090"),
+            ("NVIDIA GeForce RTX 5090 D v2", 24, "rtx5090d-v2"), ("NVIDIA GeForce RTX 5090 D", 24, "rtx5090d-v2"),
+            ("NVIDIA GeForce RTX 5090 Laptop GPU", 24, "rtx5090-laptop"),
         ]
         for name, v, want in cases:
             self.assertEqual(speedtest.map_gpu_id(name, v), want, name)
