@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.43"
+CLIENT_VERSION = "0.3.44"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1083,7 +1083,7 @@ def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
     labels = dict(KNOWN_LEADERBOARD_MODELS)
     live = "、".join(labels.get(m, m) for m in LIVE_BOARD_MODEL_IDS)
     if not model_id:
-        return f"成绩已保存，但没有匹配到天梯图的榜单模型，不会出现在天梯图上（天梯图目前只展示 {live}）。"
+        return f"成绩已保存。这次没匹配到天梯图的榜单模型，所以暂时没放进榜单（天梯图目前展示 {live}）。"
     name = labels.get(model_id, model_id)
     return f"成绩已保存。天梯图目前只展示 {live}，{name} 的榜单开放后就能在天梯图上看到这条成绩。"
 
@@ -1179,6 +1179,13 @@ def map_model_id(raw: str) -> Optional[str]:
             continue
         return mid
     return None
+
+
+def unknown_model_reason(model_name: str) -> str:
+    """Why the leaderboard model could not be told from what the server reported."""
+    if infer_quant(model_name) and not parse_model_name(model_name):
+        return f"服务只报了「{model_name}」，这里面只有量化档位、没有模型名字，看不出是哪个模型"
+    return f"服务报的模型名是「{model_name}」，匹配不到天梯图的榜单模型"
 
 
 def normalize_typed_model_id(text: str) -> Optional[str]:
@@ -4037,10 +4044,7 @@ def run_interactive_wizard(
         args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
     if not args.model_id:
         print(
-            _c(
-                f"\n! 接口返回的模型 ID 为「{model_name}」，无法自动匹配天梯图榜单模型（未匹配将无法显示在对应模型榜单中）。",
-                "33",
-            ),
+            _c(f"\n! {unknown_model_reason(model_name)}。麻烦选一下，成绩就能进天梯图了。", "1;33"),
             file=sys.stderr,
         )
         # 回车不默认归到某个榜单模型：新模型（如刚发布的 Qwen4）的成绩被记到别的模型下比不上榜更糟
@@ -4049,6 +4053,10 @@ def run_interactive_wizard(
         for idx, (_mid, label) in enumerate(KNOWN_LEADERBOARD_MODELS, 1):
             print(f"   {idx:>2}) {label}", file=sys.stderr)
         pick_raw = _ask("模型编号或名称（直接回车 = 不归入榜单）").strip()
+        if not pick_raw:
+            # 一路回车很容易错过这一步，不归榜之前再确认一次
+            print(_c("  还没选模型。选一下就能进天梯图和大家比一比；不选也没关系，成绩照样保存。", "33"), file=sys.stderr)
+            pick_raw = _ask("输入模型编号或名称（再按一次回车 = 先不选）").strip()
         if pick_raw.isdigit():
             idx = int(pick_raw)
             if 1 <= idx <= len(KNOWN_LEADERBOARD_MODELS):
@@ -4352,7 +4360,7 @@ def print_upload_ceremony(
     if has_flagged and not ranking:
         title = "★ 成绩已提交，等待人工审核后上榜 ★"
     elif not_on_board:
-        title = "★ 实测已提交！该模型的天梯榜单暂未开放 ★"
+        title = "★ 实测已提交，成绩收到啦！ ★"
     elif is_unlisted:
         title = "★ 成绩已上天梯！你的显卡暂未收录，先列在「暂未收录的显卡」分区 ★"
     elif is_low:
@@ -4487,9 +4495,13 @@ def print_upload_ceremony(
         else ("直达天梯图查看我的成绩" if is_unlisted else "直达天梯图高亮我的成绩")
     )
     if not_on_board:
-        # 高亮链接在没有榜单的模型上什么也定位不到，只给天梯图首页
-        ladder_url = "https://itbanana.com/llm-speed"
-        footer_label = "看看天梯图"
+        # 不上榜的成绩网页用高亮链接单独展示给本人；待审核的成绩还看不到，只给天梯图首页
+        if rec_id and not has_flagged:
+            ladder_url = f"https://itbanana.com/llm-speed?highlight={rec_id}"
+            footer_label = "查看我的成绩"
+        else:
+            ladder_url = "https://itbanana.com/llm-speed"
+            footer_label = "看看天梯图"
 
     title_w = _display_width(title)
     # 卡片宽度不超过终端宽度：过宽时终端会把每条边框折行，整张卡片就散了
@@ -4721,6 +4733,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         apply_self_report(args, endpoint, model_name)
         if not args.model_id:
             args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
+        if not args.model_id:
+            print(
+                _c(f"  ! {unknown_model_reason(model_name)}。想进天梯图的话，可以加 --model-id <模型ID>"
+                   "（例如 qwen38-flash-next）。", "33"),
+                file=sys.stderr,
+            )
         print(
             f"▸ 识别结果：引擎 {args.engine or '未知'}"
             + (f" {args.engine_version}" if getattr(args, "engine_version", None) else "")

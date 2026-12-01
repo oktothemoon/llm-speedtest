@@ -1130,6 +1130,13 @@ class WizardModelPickTests(unittest.TestCase):
         # A model the leaderboard doesn't list yet (say Qwen4-27B) must not be filed under Qwen3.8-Flash-Next
         self.assertIsNone(self._run([""]))
 
+    def test_second_prompt_catches_an_accidental_enter(self):
+        self.assertEqual(self._run(["", "1"]), speedtest.KNOWN_LEADERBOARD_MODELS[0][0])
+
+    def test_unknown_reason_tells_quant_only_names_apart(self):
+        self.assertIn("只有量化档位", speedtest.unknown_model_reason("iq3_s"))
+        self.assertIn("匹配不到", speedtest.unknown_model_reason("qwen4-27b"))
+
     def test_explicit_number_still_works(self):
         self.assertEqual(self._run(["2"]), speedtest.KNOWN_LEADERBOARD_MODELS[1][0])
 
@@ -1148,7 +1155,7 @@ class BoardNoticeTests(unittest.TestCase):
         n = speedtest.board_notice("qwen4-27b")
         self.assertIn("qwen4-27b", n)
         self.assertIn("Qwen3.8-Flash-Next", n)
-        self.assertIn("没有匹配", speedtest.board_notice(None))
+        self.assertIn("没匹配到", speedtest.board_notice(None))
 
     def _card(self, model_id):
         payload = {"hardware": {"hw_raw": "AMD Radeon AI PRO R9700", "gpu_count": 1}, "software": {},
@@ -1161,9 +1168,9 @@ class BoardNoticeTests(unittest.TestCase):
 
     def test_upload_card(self):
         card = self._card("qwen4-27b")
-        self.assertIn("暂未开放", card)
+        self.assertIn("成绩收到啦", card)
         self.assertNotIn("成功上榜", card)
-        self.assertNotIn("highlight=", card)
+        self.assertIn("highlight=210", card)
         card = self._card("qwen38-flash-next")
         self.assertIn("成功上榜", card)
         self.assertIn("highlight=210", card)

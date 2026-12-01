@@ -531,7 +531,7 @@ function applyDetectedModelId(modelId, rawName) {{
     hint.classList.add('hidden');
   }} else {{
     sel.value = '';
-    hint.textContent = '接口返回的模型名为「' + (rawName || '?') + '」，无法自动识别，将不归入任何榜单；如果实际是列表里的某个模型，请手动选择。';
+    hint.textContent = '接口返回的模型名为「' + (rawName || '?') + '」，认不出是哪个模型。麻烦在上面选一下，成绩就能进天梯图了。';
     hint.classList.remove('hidden');
   }}
 }}
@@ -641,6 +641,12 @@ $('btn-run').onclick = async () => {{
   const engVal = $('engine-select').value;
   if (['strata', 'basalt', 'maya'].includes(engVal) && mtpVal === '') {{
     alert(engVal + ' 默认开启 MTP，开关对生成速度影响很大，请先选择本次是否开启了 MTP');
+    return;
+  }}
+
+  if (lbModels.length && !$('lb-model-select').value
+      && !confirm('还没选天梯模型。选一下就能进天梯图和大家比一比。\\n\\n点「确定」先不选、直接开始测速，点「取消」回去选择。')) {{
+    $('lb-model-select').focus();
     return;
   }}
 
@@ -795,7 +801,7 @@ $('btn-upload').onclick = async () => {{
     const verLabel = '🔒 本机实采';
     const pageUrl = ranking && ranking.ladder_url
       ? ranking.ladder_url
-      : (recId && !res.board_notice
+      : (recId && !(resp.results || []).some((r) => r && r.status === 'flagged')
         ? `https://itbanana.com/llm-speed?highlight=${{recId}}`
         : 'https://itbanana.com/llm-speed');
 
@@ -895,10 +901,10 @@ $('btn-upload').onclick = async () => {{
       extraLine += `${{extraLine ? ' ' : ''}}${{refTxt}}`;
     }}
 
-    // 网站还没开放这个模型的榜单：不说「上榜」，链接也不带高亮（定位不到）
+    // 模型没认出或榜单还没开放：不说「上榜」；链接打开后单独展示本次成绩
     const boardNotice = res.board_notice || '';
     if (boardNotice) {{
-      celebTitle = '📮 实测已提交！该模型的天梯榜单暂未开放';
+      celebTitle = '📮 实测已提交，成绩收到啦！';
       extraLine = boardNotice + (extraLine ? ' ' + extraLine : '');
     }}
 
