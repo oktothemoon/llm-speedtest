@@ -801,7 +801,7 @@ $('btn-upload').onclick = async () => {{
     const verLabel = '🔒 本机实采';
     const pageUrl = ranking && ranking.ladder_url
       ? ranking.ladder_url
-      : (recId && !(resp.results || []).some((r) => r && r.status === 'flagged')
+      : (recId
         ? `https://itbanana.com/llm-speed?highlight=${{recId}}`
         : 'https://itbanana.com/llm-speed');
 

@@ -1137,6 +1137,11 @@ class WizardModelPickTests(unittest.TestCase):
         self.assertIn("只有量化档位", speedtest.unknown_model_reason("iq3_s"))
         self.assertIn("匹配不到", speedtest.unknown_model_reason("qwen4-27b"))
 
+    def test_junk_input_is_asked_again_not_stored_as_a_model(self):
+        for junk in ("n", "y", "q", "0", "99", "iq3_s", "不知道"):
+            self.assertIsNone(self._run([junk]), junk)
+            self.assertEqual(self._run([junk, "1"]), speedtest.KNOWN_LEADERBOARD_MODELS[0][0], junk)
+
     def test_explicit_number_still_works(self):
         self.assertEqual(self._run(["2"]), speedtest.KNOWN_LEADERBOARD_MODELS[1][0])
 

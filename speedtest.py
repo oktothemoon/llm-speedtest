@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.44"
+CLIENT_VERSION = "0.3.45"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -4020,6 +4020,48 @@ def _prompt_api_key_for_endpoint(
             return None
 
 
+def typed_model_id(text: str) -> Optional[str]:
+    """Leaderboard id for what the user typed; None when it is not a model name ("n", "99", "iq3_s")."""
+    s = (text or "").strip()
+    if s.isdigit():
+        idx = int(s)
+        return KNOWN_LEADERBOARD_MODELS[idx - 1][0] if 1 <= idx <= len(KNOWN_LEADERBOARD_MODELS) else None
+    mid = map_model_id(s)
+    if mid:
+        return mid
+    norm = normalize_typed_model_id(s)
+    # 榜单之外的新模型名至少要同时有字母和版本号 / 大小数字；只有量化档位的名字不算模型名
+    if not norm or len(norm) < 4 or not re.search(r"[a-z]", norm) or not re.search(r"\d", norm):
+        return None
+    if infer_quant(s) and not parse_model_name(s):
+        return None
+    return norm
+
+
+def ask_leaderboard_model() -> Optional[str]:
+    """Ask which model was tested. Enter twice skips; a typo is asked again instead of silently dropped."""
+    prompt = "模型编号或名称（直接回车 = 不归入榜单）"
+    confirmed_skip = False
+    for _ in range(3):
+        pick_raw = _ask(prompt).strip()
+        if not pick_raw:
+            if confirmed_skip:
+                return None
+            confirmed_skip = True
+            # 一路回车很容易错过这一步，不归榜之前再确认一次
+            print(_c("  还没选模型。选一下就能进天梯图和大家比一比；不选也没关系，成绩照样保存。", "33"), file=sys.stderr)
+            prompt = "输入模型编号或名称（再按一次回车 = 先不选）"
+            continue
+        mid = typed_model_id(pick_raw)
+        if mid:
+            return mid
+        print(_c(f"  没认出「{pick_raw}」。请输入 1–{len(KNOWN_LEADERBOARD_MODELS)} 的编号，或完整的模型名（例如 Qwen4 27B）。", "33"),
+              file=sys.stderr)
+        prompt = "模型编号或名称（直接回车 = 先不选）"
+        confirmed_skip = True
+    return None
+
+
 def run_interactive_wizard(
     args: argparse.Namespace,
     hw: Dict[str, Any],
@@ -4052,17 +4094,7 @@ def run_interactive_wizard(
               file=sys.stderr)
         for idx, (_mid, label) in enumerate(KNOWN_LEADERBOARD_MODELS, 1):
             print(f"   {idx:>2}) {label}", file=sys.stderr)
-        pick_raw = _ask("模型编号或名称（直接回车 = 不归入榜单）").strip()
-        if not pick_raw:
-            # 一路回车很容易错过这一步，不归榜之前再确认一次
-            print(_c("  还没选模型。选一下就能进天梯图和大家比一比；不选也没关系，成绩照样保存。", "33"), file=sys.stderr)
-            pick_raw = _ask("输入模型编号或名称（再按一次回车 = 先不选）").strip()
-        if pick_raw.isdigit():
-            idx = int(pick_raw)
-            if 1 <= idx <= len(KNOWN_LEADERBOARD_MODELS):
-                args.model_id = KNOWN_LEADERBOARD_MODELS[idx - 1][0]
-        elif pick_raw:
-            args.model_id = map_model_id(pick_raw) or normalize_typed_model_id(pick_raw)
+        args.model_id = ask_leaderboard_model()
     guessed_q = args.quant
     ctx_str = args.ctx or DEFAULT_CTX_STR
 
@@ -4495,13 +4527,12 @@ def print_upload_ceremony(
         else ("直达天梯图查看我的成绩" if is_unlisted else "直达天梯图高亮我的成绩")
     )
     if not_on_board:
-        # 不上榜的成绩网页用高亮链接单独展示给本人；待审核的成绩还看不到，只给天梯图首页
-        if rec_id and not has_flagged:
-            ladder_url = f"https://itbanana.com/llm-speed?highlight={rec_id}"
-            footer_label = "查看我的成绩"
-        else:
-            ladder_url = "https://itbanana.com/llm-speed"
-            footer_label = "看看天梯图"
+        # 不上榜的成绩网页用高亮链接单独展示给本人
+        ladder_url = f"https://itbanana.com/llm-speed?highlight={rec_id}" if rec_id else "https://itbanana.com/llm-speed"
+        footer_label = "查看我的成绩" if rec_id else "看看天梯图"
+    if any(isinstance(r, dict) and r.get("id") == rec_id and r.get("status") == "flagged" for r in resp.get("results") or []):
+        # 待审核的成绩现在还看不到，链接照给：审核通过后同一个链接就能打开
+        footer_label = "审核通过后在这里查看"
 
     title_w = _display_width(title)
     # 卡片宽度不超过终端宽度：过宽时终端会把每条边框折行，整张卡片就散了
