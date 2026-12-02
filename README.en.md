@@ -28,7 +28,7 @@
 >
 > 🧭 **No model installed yet?** No need to run anything first. Open the [Local LLM Hardware Picker (itbanana.com/llm-hardware)](https://itbanana.com/llm-hardware), choose your GPU and RAM, and see estimated speeds plus real results from the same hardware.
 
-Works with any locally running OpenAI-compatible server (`llama.cpp`, `Strata`, `Basalt`, `vLLM`, `SGLang`, `Ollama`, `LM Studio`, `MLX`, `Project Maya`, and more).
+Works with any locally running OpenAI-compatible server (`llama.cpp`, `Strata`, `Basalt`, `vLLM`, `SGLang`, `Ollama`, `LM Studio`, `MLX`, `Splash`, `Project Maya`, and more).
 
 > **Local machine only**: to keep hardware specs 100% trustworthy, the tool only allows testing on the machine that is running the model (`127.0.0.1` / `localhost` / the machine's own NIC IP). If your model runs on a remote Linux server, SSH into that server first and run the tool there.
 

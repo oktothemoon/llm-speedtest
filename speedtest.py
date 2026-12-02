@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.45"
+CLIENT_VERSION = "0.3.46"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -474,6 +474,8 @@ def infer_engine_from_text(text: str) -> Optional[str]:
         return "sglang"
     if re.search(r"\b(?:mlx|omlx|mlx-serve)\b", low):
         return "mlx"
+    if re.search(r"\bsplash\b", low):
+        return "splash"
     if re.search(r"\bmaya\b", low):
         return "maya"
     return None
@@ -800,7 +802,7 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:9931/v1",   # llama-server newer default
     "http://127.0.0.1:11434/v1",  # Ollama
     "http://127.0.0.1:1234/v1",   # LM Studio
-    "http://127.0.0.1:8000/v1",   # vLLM / SGLang
+    "http://127.0.0.1:8000/v1",   # vLLM / SGLang / Splash
     "http://127.0.0.1:30000/v1",  # SGLang default
     "http://127.0.0.1:8081/v1",   # alternate local port
     "http://127.0.0.1:8082/v1",   # alternate local port
@@ -2359,7 +2361,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
 
 # runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio 沿用一直以来归入 llamacpp 的约定）
 _RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx"}
-_KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx")
+_KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx", "splash")
 
 _PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
 _PROBE_RULES_SOURCE = "builtin"
@@ -3578,7 +3580,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--model", help="指定要测试的模型名（默认取 /v1/models 返回的第一个模型）")
     p.add_argument("--model-id", help="标准模型 ID（例如 qwen38-flash-next、qwen38-27b）")
     p.add_argument("--quant", help="量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）")
-    p.add_argument("--engine", help="推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / maya）")
+    p.add_argument("--engine", help="推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / maya）")
     p.add_argument("--engine-version", help="推理引擎版本号（例如 0.2.15）")
     p.add_argument("--backend", help="计算后端（cuda / rocm / vulkan / metal）")
     p.add_argument("--kv-cache", help="KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）")

@@ -2552,6 +2552,28 @@ class SelfReportEndToEndTests(unittest.TestCase):
         self.assertFalse(any("MTP" in a for a in asked), asked)
 
 
+class SplashEngineTests(unittest.TestCase):
+    """Splash (incoai/splash): /health only says ok, /v1/models says owned_by splash."""
+
+    def test_detected_from_owned_by(self):
+        name = "incoai/Qwen3.8-27B-Splash"
+        ep = _serve_routes(self, {
+            "GET /v1/models": (200, {"object": "list", "data": [
+                {"id": name, "object": "model", "owned_by": "splash", "max_model_len": 65536}]}),
+            "GET /health": (200, {"status": "ok"}),
+        })
+        rep = speedtest.probe_server(ep, name)
+        self.assertEqual((rep.get("runtime"), rep.get("engine")), ("splash", "splash"))
+        self.assertEqual(speedtest.infer_engine_auto(ep, name), "splash")
+        self.assertEqual(speedtest.map_model_id(name), "qwen38-27b")
+
+    def test_text_does_not_match_splashtop(self):
+        self.assertEqual(speedtest.infer_engine_from_text("splash"), "splash")
+        self.assertEqual(speedtest.parse_human_note("Splash 引擎").get("engine"), "splash")
+        self.assertIsNone(speedtest.infer_engine_from_text("splashtop"))
+        self.assertNotEqual(speedtest._rank_listening_process("splashtop", True), 1)
+
+
 class SameServerPortsTests(unittest.TestCase):
     """Windows + Strata desktop: the app's port forwards /v1/* (keyless, short model name), the engine's own port
     needs a key but answers /health, and an unrelated port answers 401 to everything."""

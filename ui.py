@@ -303,6 +303,7 @@ def _render_html(token: str, default_submit_url: str) -> str:
           <option value="vllm">vLLM</option>
           <option value="sglang">SGLang</option>
           <option value="mlx">MLX / oMLX / mlx-serve</option>
+          <option value="splash">Splash（Apple 芯片）</option>
           <option value="maya">Project Maya</option>
         </select>
       </div>
