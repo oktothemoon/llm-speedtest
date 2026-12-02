@@ -1109,6 +1109,41 @@ class TestLocalListeningDiscovery(unittest.TestCase):
         self.assertLess(len(p_small), len(p))
 
 
+class ShortQuantNameTests(unittest.TestCase):
+    def test_bare_short_names_are_kept_as_is(self):
+        for name, want in (("local/Strata-Q6", "Q6"), ("qwen-q4", "Q4"), ("x:q8", "Q8"), ("m-UD-Q6", "UD-Q6"), ("m_Q6", "Q6"),
+                           ("Strata-Q6.gguf", "Q6"), ("m.Q5-GGUF", "Q5"),
+                           ("Q6_K", "Q6_K"), ("local/unsloth-Q8_0", "Q8_0")):
+            self.assertEqual(speedtest.infer_quant(name), want, name)
+
+    def test_only_whole_words_count(self):
+        for name in ("Qwen3.8-27B", "IQ4", "faq6", "q65", "Q4-K-M", "Q6x", "TQ1_0", "v1.Q4.5"):
+            self.assertIsNone(speedtest.infer_quant(name), name)
+
+    def _wizard(self, name, answer):
+        import argparse
+        args = argparse.Namespace(model=None, engine="splash", quant=None, model_id="qwen38-flash-next", api_key=None,
+                                  ctx=None, kv_cache="int8", mtp="true", drafter=None, engine_version=None)
+        hw = {"kind": "unified", "hw_raw": "Apple M5 Max", "vram_gb": None, "ram_gb": 128, "ram_type": "Unified",
+              "gpu_count": 1}
+        asked: List[str] = []
+        with mock.patch.object(speedtest, "apply_self_report",
+                               side_effect=lambda a, e, m: setattr(a, "quant", speedtest.infer_quant(m))), \
+             mock.patch("builtins.input", lambda p="": asked.append(p) or (answer if "量化" in p else "")), \
+             mock.patch("sys.stderr", io.StringIO()):
+            speedtest.run_interactive_wizard(args, hw, [name], "http://127.0.0.1:9")
+        return args, any("没认出量化" in a for a in asked)
+
+    def test_wizard_asks_only_when_unknown_and_can_be_skipped(self):
+        args, asked = self._wizard("local/mystery", "ud-q6_k_xl")
+        self.assertEqual((args.quant, asked), ("UD-Q6_K_XL", True))
+        self.assertEqual(speedtest.build_detected_from(args).get("quant"), "user")
+        self.assertEqual(self._wizard("local/mystery", "")[0].quant, None)
+        self.assertEqual(self._wizard("local/mystery", "不知道")[0].quant, None)
+        args, asked = self._wizard("local/Strata-Q6", "x")
+        self.assertEqual((args.quant, asked), ("Q6", False))
+
+
 class WizardModelPickTests(unittest.TestCase):
     def _run(self, answers):
         import argparse
@@ -2566,6 +2601,14 @@ class SplashEngineTests(unittest.TestCase):
         self.assertEqual((rep.get("runtime"), rep.get("engine")), ("splash", "splash"))
         self.assertEqual(speedtest.infer_engine_auto(ep, name), "splash")
         self.assertEqual(speedtest.map_model_id(name), "qwen38-27b")
+
+    def test_kv_from_status(self):
+        for fmt, want in (("int8", "int8"), ("bf16", "bf16")):
+            ep = _serve_routes(self, {
+                "GET /v1/models": (200, {"data": [{"id": "local/a", "owned_by": "splash"}]}),
+                "GET /status": (200, {"identity": {"kv": {"format": fmt}}}),
+            }, model="local/a")
+            self.assertEqual(speedtest.probe_server(ep, "local/a").get("kv"), want)
 
     def test_text_does_not_match_splashtop(self):
         self.assertEqual(speedtest.infer_engine_from_text("splash"), "splash")

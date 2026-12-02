@@ -114,7 +114,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 - 每轮 prompt 开头带有不同的随机轮次标识，防止引擎命中 KV 前缀缓存导致读题速度虚高。
 - 优先读取引擎精确返回的 `timings`（`predicted_per_second` / `prompt_per_second`），同时独立记录客户端 SSE 流式测算的 `sse_tg_tps` 供服务端交叉校验。
 - Ollama 自动改走原生 `/api/chat` 接口，读取引擎内部计时（`prompt_eval_duration` / `eval_duration`），并通过 `/api/ps` 读取实际分配的上下文长度，超出的档位自动跳过（Ollama 的 OpenAI 兼容接口会静默截断超长输入）。
-- 引擎、版本、量化、KV Cache 精度和草稿器优先读取推理服务自报的信息（如 Strata / Maya 的 `/metrics`、`/health`，SGLang 的 `/get_server_info`，vLLM 的 `/metrics`，Ollama 的 `/api/show`，LM Studio 的 `/api/v0/models`）。读哪个接口、哪个字段写在 [`probe-rules.json`](probe-rules.json) 里，脚本会尝试从天梯图服务端拉取最新版，引擎改了字段名无需更新脚本。上传数据中的 `detected_from` 标明每项是服务自报（`server`）、实测草稿统计（`timings`）、模型名推断（`name`）、弱信号猜测（`guess`）还是用户填写（`user`）。
+- 引擎、版本、量化、KV Cache 精度和草稿器优先读取推理服务自报的信息（如 Strata / Maya 的 `/metrics`、`/health`，SGLang 的 `/get_server_info`，vLLM 的 `/metrics`，Splash 的 `/status`，Ollama 的 `/api/show`，LM Studio 的 `/api/v0/models`）。读哪个接口、哪个字段写在 [`probe-rules.json`](probe-rules.json) 里，脚本会尝试从天梯图服务端拉取最新版，引擎改了字段名无需更新脚本。上传数据中的 `detected_from` 标明每项是服务自报（`server`）、实测草稿统计（`timings`）、模型名推断（`name`）、弱信号猜测（`guess`）还是用户填写（`user`）。
 - 服务端返回 MTP / 推测解码草稿统计（`draft_n` / `draft_n_accepted`）时自动记为开启 MTP，并记录每档的草稿接受率；Strata / Basalt / Maya 默认开启 MTP，开关对成绩影响极大，服务端没报告时会先发一个很短的请求确认，仍无法确认才会询问。
 - 本机同时运行多个推理服务时，会列出来让你选择要测哪一个，并提醒其它服务会占用显存 / 内存、拉低成绩。
 - 多张不同型号显卡都加载了模型时（如 RTX 5090 + RTX 5060 Ti），成绩会附带 `gpu_mix` 标记为混搭配置，不按单卡排名。

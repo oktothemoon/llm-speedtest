@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.46"
+CLIENT_VERSION = "0.3.47"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1212,6 +1212,9 @@ def infer_quant(raw: str) -> Optional[str]:
         re.IGNORECASE,
     )
     if not m:
+        # 只写了 Q6 / UD-Q6 这类短名：原样记下，不猜成 Q6_K 等具体档位；必须是独立的词
+        m = re.search(r"(?<![A-Za-z0-9])((?:UD-)?Q[2-8])(?![A-Za-z0-9]|[._-](?:\d|K(?![A-Za-z])))", s, re.IGNORECASE)
+    if not m:
         return None
     val = m.group(1).strip()
     norm = val.lower() if val.lower().endswith("bit") else val.upper()
@@ -2335,6 +2338,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "kv", "get": "/metrics", "key": "engine.kv"},
         {"field": "kv", "only": ["sglang"], "get": "/get_server_info", "key": "kv_cache_dtype"},
         {"field": "kv", "only": ["sglang"], "get": "/server_info", "key": "kv_cache_dtype"},
+        {"field": "kv", "only": ["splash"], "get": "/status", "key": "identity.kv.format"},
         {"field": "kv", "only": ["vllm"], "text": "/metrics", "regex": "cache_dtype=\"([^\"]+)\""},
         # ---- quant：引擎自己报的量化（文件名里的 GSQ-RCO / UD- 前缀会在后面合并回来）
         {"field": "quant", "get": "/metrics", "key": "engine.quant"},
@@ -4132,6 +4136,15 @@ def run_interactive_wizard(
                 shown.append(labels[k])
         print(f"  （{'、'.join(shown)} 由推理服务自报，自动识别）", file=sys.stderr)
     print(f"▸ 测速上下文档位：{ctx_str}{lim_part}", file=sys.stderr)
+
+    if not args.quant:
+        ans = _ask("没认出量化版本。本次用的是哪一种？（如 Q4_K_M、UD-Q6_K_XL、GSQ-RCO IQ3_S、8bit；直接回车跳过）")
+        q = infer_quant(ans)
+        if q:
+            args.quant = q
+            _detected_from(args)["quant"] = "user"
+        elif ans:
+            print(_c(f"! 没认出「{ans}」是哪种量化，这项先留空", "1;33"), file=sys.stderr)
 
     missing = []
     if not args.engine:
