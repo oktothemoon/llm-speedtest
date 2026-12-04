@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.48"
+CLIENT_VERSION = "0.3.49"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -42,6 +42,11 @@ DEFAULT_CTX_STR = "1k,32k,64k,128k,256k"
 CLIENT_ID_RE = re.compile(r"^[0-9a-fA-F-]{16,64}$")
 # 与 itbanana.com 后端 LADDER_MIN_GEN_TOKENS 保持一致：生成 token 数低于此值的成绩不计入天梯
 LADDER_MIN_GEN_TOKENS = 64
+# 单路请求在本地硬件上不可能达到的速度：超过即视为计时无效（服务端缓冲后一次性返回、返回缓存/假数据等）
+MAX_PLAUSIBLE_TG_TPS = 3000.0
+MAX_PLAUSIBLE_PP_TPS = 500000.0
+# 客户端计时下，首个与最后一个 token 的间隔短于该值即视为「所有 token 同时到达」，测不出生成速度
+BURST_DECODE_S = 0.002
 # 记录不接受 ignore_eos 参数的本机服务（首次 400/422 后自动去掉该参数重试，后续请求不再携带）
 _NO_IGNORE_EOS_ENDPOINTS: set = set()
 # endpoint -> Ollama 原生 API 根地址（None 表示不是 Ollama 或原生接口不可用）
@@ -118,8 +123,9 @@ def parse_ctx_list(ctx_str: Optional[str]) -> List[int]:
 
 
 def format_ctx_label(tokens: int) -> str:
+    # 实际输入会因分词差异、贴近服务上限时的缩减而偏离档位 5% 以上；相邻档位相差一倍，放宽到 10% 不会混档
     for tier in DEFAULT_CTX_TIERS:
-        if abs(tokens - tier) / float(tier) <= 0.04:
+        if abs(tokens - tier) / float(tier) <= 0.10:
             return f"{tier // 1024}k"
     if tokens >= 1024 and tokens % 1024 == 0:
         return f"{tokens // 1024}k"
@@ -3090,7 +3096,8 @@ def _run_ollama_native_completion(
         raise RuntimeError("Server returned no generated tokens.")
 
     ttft_s = max(0.001, t_first - t_start)
-    decode_s = max(0.001, t_end - t_first)
+    raw_decode_s = t_end - t_first
+    decode_s = max(0.001, raw_decode_s)
     eval_n = int(final.get("eval_count") or 0)
     eval_ns = float(final.get("eval_duration") or 0)
     prompt_n = int(final.get("prompt_eval_count") or 0)
@@ -3116,6 +3123,7 @@ def _run_ollama_native_completion(
         "ttft_ms": round(ttft_s * 1000.0, 1),
         "source": source,
         "tokens_estimated": eval_n <= 0,
+        "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
     }
 
 
@@ -3214,7 +3222,8 @@ def run_single_completion(
         raise RuntimeError("Server returned no generated tokens.")
 
     ttft_s = max(0.001, t_first - t_start)
-    decode_s = max(0.001, t_end - t_first)
+    raw_decode_s = t_end - t_first
+    decode_s = max(0.001, raw_decode_s)
 
     prompt_tokens = int(
         timings.get("prompt_n")
@@ -3260,6 +3269,7 @@ def run_single_completion(
         "ttft_ms": round(ttft_s * 1000.0, 1),
         "source": source,
         "tokens_estimated": tokens_estimated and source != "timings",
+        "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
         **_draft_stats(timings),
     }
 
@@ -3388,10 +3398,43 @@ def measure_ttft_overhead(
     return statistics.median(vals) if vals else None
 
 
+def sample_timing_problem(s: Dict[str, Any]) -> Optional[str]:
+    """Why one run's timing can't be trusted, or None. Keys: burst / implausible_tg / implausible_pp."""
+    if s.get("burst"):
+        return "burst"
+    if float(s.get("tg_tps") or 0) > MAX_PLAUSIBLE_TG_TPS:
+        return "implausible_tg"
+    if float(s.get("pp_tps") or 0) > MAX_PLAUSIBLE_PP_TPS:
+        return "implausible_pp"
+    return None
+
+
+TIMING_PROBLEM_TEXT = {
+    "burst": "生成的 token 是同时一次性到达的（服务端没有逐个流式输出），测不出生成速度",
+    "implausible_tg": f"生成速度超过 {int(MAX_PLAUSIBLE_TG_TPS)} tok/s，单路请求在本地硬件上不可能达到",
+    "implausible_pp": f"读题速度超过 {int(MAX_PLAUSIBLE_PP_TPS)} tok/s，本地硬件不可能达到",
+}
+
+
+def tier_timing_problem(samples: List[Dict[str, Any]]) -> Optional[str]:
+    """A tier is invalid when at least half of its runs have untrustworthy timing."""
+    probs = [p for p in (sample_timing_problem(s) for s in samples) if p]
+    if not samples or len(probs) * 2 < len(samples):
+        return None
+    return max(sorted(set(probs)), key=probs.count)
+
+
 def tier_quality_warnings(samples: List[Dict[str, Any]], gen_tokens_cap: int) -> List[str]:
     """Human-readable warnings for a finished context tier (shared by CLI and WebUI)."""
     warns: List[str] = []
     if not samples:
+        return warns
+    prob = tier_timing_problem(samples)
+    if prob:
+        warns.append(
+            f"计时无效：{TIMING_PROBLEM_TEXT[prob]}。推理服务可能返回了缓存或模拟数据、没有真正在 GPU 上推理，"
+            f"或中间有代理缓冲了响应。本档成绩不会保存或上传。"
+        )
         return warns
     med_gen = int(round(statistics.median(s["gen_tokens"] for s in samples)))
     if med_gen < LADDER_MIN_GEN_TOKENS:
@@ -3455,6 +3498,7 @@ def benchmark_context(
             f"   第 {i + 1}/{tier_runs} 轮：生成 {_c(str(r['tg_tps']), '1;33') if log is None else r['tg_tps']} tok/s | "
             f"读题 {r['pp_tps']} tok/s | 首字 {r['ttft_ms']} ms（输入 {r['prompt_tokens']} / 生成 {r['gen_tokens']} tok，{src_lbl}）"
             + (f" | MTP 接受率 {r['draft_accepted'] / r['draft_n']:.0%}" if r.get("draft_n") else "")
+            + (" | 计时无效" if sample_timing_problem(r) else "")
         )
 
     for w in tier_quality_warnings(samples, gen_tokens):
@@ -3470,6 +3514,9 @@ def benchmark_context(
         "runs": tier_runs,
         "source": "timings" if all(s["source"] == "timings" for s in samples) else "sse",
     }
+    prob = tier_timing_problem(samples)
+    if prob:
+        res["timing_invalid"] = prob
     draft_n = sum(int(s.get("draft_n") or 0) for s in samples)
     if draft_n > 0:
         res["draft_accept_rate"] = round(sum(int(s.get("draft_accepted") or 0) for s in samples) / draft_n, 3)
@@ -3577,9 +3624,10 @@ def run_benchmark_tiers(
     for i in range(len(results) - 1):
         cur = results[i]
         lbl, target, req_timeout = done[i]
-        if target >= REMEASURE_MAX_CTX or not cur.get("tg_tps"):
+        if target >= REMEASURE_MAX_CTX or not cur.get("tg_tps") or cur.get("timing_invalid"):
             continue
-        longer = [(done[j][0], results[j]["tg_tps"]) for j in range(i + 1, len(results)) if results[j].get("tg_tps")]
+        longer = [(done[j][0], results[j]["tg_tps"]) for j in range(i + 1, len(results))
+                  if results[j].get("tg_tps") and not results[j].get("timing_invalid")]
         if not longer:
             continue
         ref_lbl, ref_tg = max(longer, key=lambda x: x[1])
@@ -3600,13 +3648,34 @@ def run_benchmark_tiers(
         except Exception as e:
             emit(f"! [{lbl}] 重测未完成（{e}），保留原成绩。", "33")
             continue
-        if again["tg_tps"] > cur["tg_tps"]:
+        if again["tg_tps"] > cur["tg_tps"] and not again.get("timing_invalid"):
             again["runs"] = int(cur.get("runs") or 1) + 1
             results[i] = again
             emit(f"   [{lbl}] 采用重测成绩 {again['tg_tps']} tok/s（原 {cur['tg_tps']} tok/s）")
         else:
             emit(f"   [{lbl}] 重测结果 {again['tg_tps']} tok/s，保留原成绩 {cur['tg_tps']} tok/s")
-    return results
+    return drop_invalid_tiers(results, [d[0] for d in done], emit)
+
+
+class TimingInvalidError(RuntimeError):
+    """Every tier's timing was untrustworthy; nothing may be saved or uploaded."""
+
+
+def drop_invalid_tiers(results: List[Dict[str, Any]], labels: List[str], emit: LogFn) -> List[Dict[str, Any]]:
+    """Remove tiers whose timing is invalid; raise when nothing trustworthy is left."""
+    bad = [(lbl, r["timing_invalid"]) for lbl, r in zip(labels, results) if r.get("timing_invalid")]
+    if not bad:
+        return results
+    reasons = "；".join(dict.fromkeys(TIMING_PROBLEM_TEXT[p] for _, p in bad))
+    tiers = "、".join(lbl for lbl, _ in bad)
+    good = [r for r in results if not r.get("timing_invalid")]
+    if not good:
+        raise TimingInvalidError(
+            f"所有档位计时均无效（{reasons}）。请确认推理服务确实在本机 GPU 上推理、支持逐 token 流式输出，"
+            f"且没有返回缓存结果；本次成绩不会上传。"
+        )
+    emit(f"! [{tiers}] 计时无效（{reasons}），已从成绩中剔除，不会上传。", "1;31")
+    return good
 
 
 # 异常重测参数：比任一更长档位慢超过该比例才重测；输入 ≥192k（即 256k 档）不重测，避免多等一两分钟以上
@@ -5018,6 +5087,9 @@ def cli(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         print(_c("\n已中断测速（Ctrl+C），本次未上传任何数据。", "33"), file=sys.stderr)
         return 130
+    except TimingInvalidError as e:
+        print(_c(f"\n✗ {e}", "1;31"), file=sys.stderr)
+        return 1
     except urllib.error.HTTPError as e:
         if debug:
             raise

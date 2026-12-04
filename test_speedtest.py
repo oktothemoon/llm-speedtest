@@ -141,6 +141,10 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.format_ctx_label(1024), "1k")
         self.assertEqual(speedtest.format_ctx_label(65536), "64k")
         self.assertEqual(speedtest.format_ctx_label(262144), "256k")
+        # 贴近服务上限、分词偏差时实际输入偏离档位 4% 以上，仍应归入原档位（不显示成 [31399]）
+        self.assertEqual(speedtest.format_ctx_label(31399), "32k")
+        self.assertEqual(speedtest.format_ctx_label(30420), "32k")
+        self.assertEqual(speedtest.format_ctx_label(48000), "48000")  # 不在任何档位 ±10% 内，不强行归档
         self.assertEqual(speedtest.effective_runs_for_ctx(1024, 3), 3)
         self.assertEqual(speedtest.effective_runs_for_ctx(32768, 3), 2)
         self.assertEqual(speedtest.effective_runs_for_ctx(65536, 3), 1)
@@ -1353,6 +1357,13 @@ class BenchmarkRobustnessTests(unittest.TestCase):
                 n = body["max_tokens"]
                 stop_at = n if body.get("ignore_eos") else min(n, 30)
                 per_chunk = 4 if mode == "multi_chunk_no_usage" else 1
+                if mode == "burst":  # 服务端缓冲后一次性返回全部 token（或返回缓存/假数据）
+                    for _ in range(13):
+                        self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': 'tok '}}]})}\n\n".encode("utf-8"))
+                    usage = {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 13}}
+                    self.wfile.write(f"data: {json.dumps(usage)}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                    return
+                time.sleep(0.02)  # 模拟读题耗时：1000 tok 瞬间返回会被判为读题速度不可信
                 sent = 0
                 while sent < stop_at:
                     k = min(per_chunk, stop_at - sent)
@@ -1402,6 +1413,44 @@ class BenchmarkRobustnessTests(unittest.TestCase):
         ep, _ = self._serve("early_eos")
         r = speedtest.run_single_completion(ep, "m", "hello", 256)
         self.assertEqual(speedtest.tier_quality_warnings([r], 256), [])
+
+    def test_burst_response_is_flagged_as_invalid_timing(self):
+        ep, _ = self._serve("burst")
+        r = speedtest.run_single_completion(ep, "m", "hello", 256)
+        self.assertTrue(r["burst"])
+        self.assertEqual(speedtest.sample_timing_problem(r), "burst")
+        warns = speedtest.tier_quality_warnings([r], 256)
+        self.assertEqual(len(warns), 1)
+        self.assertIn("计时无效", warns[0])
+
+    def test_normal_stream_is_not_flagged(self):
+        ep, _ = self._serve("early_eos")
+        r = speedtest.run_single_completion(ep, "m", "hello", 64)
+        self.assertFalse(r["burst"])
+        self.assertIsNone(speedtest.sample_timing_problem(r))
+
+    def test_implausible_speeds_are_flagged(self):
+        self.assertEqual(speedtest.sample_timing_problem({"tg_tps": 12000.0, "pp_tps": 900.0}), "implausible_tg")
+        self.assertEqual(speedtest.sample_timing_problem({"tg_tps": 60.0, "pp_tps": 1585054.77}), "implausible_pp")
+        self.assertIsNone(speedtest.sample_timing_problem({"tg_tps": 60.0, "pp_tps": 9000.0}))
+        # 半数以上轮次无效才判整档无效
+        ok, bad = {"tg_tps": 60.0, "pp_tps": 900.0}, {"tg_tps": 12000.0, "pp_tps": 900.0}
+        self.assertIsNone(speedtest.tier_timing_problem([ok, ok, bad]))
+        self.assertEqual(speedtest.tier_timing_problem([ok, bad]), "implausible_tg")
+
+    def test_cli_refuses_to_save_or_upload_when_all_timing_invalid(self):
+        ep, _ = self._serve("burst")
+        buf = io.StringIO()
+        with mock.patch("sys.stderr", buf), mock.patch("sys.stdout", io.StringIO()) as out, \
+                mock.patch.object(speedtest, "save_pending_payload") as save, \
+                mock.patch.object(speedtest, "upload_payload") as up:
+            code = speedtest.cli(["--endpoint", ep, "--ctx", "1k", "--runs", "1", "--yes",
+                                  "--non-interactive", "--hw-id", "rtx4090", "--no-warmup"])
+        self.assertEqual(code, 1)
+        self.assertIn("所有档位计时均无效", buf.getvalue())
+        self.assertNotIn("Traceback", buf.getvalue())
+        save.assert_not_called()
+        up.assert_not_called()
 
     def test_cli_turns_server_error_into_short_message(self):
         ep, _ = self._serve("err500")
@@ -1570,6 +1619,22 @@ class TierRunnerTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)  # stops after the 64k failure
         self.assertGreater(calls[2]["timeout"], 600.0)  # 64k timeout scaled from the 32k prefill speed
         self.assertTrue(any("停止更高档位" in ln for ln in lines))
+
+    def test_invalid_tiers_are_dropped_and_kept_out_of_remeasure(self):
+        lines: List[str] = []
+
+        def fake_bc(endpoint, model, target, gen, runs, **kw):
+            if target > 4096:
+                return {"ctx_prompt": target, "pp_tps": 1.5e6, "tg_tps": 12000.0, "gen_tokens": 13,
+                        "timing_invalid": "burst"}, 5.6
+            return {"ctx_prompt": target, "pp_tps": 3000.0, "tg_tps": 50.0, "gen_tokens": gen}, 5.6
+
+        with mock.patch.object(speedtest, "benchmark_context", side_effect=fake_bc) as bc:
+            res = speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 32768], 256, 3,
+                                                warmup=False, log=lambda m, c=None: lines.append(m))
+        self.assertEqual([r["ctx_prompt"] for r in res], [1024])
+        self.assertEqual(bc.call_count, 2)  # 1k 比无效的 32k「慢」也不触发重测
+        self.assertTrue(any("[32k] 计时无效" in ln for ln in lines))
 
     def test_first_tier_failure_is_raised(self):
         with mock.patch.object(speedtest, "benchmark_context", side_effect=RuntimeError("boom")):
