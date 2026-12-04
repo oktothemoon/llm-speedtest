@@ -65,6 +65,11 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.infer_quant("Qwen3.8-Flash-Next-NVFP4-DQ8"), "NVFP4-DQ8")
         self.assertEqual(speedtest.infer_quant("qwen3.8-flash-next-mxfp4_dq8"), "MXFP4-DQ8")
         self.assertEqual(speedtest.infer_quant("Qwen3.8-Flash-Next-NVFP4"), "NVFP4")
+        self.assertEqual(speedtest.infer_quant("modelopt_fp4"), "NVFP4")
+        self.assertIsNone(speedtest.infer_quant("unknown"))
+        # 引擎报 unknown 等于没报：不能顶掉文件名识别，也不能跳过询问
+        self.assertIsNone(speedtest.merge_quant(None, "unknown"))
+        self.assertEqual(speedtest.merge_quant("NVFP4", "unknown"), "NVFP4")
 
     def test_strata_short_name_defaults_to_gsq_rco(self):
         # 读不到 /props 文件名（远程或服务不提供）时：Strata 官方短名补 GSQ-RCO；其它引擎、非官方量化保持原样

@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.50"
+CLIENT_VERSION = "0.3.51"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1278,8 +1278,13 @@ def normalize_typed_model_id(text: str) -> Optional[str]:
     return s or None
 
 
+QUANT_PLACEHOLDERS = {"unknown", "none", "null", "n/a", "na", "auto", "default", "-", "?"}
+
+
 def infer_quant(raw: str) -> Optional[str]:
     s = raw or ""
+    # vLLM / SGLang 把 NVFP4 报成 modelopt_fp4 / modelopt_nvfp4
+    s = re.sub(r"modelopt[\s_-]*(?:nv)?fp4", "NVFP4", s, flags=re.IGNORECASE)
     has_gsq = bool(re.search(r"gsq[\s_-]*rco|ista[\s_-]*daslab", s, re.IGNORECASE))
     m = re.search(
         r"(UD-(?:IQ[1-4]_[A-Z]+|Q[2-8]_K_[A-Z]+)"
@@ -2749,6 +2754,8 @@ def probe_server(endpoint: str, model_name: str = "", api_key: Optional[str] = N
             v = normalize_kv_cache(str(v)) if str(v).strip().lower() not in ("auto", "none", "default") else None
             if not v:
                 continue
+        if f == "quant" and str(v).strip().lower() in QUANT_PLACEHOLDERS:
+            continue   # 引擎报 unknown / none 之类等于没报：留给文件名识别，认不出再问用户
         out[f] = v
         sources[f] = _src(r)
     if runtime:
@@ -2938,7 +2945,7 @@ def merge_quant(name_q: Optional[str], self_q: Optional[str]) -> Optional[str]:
 
     The engine's own report wins, except that the file name may carry a prefix the engine leaves out
     (Basalt reports "IQ3_XXS" for a "...GSQ-RCO-IQ3_XXS.gguf" file -> "GSQ-RCO IQ3_XXS")."""
-    if not self_q:
+    if not self_q or str(self_q).strip().lower() in QUANT_PLACEHOLDERS:
         return name_q
     sq = infer_quant(self_q) or str(self_q).strip()[:32]
     if name_q and name_q != sq and name_q.upper().replace("-", " ").endswith(sq.upper().replace("-", " ")):
