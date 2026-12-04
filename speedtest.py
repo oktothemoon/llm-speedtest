@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.47"
+CLIENT_VERSION = "0.3.48"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -474,6 +474,9 @@ def infer_engine_from_text(text: str) -> Optional[str]:
         return "sglang"
     if re.search(r"\b(?:mlx|omlx|mlx-serve)\b", low):
         return "mlx"
+    # Unsloth Studio / Desktop 跑 GGUF 用的是自带的 llama.cpp（MLX 已在上一条认出）；只写 unsloth 指的是 UD 量化，不算引擎
+    if re.search(r"\bunsloth[\s_-]*(?:studio|desktop|ui\s+backend)\b", low):
+        return "llamacpp"
     if re.search(r"\bsplash\b", low):
         return "splash"
     if re.search(r"\bmaya\b", low):
@@ -803,6 +806,7 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:11434/v1",  # Ollama
     "http://127.0.0.1:1234/v1",   # LM Studio
     "http://127.0.0.1:8000/v1",   # vLLM / SGLang / Splash
+    "http://127.0.0.1:8888/v1",   # Unsloth Studio / Desktop
     "http://127.0.0.1:30000/v1",  # SGLang default
     "http://127.0.0.1:8081/v1",   # alternate local port
     "http://127.0.0.1:8082/v1",   # alternate local port
@@ -1058,6 +1062,7 @@ def map_apple_id(chip: str, gpu_cores: Optional[int]) -> Optional[str]:
 KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
     ("qwen38-flash-next", "Qwen3.8-Flash-Next"),
     ("qwen38-27b", "Qwen3.8-27B"),
+    ("qwen4-35b-a3b", "Qwen4-35B-A3B"),
     ("qwen36-35b-a3b", "Qwen3.6-35B-A3B"),
     ("qwen36-27b", "Qwen3.6-27B"),
     ("qwen35-9b", "Qwen3.5-9B"),
@@ -1074,7 +1079,7 @@ KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
 
 # 天梯图网页目前真正有榜单展示的模型。服务端会收下所有模型的成绩，但这里之外的模型在网页上暂时看不到；
 # 网站开放新模型的榜单后在这里加上它的 id。服务端回了排名（ranking）也视为已有榜单。
-LIVE_BOARD_MODEL_IDS = ("qwen38-flash-next", "qwen38-27b", "gemma4-26b-a4b", "ds-v41-flash")
+LIVE_BOARD_MODEL_IDS = ("qwen38-flash-next", "qwen38-27b", "qwen4-35b-a3b", "ds-v41-flash")
 
 
 def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
@@ -1124,11 +1129,16 @@ _MODEL_FAMILY_RES: List[Tuple[str, "re.Pattern[str]"]] = [
 ]
 # Total parameter count like "27b" / "35b"; the active count of an MoE ("a3b") and "4bit" are not sizes
 _MODEL_SIZE_RE = re.compile(r"(?<![a-z\d.])(\d+(?:\.\d+)?)b(?![a-z\d])")
+# Active parameter count of an MoE, like "a3b"
+_MODEL_ACTIVE_RE = re.compile(r"(?<![a-z\d.])a(\d+(?:\.\d+)?)b(?![a-z\d])")
+# MoE ids whose active size must match when the name states one (a name without it still matches)
+_MODEL_ACTIVE_SIZE: Dict[str, str] = {"qwen4-35b-a3b": "3", "qwen36-35b-a3b": "3", "gemma4-26b-a4b": "4"}
 
 # leaderboard id -> (family, version, total size in B or None, extra words that must all appear)
 _MODEL_ID_RULES: List[Tuple[str, str, str, Optional[str], Tuple[str, ...]]] = [
     ("qwen38-flash-next", "qwen", "3.8", None, ("flash", "next")),
     ("qwen38-27b", "qwen", "3.8", "27", ()),
+    ("qwen4-35b-a3b", "qwen", "4", "35", ()),
     ("qwen36-35b-a3b", "qwen", "3.6", "35", ()),
     ("qwen36-27b", "qwen", "3.6", "27", ()),
     ("qwen35-9b", "qwen", "3.5", "9", ()),
@@ -1166,18 +1176,22 @@ def map_model_id(raw: str) -> Optional[str]:
     """Map a model name to a leaderboard model id by exact family, version and size; None when unsure.
 
     Versions and sizes are compared whole: Gemma-3 with a Q4 quant is not Gemma-4, and
-    Qwen4-35B-A4B is neither Qwen3.5 nor a 4B model."""
+    Qwen4-35B-A4B is neither Qwen3.5 nor a 4B model, nor Qwen4-35B-A3B (its active size differs)."""
     parsed = parse_model_name(raw)
     if not parsed:
         return None
     family, version, size, tail = parsed
     words = set(re.findall(r"[a-z]+", tail))
+    active_m = _MODEL_ACTIVE_RE.search(tail)
+    active = active_m.group(1) if active_m else None
     for mid, r_family, r_version, r_size, r_words in _MODEL_ID_RULES:
         if family != r_family or version != r_version:
             continue
         if r_size is not None and size != r_size:
             continue
         if any(w not in words for w in r_words):
+            continue
+        if active is not None and mid in _MODEL_ACTIVE_SIZE and active != _MODEL_ACTIVE_SIZE[mid]:
             continue
         return mid
     return None
@@ -2186,8 +2200,15 @@ def _health_identity(endpoint: str) -> Tuple[Optional[str], Optional[str]]:
     try:
         data = http_json(f"{root}/health", timeout=1.5)
     except Exception:
-        return None, None
+        data = None
     if not isinstance(data, dict):
+        # Unsloth Studio / Desktop 的 /api/health 不要 Key 也会回 service 和 studio_root_id（不报模型）
+        try:
+            data = http_json(f"{root}/api/health", timeout=1.5)
+        except Exception:
+            return None, None
+        if isinstance(data, dict) and "studio_root_id" in data and "unsloth" in str(data.get("service") or "").lower():
+            return "unsloth", None
         return None, None
     eng = infer_engine_from_text(str(data.get("service") or "")) if data.get("service") else None
     model = data.get("model") if isinstance(data.get("model"), str) else None
@@ -2308,6 +2329,7 @@ _PROBE_MAPS = ("str", "engine_text", "version_text", "drafter", "after_dot", "lm
 #   key    JSON 字段路径，用点分隔；数字是数组下标，@model 表示数组里 id/name 等于当前模型的那一项
 #   has    要求这些字段都存在（用于凭特有字段认出某个服务）
 #   value  条件满足时直接取这个值；null  字段存在但为 null 时取这个值（如 SGLang 未开投机解码时 speculative_algorithm 为 null）
+#   equals 要求 key 取到的值恰好等于它（如 Unsloth 的 is_gguf 为 true）才算命中
 #   contains / regex  text 规则：包含某段文字 / 用正则取第一个分组
 #   map    取值后的转换：engine_text / version_text / drafter / after_dot / lmstudio
 # 同一 field 按顺序取第一个有结果的规则，所以「更权威」的规则要放前面。
@@ -2320,6 +2342,11 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "get": "/health", "has": ["model_label", "mcp_tools"], "value": "maya"},
         {"field": "runtime", "get": "/get_server_info", "has": ["speculative_algorithm"], "value": "sglang"},
         {"field": "runtime", "get": "/server_info", "has": ["speculative_algorithm"], "value": "sglang"},
+        # Unsloth Studio / Desktop：带 Key 时 /api/inference/status 说清跑的是 GGUF（llama.cpp）还是 MLX；
+        # 它的 /props 会把 build_info 改写成 unsloth-studio/<版本>，所以必须排在 /props 之前
+        {"field": "runtime", "get": "/api/inference/status", "key": "is_gguf", "equals": True, "value": "unsloth"},
+        {"field": "runtime", "get": "/api/inference/status", "key": "is_mlx", "equals": True, "value": "unsloth-mlx"},
+        {"field": "runtime", "get": "/api/health", "has": ["studio_root_id", "service"], "value": "unsloth"},
         {"field": "runtime", "get": "/props", "key": "build_info", "map": "engine_text"},
         {"field": "runtime", "get": "/api/v0/models", "key": "data.0.compatibility_type", "map": "lmstudio"},
         {"field": "runtime", "get": "/api/version", "has": ["version"], "value": "ollama"},
@@ -2333,12 +2360,15 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "engine_version", "only": ["sglang"], "get": "/server_info", "key": "version"},
         {"field": "engine_version", "only": ["vllm"], "get": "/version", "key": "version"},
         {"field": "engine_version", "only": ["ollama"], "get": "/api/version", "key": "version"},
+        {"field": "engine_version", "only": ["unsloth"], "get": "/api/inference/status", "key": "llama_cpp_installed_tag",
+         "map": "version_text"},
         {"field": "engine_version", "get": "/props", "key": "build_info", "map": "version_text"},
         # ---- kv：KV cache 精度
         {"field": "kv", "get": "/metrics", "key": "engine.kv"},
         {"field": "kv", "only": ["sglang"], "get": "/get_server_info", "key": "kv_cache_dtype"},
         {"field": "kv", "only": ["sglang"], "get": "/server_info", "key": "kv_cache_dtype"},
         {"field": "kv", "only": ["splash"], "get": "/status", "key": "identity.kv.format"},
+        {"field": "kv", "only": ["unsloth-mlx"], "get": "/api/inference/status", "key": "mlx_kv_quant"},
         {"field": "kv", "only": ["vllm"], "text": "/metrics", "regex": "cache_dtype=\"([^\"]+)\""},
         # ---- quant：引擎自己报的量化（文件名里的 GSQ-RCO / UD- 前缀会在后面合并回来）
         {"field": "quant", "get": "/metrics", "key": "engine.quant"},
@@ -2348,6 +2378,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "quant", "only": ["lmstudio", "lmstudio-mlx"], "get": "/api/v0/models", "key": "data.@model.quantization"},
         {"field": "quant", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
          "key": "details.quantization_level"},
+        {"field": "quant", "only": ["unsloth", "unsloth-mlx"], "get": "/api/inference/status", "key": "gguf_variant"},
         # ---- drafter：实际在跑的草稿器（MTP / DFlash2 / DSpark / EAGLE ...），off 表示没开
         {"field": "drafter", "get": "/metrics", "key": "engine.drafting", "map": "drafter"},
         {"field": "drafter", "get": "/metrics", "key": "engine.speculation", "map": "drafter"},
@@ -2360,11 +2391,13 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
         {"field": "model_hint", "only": ["sglang"], "get": "/get_server_info", "key": "model_path"},
         {"field": "model_hint", "only": ["sglang"], "get": "/server_info", "key": "model_path"},
+        {"field": "model_hint", "only": ["unsloth", "unsloth-mlx"], "get": "/api/inference/status", "key": "active_model"},
     ],
 }
 
-# runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio 沿用一直以来归入 llamacpp 的约定）
-_RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx"}
+# runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio / Unsloth 沿用一直以来归入 llamacpp 的约定）
+_RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx",
+                      "unsloth": "llamacpp", "unsloth-mlx": "mlx"}
 _KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx", "splash")
 
 _PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
@@ -2404,6 +2437,8 @@ def sanitize_probe_rules(data: Any, allow_any_post: bool = False) -> Optional[Di
         elif "value" not in r:
             continue
         if "only" in r and not (isinstance(r["only"], list) and all(isinstance(x, str) for x in r["only"])):
+            continue
+        if "equals" in r and not (r["equals"] is None or isinstance(r["equals"], (bool, int, float, str))):
             continue
         rules.append(r)
     return {"version": PROBE_RULES_VERSION, "rules": rules} if rules else None
@@ -2503,6 +2538,8 @@ def _apply_probe_map(name: Optional[str], v: Any) -> Any:
     if name == "engine_text":
         return infer_engine_from_text(s)
     if name == "version_text":
+        if s.lower().startswith("unsloth-studio"):
+            return None   # Unsloth 改写过的 /props build_info 是应用自己的版本，不是 llama.cpp 的
         m = re.search(r"\bv?(\d+\.\d+(?:\.\d+)*)\b", s) or re.search(r"\b(b\d{3,})\b", s)
         return m.group(1) if m else None
     if name == "after_dot":
@@ -2604,6 +2641,8 @@ def probe_server(endpoint: str, model_name: str = "", api_key: Optional[str] = N
         if "key" in rule:
             v = _dig(obj, str(rule["key"]), model_name or "")
             if v is _MISSING:
+                return None
+            if "equals" in rule and (v != rule["equals"] or type(v) is not type(rule["equals"])):
                 return None
             if v is None:
                 return rule.get("null")
@@ -4009,6 +4048,10 @@ def _prompt_api_key_for_endpoint(
 ) -> Optional[Tuple[str, List[str], str]]:
     """Interactively ask for API key when a local server returns HTTP 401/403."""
     print(f"\n! 已找到本机服务 {_c(auth_ep, '36')}，但你的推理服务开启了 API Key 验证。", file=sys.stderr)
+    if (LAST_DISCOVERY.get("identity") or {}).get(auth_ep, (None, None))[0] == "unsloth" \
+            or _health_identity(auth_ep)[0] == "unsloth":
+        print("  这是 Unsloth：Key 以 sk-unsloth- 开头，在 Unsloth 的 Settings → API 里创建；"
+              "用 unsloth run 启动时终端也会打印一个。", file=sys.stderr)
     while True:
         entered = _ask("请输入本机服务的 API Key（仅本地验证，绝不上传；输入 q 退出）")
         if not entered or entered.lower() in ("q", "quit", "exit"):

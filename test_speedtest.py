@@ -1189,6 +1189,12 @@ class BoardNoticeTests(unittest.TestCase):
     def test_live_board_and_ranked_results_get_no_notice(self):
         self.assertIsNone(speedtest.board_notice("qwen38-flash-next"))
         self.assertIsNone(speedtest.board_notice("qwen38-27b"))
+        self.assertIsNone(speedtest.board_notice("qwen4-35b-a3b"))
+
+    def test_gemma4_26b_is_off_the_live_board(self):
+        n = speedtest.board_notice("gemma4-26b-a4b")
+        self.assertIn("Gemma-4-26B-A4B 的榜单开放后", n)
+        self.assertIn("Qwen4-35B-A3B", n)
         self.assertIsNone(speedtest.board_notice("qwen4-27b", {"same_hw_rank": 1}))
 
     def test_model_without_board_is_not_called_on_the_board(self):
@@ -1261,6 +1267,8 @@ class StrictModelMatchTests(unittest.TestCase):
             ("Qwen3.8-27B-UD-Q4_K_M", "qwen38-27b"), ("qwen3.8:27b", "qwen38-27b"), ("Qwen/Qwen3.8-27B", "qwen38-27b"),
             ("qwen3.8-27b-mlx-4bit", "qwen38-27b"), ("qwen38-27b", "qwen38-27b"),
             ("Qwen3.8-Flash-Next-IQ3_S", "qwen38-flash-next"), ("Qwen3.6-35B-A3B-UD-Q4", "qwen36-35b-a3b"),
+            ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "qwen4-35b-a3b"), ("unsloth/Qwen4-35B-A3B-GGUF", "qwen4-35b-a3b"),
+            ("qwen4:35b-a3b", "qwen4-35b-a3b"), ("qwen4-35b-a3b-mlx-4bit", "qwen4-35b-a3b"), ("Qwen4-35B", "qwen4-35b-a3b"),
             ("Qwen3.5-9B-Q4", "qwen35-9b"), ("DeepSeek-V4.1-Flash", "ds-v41-flash"), ("GLM-5.3-Flash", "glm-53-flash"),
             ("Kimi-K3", "kimi-k3"), ("gpt-oss-20b-mxfp4", "gpt-oss-20b"), ("gpt-oss-120b", "gpt-oss-120b"),
             ("google_gemma-4-12b-it-Q4_K_M", "gemma4-12b"), ("Gemma-4-26B-A4B", "gemma4-26b-a4b"),
@@ -1274,7 +1282,8 @@ class StrictModelMatchTests(unittest.TestCase):
         for name in (
             "gemma-3-12b-it-Q4_K_M",   # the 4 in Q4 is not Gemma 4
             "gemma-3-12b-it-mlx-4bit",
-            "Qwen4-35B-A4B",           # not Qwen3.5, and A4B is the active size, not 4B
+            "Qwen4-35B-A4B",           # not Qwen3.5, not a 4B model, and not the A3B board model
+            "Qwen3.6-35B-A4B", "Qwen4.1-35B-A3B",
             "Qwen4-27B-Q4_K_M", "Qwen4-38B", "Qwen3.5-27B", "Qwen3-27B", "Qwen3.8-270B", "Qwen3.8-32B",
             "Kimi-K3.5", "GLM-4.5-Flash", "DeepSeek-V3-Flash",
         ):
@@ -2615,6 +2624,60 @@ class SplashEngineTests(unittest.TestCase):
         self.assertEqual(speedtest.parse_human_note("Splash 引擎").get("engine"), "splash")
         self.assertIsNone(speedtest.infer_engine_from_text("splashtop"))
         self.assertNotEqual(speedtest._rank_listening_process("splashtop", True), 1)
+
+
+class UnslothRuntimeTests(unittest.TestCase):
+    """Unsloth Studio / Desktop (port 8888): every /v1 call needs an sk-unsloth- key, /api/health answers without one,
+    /props carries build_info "unsloth-studio/<version>" and /api/inference/status says GGUF vs MLX and the quant."""
+
+    HEALTH = (200, {"status": "healthy", "service": "Unsloth UI Backend", "studio_root_id": "abc", "chat_only": False})
+    PROPS = (200, {"default_generation_settings": {"n_ctx": 131072}, "total_slots": 1,
+                   "model_path": "unsloth/Qwen4-35B-A3B-GGUF", "build_info": "unsloth-studio/2026.12.1"})
+
+    def _status(self, **kw):
+        body = {"active_model": "unsloth/Qwen4-35B-A3B-GGUF", "is_gguf": True, "gguf_variant": "UD-Q4_K_XL",
+                "is_mlx": False, "llama_cpp_supports_mtp": True, "llama_cpp_installed_tag": "b7412"}
+        body.update(kw)
+        return (200, body)
+
+    def test_gguf_load_reports_llamacpp_quant_and_real_llamacpp_version(self):
+        name = "unsloth/Qwen4-35B-A3B-GGUF"
+        ep = _serve_routes(self, {"GET /api/health": self.HEALTH, "GET /props": self.PROPS,
+                                  "GET /api/inference/status": self._status()}, model=name)
+        rep = speedtest.probe_server(ep, name, api_key="sk-unsloth-x")
+        self.assertEqual((rep.get("runtime"), rep.get("engine")), ("unsloth", "llamacpp"))
+        self.assertEqual(rep.get("quant"), "UD-Q4_K_XL")
+        self.assertEqual(rep.get("engine_version"), "b7412")   # llama.cpp's tag, not Unsloth's own 2026.12.1
+        self.assertEqual(speedtest.map_model_id(name), "qwen4-35b-a3b")
+
+    def test_mlx_load_reports_mlx(self):
+        name = "unsloth/Qwen4-35B-A3B-MLX-4bit"
+        ep = _serve_routes(self, {"GET /api/health": self.HEALTH, "GET /props": self.PROPS,
+                                  "GET /api/inference/status": self._status(
+                                      active_model=name, is_gguf=False, gguf_variant=None, is_mlx=True,
+                                      mlx_kv_quant="8bit")}, model=name)
+        rep = speedtest.probe_server(ep, name, api_key="sk-unsloth-x")
+        self.assertEqual((rep.get("runtime"), rep.get("engine")), ("unsloth-mlx", "mlx"))
+        self.assertNotIn("engine_version", rep)   # unsloth-studio/2026.12.1 is not an engine version
+        self.assertNotIn("quant", rep)
+
+    def test_without_key_still_known_as_unsloth(self):
+        ep = _serve_routes(self, {"GET /api/health": self.HEALTH, "*": (401, {"detail": "Not authenticated"})})
+        rep = speedtest.probe_server(ep, "")
+        self.assertEqual((rep.get("runtime"), rep.get("engine")), ("unsloth", "llamacpp"))
+        self.assertEqual(speedtest._health_identity(ep), ("unsloth", None))
+
+    def test_equals_needs_the_exact_value(self):
+        ep = _serve_routes(self, {"GET /api/inference/status": self._status(is_gguf=False, is_mlx=False)})
+        self.assertIsNone(speedtest.probe_server(ep, "m").get("runtime"))
+
+    def test_text_names(self):
+        self.assertEqual(speedtest.infer_engine_from_text("unsloth-studio/2026.12.1"), "llamacpp")
+        self.assertEqual(speedtest.infer_engine_from_text("Unsloth Desktop"), "llamacpp")
+        self.assertEqual(speedtest.infer_engine_from_text("Unsloth Desktop MLX"), "mlx")
+        self.assertIsNone(speedtest.infer_engine_from_text("unsloth/Qwen4-35B-A3B-GGUF"))   # a repo, not the app
+        self.assertEqual(speedtest.parse_human_note("unsloth").get("quant_prefix"), "UD")
+        self.assertIn("http://127.0.0.1:8888/v1", speedtest.COMMON_ENDPOINTS)
 
 
 class SameServerPortsTests(unittest.TestCase):

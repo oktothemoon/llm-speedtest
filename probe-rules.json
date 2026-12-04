@@ -40,6 +40,29 @@
     },
     {
       "field": "runtime",
+      "get": "/api/inference/status",
+      "key": "is_gguf",
+      "equals": true,
+      "value": "unsloth"
+    },
+    {
+      "field": "runtime",
+      "get": "/api/inference/status",
+      "key": "is_mlx",
+      "equals": true,
+      "value": "unsloth-mlx"
+    },
+    {
+      "field": "runtime",
+      "get": "/api/health",
+      "has": [
+        "studio_root_id",
+        "service"
+      ],
+      "value": "unsloth"
+    },
+    {
+      "field": "runtime",
       "get": "/props",
       "key": "build_info",
       "map": "engine_text"
@@ -117,6 +140,15 @@
     },
     {
       "field": "engine_version",
+      "only": [
+        "unsloth"
+      ],
+      "get": "/api/inference/status",
+      "key": "llama_cpp_installed_tag",
+      "map": "version_text"
+    },
+    {
+      "field": "engine_version",
       "get": "/props",
       "key": "build_info",
       "map": "version_text"
@@ -149,6 +181,14 @@
       ],
       "get": "/status",
       "key": "identity.kv.format"
+    },
+    {
+      "field": "kv",
+      "only": [
+        "unsloth-mlx"
+      ],
+      "get": "/api/inference/status",
+      "key": "mlx_kv_quant"
     },
     {
       "field": "kv",
@@ -207,6 +247,15 @@
         "model": "{model}"
       },
       "key": "details.quantization_level"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "unsloth",
+        "unsloth-mlx"
+      ],
+      "get": "/api/inference/status",
+      "key": "gguf_variant"
     },
     {
       "field": "drafter",
@@ -270,6 +319,15 @@
       ],
       "get": "/server_info",
       "key": "model_path"
+    },
+    {
+      "field": "model_hint",
+      "only": [
+        "unsloth",
+        "unsloth-mlx"
+      ],
+      "get": "/api/inference/status",
+      "key": "active_model"
     }
   ]
 }
