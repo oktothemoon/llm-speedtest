@@ -22,6 +22,7 @@ import socket
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -30,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.49"
+CLIENT_VERSION = "0.3.50"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -253,6 +254,65 @@ def _c(text: str, code: str) -> str:
     if not _supports_color():
         return text
     return f"\033[{code}m{text}\033[0m"
+
+
+class _Spinner:
+    """命令行“正在测速”动画：后台线程在 stderr 同一行刷新转圈和已等待秒数，结束时擦掉这一行。
+
+    仅在 stderr 是终端时生效（重定向到文件或被 WebUI 调用时什么也不做），不影响任何测速计时。
+    """
+
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    FRAMES_ASCII = "|/-\\"
+
+    def __init__(self, text: str, enabled: bool = True) -> None:
+        self.text = text
+        self.enabled = bool(enabled) and _spinner_supported()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._width = 0
+
+    def _run(self) -> None:
+        frames = self.FRAMES if (os.name != "nt" or os.environ.get("WT_SESSION")) else self.FRAMES_ASCII
+        t0 = time.monotonic()
+        i = 0
+        while not self._stop.is_set():
+            secs = int(time.monotonic() - t0)
+            elapsed = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
+            line = f"   {_c(frames[i % len(frames)], '36')} {self.text} · 已等待 {elapsed}"
+            pad = max(0, self._width - _display_width(line))
+            self._width = _display_width(line)
+            try:
+                sys.stderr.write("\r" + line + " " * pad)
+                sys.stderr.flush()
+            except Exception:
+                return
+            i += 1
+            self._stop.wait(0.1)
+
+    def __enter__(self) -> "_Spinner":
+        if self.enabled:
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if not self._thread:
+            return
+        self._stop.set()
+        self._thread.join()
+        try:
+            sys.stderr.write("\r" + " " * self._width + "\r")
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+
+def _spinner_supported() -> bool:
+    try:
+        return sys.stderr.isatty() and os.environ.get("TERM") != "dumb"
+    except Exception:
+        return False
 
 
 def _terminal_columns(default: int = 120) -> int:
@@ -3483,11 +3543,14 @@ def benchmark_context(
     for i in range(tier_runs):
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000}"
         prompt = build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
-        if ctx_prompt >= 16384:
-            emit(f"   第 {i + 1}/{tier_runs} 轮进行中（长上下文读题较慢，请耐心等待）...")
-        r = run_single_completion(
-            endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout, ttft_overhead_s=ttft_overhead_s
-        )
+        slow_hint = "（长上下文读题较慢，请耐心等待）" if ctx_prompt >= 16384 else ""
+        spin = _Spinner(f"第 {i + 1}/{tier_runs} 轮测速中{slow_hint}", enabled=log is None)
+        if slow_hint and not spin.enabled:
+            emit(f"   第 {i + 1}/{tier_runs} 轮进行中{slow_hint}...")
+        with spin:
+            r = run_single_completion(
+                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout, ttft_overhead_s=ttft_overhead_s
+            )
         samples.append(r)
         if r["prompt_tokens"] >= 200:
             measured_cpt = len(prompt) / float(r["prompt_tokens"])
@@ -3569,13 +3632,15 @@ def run_benchmark_tiers(
     warm_source: Optional[str] = None
     if warmup:
         emit("\n▸ 正在发送预热请求（避免冷启动影响成绩）...")
-        warm_source = run_single_completion(
-            endpoint, model_name, build_warmup_prompt(ctx_limit), 24, api_key=api_key
-        ).get("source")
+        with _Spinner("预热中（首次加载模型可能较慢）", enabled=log is None):
+            warm_source = run_single_completion(
+                endpoint, model_name, build_warmup_prompt(ctx_limit), 24, api_key=api_key
+            ).get("source")
 
     overhead = 0.0
     if warm_source != "timings":
-        measured = measure_ttft_overhead(endpoint, model_name, api_key=api_key)
+        with _Spinner("正在测量单次请求固定开销", enabled=log is None):
+            measured = measure_ttft_overhead(endpoint, model_name, api_key=api_key)
         if measured:
             overhead = measured
             emit(

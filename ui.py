@@ -426,6 +426,31 @@ let localHw = null;
 let mtpVal = '';
 let lastPayload = null;
 let pollTimer = null;
+let runTicker = null;
+
+function startRunTicker() {{
+  const btn = $('btn-run');
+  const t0 = Date.now();
+  btn.classList.add('is-busy');
+  btn.setAttribute('aria-busy', 'true');
+  const draw = () => {{
+    const s = Math.floor((Date.now() - t0) / 1000);
+    const el = s >= 60 ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : s + 's';
+    btn.innerHTML = '<span class="spinner" aria-hidden="true"></span>测速中 · 已用 ' + el;
+  }};
+  clearInterval(runTicker);
+  draw();
+  runTicker = setInterval(draw, 1000);
+}}
+
+function stopRunTicker(label) {{
+  clearInterval(runTicker);
+  runTicker = null;
+  const btn = $('btn-run');
+  btn.classList.remove('is-busy');
+  btn.removeAttribute('aria-busy');
+  btn.textContent = label;
+}}
 let detecting = true;   // /api/init 或 /api/probe 进行中
 let running = false;    // 测速进行中
 
@@ -670,7 +695,7 @@ $('btn-run').onclick = async () => {{
 
   setRunning(true);
   $('btn-run').disabled = true;
-  $('btn-run').textContent = '测速中...';
+  startRunTicker();
   $('result-box').classList.add('hidden');
   $('upload-msg').classList.add('hidden');
   $('run-log').textContent = '正在预热并执行测速，请稍候，进度会实时显示在这里...';
@@ -684,7 +709,7 @@ $('btn-run').onclick = async () => {{
     $('run-log').textContent = '启动失败：' + e.message;
     setRunning(false);
     $('btn-run').disabled = false;
-    $('btn-run').textContent = '开始测速';
+    stopRunTicker('开始测速');
   }}
 }};
 
@@ -696,14 +721,14 @@ async function pollStatus() {{
       clearInterval(pollTimer);
       setRunning(false);
       $('btn-run').disabled = false;
-      $('btn-run').textContent = '重新测速';
+      stopRunTicker('重新测速');
       lastPayload = st.payload;
       renderResult(st.payload);
     }} else if (st.state === 'error') {{
       clearInterval(pollTimer);
       setRunning(false);
       $('btn-run').disabled = false;
-      $('btn-run').textContent = '重新测速';
+      stopRunTicker('重新测速');
       $('run-log').textContent = (st.logs || []).join('\\n') + '\\n错误：' + st.error;
     }}
   }} catch {{}}
