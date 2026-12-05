@@ -32,7 +32,7 @@ Works with any locally running OpenAI-compatible server (`llama.cpp`, `Strata`, 
 
 > **Local machine only**: to keep hardware specs 100% trustworthy, the tool only allows testing on the machine that is running the model (`127.0.0.1` / `localhost` / the machine's own NIC IP). If your model runs on a remote Linux server, SSH into that server first and run the tool there.
 
-> **Note**: the interactive terminal guide and the leaderboard site are currently in Chinese. Command-line flags (below) are language-neutral, so `--non-interactive` runs are easy to follow regardless.
+> **Note**: the terminal guide is available in English (pick `2` on first run, or pass `--lang en`). The leaderboard website itself is currently in Chinese.
 
 ---
 
@@ -74,7 +74,9 @@ Or click **Code → Download ZIP** at the top of the GitHub page, unzip, and run
 
 </details>
 
-After launch you get a guided terminal flow (works locally or over SSH): it detects your hardware, scans ports and models (and prompts for an API key if the server needs one) → runs the `1k / 32k / 64k / 128k / 256k` benchmarks → shows the scorecard and the plain-text JSON → optional display name / tuning note → confirm to upload and get your personal result card and a direct leaderboard link.
+On first run it asks for the UI language (`1` 简体中文 / `2` English; press Enter for your system language). The choice is remembered; switch later with `--lang en` / `--lang zh`.
+
+Then you get a guided terminal flow (works locally or over SSH): it detects your hardware, scans ports and models (and prompts for an API key if the server needs one) → runs the `1k / 32k / 64k / 128k / 256k` benchmarks → shows the scorecard and the plain-text JSON → optional display name / tuning note → confirm to upload and get your personal result card and a direct leaderboard link.
 
 > 💡 **No model running on this machine?** Before exiting, the tool prints a link to the [Hardware Picker](https://itbanana.com/llm-hardware) so you can check estimated speeds first, then come back and run a real test once a model is installed. (It only prints the link and sends no data. In a local terminal, press Enter to open it in your browser; over SSH and with `--non-interactive` it only prints.)
 
@@ -93,6 +95,7 @@ After launch you get a guided terminal flow (works locally or over SSH): it dete
 | `--name` / `--note` | Optional public display name (≤20 chars) and one-line tuning note (≤120 chars) for the leaderboard; anonymous by default |
 | `--anonymous` / `--client-id ID` | Do not attach the local random anonymous `client_id` / set a `client_id` manually (reuse your old record on a new machine) |
 | `--ram-type` / `--ram-channels` | RAM generation (`DDR4`/`DDR5`, etc.) and channel count |
+| `--lang en` / `--lang zh` | UI language (English / Simplified Chinese), remembered for later runs; the `LLM_SPEEDTEST_LANG` environment variable works too. If omitted, the first interactive run asks, defaulting to your system language |
 | `--detect-only` | Print the auto-detected hardware specs and exit |
 | `--dry-run` / `--non-interactive` / `--yes` | Test without uploading / disable the interactive wizard / upload without confirmation |
 | `--resubmit [file]` | Re-upload a previously saved result. Every result is saved automatically to `~/.config/llm-speedtest/results/` (`%APPDATA%\llm-speedtest\results\` on Windows), so you can resubmit later if an upload failed or you skipped it. Without a file, the latest result that was not uploaded successfully is used |

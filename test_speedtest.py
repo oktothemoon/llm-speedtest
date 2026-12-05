@@ -14,6 +14,8 @@ from unittest import mock
 
 # 测试不访问天梯图服务器，只用内置的识别规则
 os.environ["LLM_SPEEDTEST_PROBE_RULES"] = "builtin"
+# 测试默认按中文界面断言文案；英文界面另有专门的测试
+os.environ["LLM_SPEEDTEST_LANG"] = "zh"
 
 import speedtest
 
@@ -2861,3 +2863,178 @@ class UnlistedGpuTests(unittest.TestCase):
         self.assertIn("highlight=239", out)
         self.assertNotIn("同配置同模型速度排名", out)
         self.assertNotIn("新王登基", out)
+
+
+class LanguageTests(unittest.TestCase):
+    """English UI: language choice order, the first-run prompt, and no Chinese left in English output."""
+
+    CJK = __import__("re").compile(r"[一-鿿]")
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.cid_path = os.path.join(self._td.name, "llm-speedtest", "client_id")
+        env = mock.patch.dict(os.environ, {"LLM_SPEEDTEST_CLIENT_ID_FILE": self.cid_path})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(speedtest.set_lang, "zh")
+
+    def assertNoChinese(self, text):
+        hits = [ln for ln in text.splitlines() if self.CJK.search(ln)]
+        self.assertEqual(hits, [], "Chinese text left in English output")
+
+    def test_normalize_lang(self):
+        self.assertEqual(speedtest.normalize_lang("zh_CN.UTF-8"), "zh")
+        self.assertEqual(speedtest.normalize_lang("EN-us"), "en")
+        self.assertEqual(speedtest.normalize_lang("English"), "en")
+        self.assertIsNone(speedtest.normalize_lang("fr"))
+        self.assertIsNone(speedtest.normalize_lang(""))
+
+    def test_preferred_lang_order_argv_env_saved_system(self):
+        with mock.patch.dict(os.environ, {"LLM_SPEEDTEST_LANG": ""}), \
+                mock.patch.object(speedtest, "detect_system_lang", return_value="en"):
+            self.assertEqual(speedtest.preferred_lang([]), ("en", False))
+            speedtest.save_lang("zh")
+            self.assertEqual(speedtest.preferred_lang([]), ("zh", True))
+            os.environ["LLM_SPEEDTEST_LANG"] = "en"
+            self.assertEqual(speedtest.preferred_lang([]), ("en", True))
+            self.assertEqual(speedtest.preferred_lang(["--lang", "zh"]), ("zh", True))
+            self.assertEqual(speedtest.preferred_lang(["--lang=zh"]), ("zh", True))
+
+    def test_detect_system_lang_from_locale(self):
+        with mock.patch.dict(os.environ, {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "zh_CN.UTF-8", "LANGUAGE": ""}):
+            self.assertEqual(speedtest.detect_system_lang(), "zh")
+        with mock.patch.dict(os.environ, {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "C.UTF-8", "LANGUAGE": ""}), \
+                mock.patch.object(speedtest.platform, "system", return_value="Linux"):
+            self.assertEqual(speedtest.detect_system_lang(), "en")
+        mac_out = '(\n    "zh-Hans-CN",\n    "en-CN"\n)'
+        with mock.patch.dict(os.environ, {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "en_US.UTF-8", "LANGUAGE": ""}), \
+                mock.patch.object(speedtest.platform, "system", return_value="Darwin"), \
+                mock.patch.object(speedtest, "run_cmd", return_value=mac_out):
+            self.assertEqual(speedtest.detect_system_lang(), "zh")
+
+    def test_prompt_lang_enter_keeps_default_and_2_picks_english(self):
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            with mock.patch("builtins.input", return_value=""):
+                self.assertEqual(speedtest.prompt_lang("en"), "en")
+                self.assertEqual(speedtest.prompt_lang("zh"), "zh")
+            with mock.patch("builtins.input", return_value="2"):
+                self.assertEqual(speedtest.prompt_lang("zh"), "en")
+            with mock.patch("builtins.input", side_effect=["x", "1"]):
+                self.assertEqual(speedtest.prompt_lang("en"), "zh")
+        self.assertIn("Select language", err.getvalue())
+
+    def _main_detect(self, argv, tty):
+        # --detect-only never asks; use --dry-run against an unreachable endpoint to reach the prompt cheaply
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"LLM_SPEEDTEST_LANG": ""}), \
+                mock.patch.object(speedtest, "detect_system_lang", return_value="en"), \
+                mock.patch.object(speedtest.sys.stdin, "isatty", return_value=tty), \
+                mock.patch.object(speedtest, "resolve_hardware", side_effect=SystemExit(0)), \
+                mock.patch("builtins.input", return_value="") as m_input, \
+                mock.patch("sys.stderr", out), mock.patch("sys.stdout", io.StringIO()):
+            with self.assertRaises(SystemExit):
+                speedtest.main(argv)
+        return m_input, out.getvalue()
+
+    def test_first_interactive_run_asks_once_and_remembers(self):
+        m_input, out = self._main_detect([], tty=True)
+        self.assertEqual(m_input.call_count, 1)
+        self.assertIn("Press Enter for English", m_input.call_args[0][0])
+        self.assertEqual(speedtest.load_saved_lang(), "en")
+        self.assertEqual(speedtest.LANG, "en")
+        m_input, _ = self._main_detect([], tty=True)
+        m_input.assert_not_called()
+
+    def test_non_interactive_and_lang_flag_do_not_ask(self):
+        m_input, _ = self._main_detect(["--non-interactive"], tty=True)
+        m_input.assert_not_called()
+        self.assertIsNone(speedtest.load_saved_lang())
+        m_input, _ = self._main_detect(["--lang", "en"], tty=True)
+        m_input.assert_not_called()
+        self.assertEqual(speedtest.load_saved_lang(), "en")
+
+    def test_english_help_has_no_chinese(self):
+        speedtest.set_lang("en")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), self.assertRaises(SystemExit):
+            speedtest.parse_args(["--help"])
+        self.assertIn("--lang", out.getvalue())
+        self.assertNoChinese(out.getvalue())
+
+    def test_english_result_cards_have_no_chinese(self):
+        speedtest.set_lang("en")
+        payload = {
+            "hardware": {"hw_raw": "RTX 4090", "gpu_count": 2, "ram_gb": 64, "ram_type": "DDR5", "vram_gb": 24,
+                         "os": "linux", "cpu_raw": "Ryzen 9"},
+            "software": {"engine": "llamacpp", "kv_cache": "q8_0", "mtp": True, "drafter": "mtp"},
+            "model": {"model_raw": "qwen3.8-27b", "quant": "Q4_K_M", "model_id": "qwen38-27b"},
+            "nickname": "tester", "note": "fa on",
+            "results": [
+                {"ctx_prompt": 1024, "tg_tps": 50.0, "pp_tps": 900.0, "ttft_ms": 80.0, "runs": 3, "source": "timings"},
+                {"ctx_prompt": 32768, "tg_tps": 45.0, "pp_tps": 800.0, "ttft_ms": 900.0, "runs": 3, "source": "stream"},
+            ],
+        }
+        rankings = [
+            {"same_hw_rank": 1, "same_hw_total": 3, "same_hw_median": 40, "vs_median_pct": 20, "same_model_rank": 2,
+             "same_model_total": 9, "is_personal_best": True, "prev_personal_best": 40, "vs_prev_best": 10, "was_top": True},
+            {"same_hw_rank": 2, "same_hw_total": 3, "gap_to_first": 3.5, "is_personal_best": False, "personal_best_tg": 55,
+             "vs_personal_best": -5, "personal_best_record_id": 3},
+            {"same_hw_rank": 1, "same_hw_total": 1, "is_personal_best": True},
+            {"low_quant": True, "low_rank": 1, "low_total": 2},
+            {"unlisted_hw": True, "hw_raw": "RTX 9999", "unlisted_rank": 1, "unlisted_total": 1},
+        ]
+        out = io.StringIO()
+        with mock.patch("sys.stderr", out):
+            speedtest.print_summary(payload)
+            for rk in rankings:
+                resp = {"record_id": 7, "total_runs": 10, "total_contributors": 4, "contributor_no": 4, "ranking": rk}
+                speedtest.print_upload_ceremony(payload, resp, {"group": {"tg_min": 1, "tg_max": 2, "tg_median": 1.5, "contributors": 2}})
+            flagged = {"record_id": 8, "results": [{"id": 8, "ctx_tier": "1k", "status": "flagged", "flag_reason": "outlier_vs_median:3x"}],
+                       "dropped": [{"error": "bad"}]}
+            speedtest.print_upload_ceremony(dict(payload, model={"model_raw": "x", "model_id": None}), flagged, None)
+            speedtest.print_estimate_hint(interactive=False)
+            speedtest.print_welcome_banner()
+        text = out.getvalue()
+        self.assertIn("Results", text)
+        self.assertIn("manual review", text)
+        self.assertNoChinese(text)
+        self.assertNoChinese("\n".join([
+            speedtest.board_notice(None), speedtest.board_notice("qwen4-27b"),
+            speedtest.low_quant_notice({"quant": "IQ1_S"}), speedtest.unknown_model_reason("iq3_s"),
+            speedtest.local_only_err(), speedtest.describe_mtp(argparse.Namespace(mtp=None, drafter="mtp+eagle")),
+        ]))
+
+    def test_english_tier_warnings_have_no_chinese(self):
+        speedtest.set_lang("en")
+        r = {"gen_tokens": 10, "tokens_estimated": True, "tg_tps": 10, "pp_tps": 10, "decode_s": 1.0}
+        self.assertNoChinese("\n".join(speedtest.tier_quality_warnings([r], 256)))
+        self.assertIn("API key", str(speedtest.AuthRequiredError("http://127.0.0.1:1/v1")))
+
+    def test_ui_page_switches_language(self):
+        import re
+        import urllib.request
+        import ui
+
+        speedtest.set_lang("en")
+        html = ui.render_page("tok", "https://example.invalid/submit", "en")
+        self.assertIn('<html lang="en">', html)
+        self.assertIn('href="/?lang=zh"', html)
+        leftover = [ln for ln in html.splitlines()
+                    if self.CJK.search(re.sub(r"<!--.*?-->", "", re.sub(r"(^|\s)//.*$", "", ln)))
+                    and "lang-switch" not in ln]
+        self.assertEqual(leftover, [])
+
+        srv, _tok = ui.create_ui_server(speedtest, "http://127.0.0.1:9/x", "")
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        with opener.open(f"{base}/?lang=zh", timeout=5) as r:
+            self.assertIn('<html lang="zh-CN">', r.read().decode("utf-8"))
+        self.assertEqual(speedtest.LANG, "zh")
+        self.assertEqual(speedtest.load_saved_lang(), "zh")
+        with opener.open(f"{base}/?lang=en", timeout=5) as r:
+            self.assertIn("Start benchmark", r.read().decode("utf-8"))

@@ -14,7 +14,7 @@ import threading
 import urllib.error
 import urllib.parse
 import webbrowser
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 PRIVACY_BANNER_CLI = (
@@ -22,6 +22,190 @@ PRIVACY_BANNER_CLI = (
     "   绝不收集用户名、主机名、硬件序列号、文件路径、原始 IP、API Key 或任何个人数据。\n"
     "   上传前会展示完整明文 JSON，欢迎直接把源码交给你的 AI 审计后再运行。"
 )
+PRIVACY_BANNER_CLI_EN = (
+    "🔒 Privacy: this tool is 100% open source with zero third-party dependencies. It only collects hardware specs,\n"
+    "   inference speed and a random anonymous client_id, never user/host names, serial numbers, paths, IPs,\n"
+    "   API keys or any personal data. The full plain JSON is shown before upload; feel free to have your AI audit the code."
+)
+
+
+def _lang(st_module: Any) -> str:
+    return "en" if getattr(st_module, "LANG", "zh") == "en" else "zh"
+
+
+def _t(st_module: Any, zh: str, en: str) -> str:
+    return en if _lang(st_module) == "en" else zh
+
+
+# 网页英文版：把中文页面里的文案片段逐个替换成英文（按顺序替换，长片段在前）。
+# 页面只维护一份中文模板，新增中文文案时在这里补上对应英文；测试会检查英文页面里没有漏掉的中文。
+_EN_PAIRS: List[Tuple[str, str]] = [
+    ('<html lang="zh-CN">', '<html lang="en">'),
+    ("llm-speedtest · 本地大模型速度天梯图实测", "llm-speedtest · Local LLM Speed Leaderboard Benchmark"),
+    ("测完实时上榜 itbanana.com/llm-speed · 对比同款硬件真实速度与调优上限",
+     "Results go live on itbanana.com/llm-speed · compare real speeds and tuning headroom on the same hardware"),
+    ("🔒 仅限本机实测认证", "🔒 Verified local runs only"),
+    ("🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：", "🔒 Zero personal data (feel free to have your AI check the source):"),
+    ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，点击确认才会上传。",
+     "This tool is 100% open source, pure Python standard library with zero third-party dependencies. It only collects the hardware model, benchmark numbers and a random anonymous <code>client_id</code> (can be turned off in Advanced settings), and <strong>never collects</strong> user names, host names, serial numbers, local paths, IPs or API keys. After the benchmark you can review the full plain JSON below; nothing is uploaded until you confirm."),
+    ("1. 本机推理服务与模型", "1. Local inference server and model"),
+    (">检测中...<", ">Detecting...<"),
+    ("本机接口地址（已自动扫描，如有自定义端口可直接填端口号如 8080 或完整地址后点重新检测）",
+     "Local endpoint (auto-scanned; for a custom port, enter the port like 8080 or a full address and click Re-detect)"),
+    ("http://127.0.0.1:8080/v1 或端口号 8080", "http://127.0.0.1:8080/v1 or port 8080"),
+    (">重新检测<", ">Re-detect<"),
+    ("已加载模型", "Loaded model"),
+    ("量化版本（自动识别，可按需修改）", "Quantization (auto-detected, editable)"),
+    ("例如 GSQ-RCO IQ3_S / Q4_K_M / FP8", "e.g. GSQ-RCO IQ3_S / Q4_K_M / FP8"),
+    ("天梯模型（自动识别，可按需修改）", "Leaderboard model (auto-detected, editable)"),
+    ("2. 本机硬件与推理配置", "2. Local hardware and inference settings"),
+    ("本机硬件已锁定", "Local hardware locked"),
+    ("🔒 本机自动采集并锁定（不可篡改）", "🔒 Auto-detected and locked (cannot be edited)"),
+    ("正在识别本机硬件...", "Detecting local hardware..."),
+    ("推理引擎（选填）", "Inference engine (optional)"),
+    ("不确定 / 跳过", "Not sure / skip"),
+    ("Basalt（Strata 的 50 系分叉）", "Basalt (Strata fork for RTX 50)"),
+    ("Splash（Apple 芯片）", "Splash (Apple silicon)"),
+    ("KV Cache 精度（选填，长上下文关键参数）", "KV cache precision (optional, key for long contexts)"),
+    ("F16 / FP16（默认不量化）", "F16 / FP16 (default, not quantized)"),
+    ("内存规格（系统无法自动读取，选填）", "Memory (cannot be auto-detected, optional)"),
+    ("DDR4 双通道", "DDR4 dual channel"),
+    ("DDR5 双通道", "DDR5 dual channel"),
+    ("X99/X299 四通道 DDR4", "X99/X299 quad channel DDR4"),
+    ("X99 四通道 DDR3", "X99 quad channel DDR3"),
+    ("八通道 DDR4 工作站", "8-channel DDR4 workstation"),
+    ("八通道 DDR5 工作站", "8-channel DDR5 workstation"),
+    ("十二通道 DDR5 服务器", "12-channel DDR5 server"),
+    ("统一内存 (Mac / AI Max)", "Unified memory (Mac / AI Max)"),
+    ("<label>MTP / 推测解码</label>", "<label>MTP / speculative decoding</label>"),
+    ('data-val="">不确定</button>', 'data-val="">Not sure</button>'),
+    ('data-val="true">开启</button>', 'data-val="true">On</button>'),
+    ('data-val="false">关闭</button>', 'data-val="false">Off</button>'),
+    ("测试上下文档位（默认全选 1k / 32k / 64k / 128k / 256k，超出服务端上限会自动跳过）",
+     "Context tiers (all of 1k / 32k / 64k / 128k / 256k by default; tiers above the server limit are skipped)"),
+    ("高级设置（自定义上下文、轮数、本地 API Key、匿名选项）", "Advanced settings (custom contexts, runs, local API key, anonymity)"),
+    ("测试上下文（支持 k 缩写）", "Contexts to test (k suffix allowed)"),
+    ("短上下文轮数（≥64k 自动 1 轮）", "Runs per short context (≥64k always 1 run)"),
+    ("本地服务 API Key（绝不上传）", "Local server API key (never uploaded)"),
+    ('placeholder="选填"', 'placeholder="optional"'),
+    ("完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）",
+     "Fully anonymous (no random anonymous client_id, not linked to later hardware upgrades)"),
+    ("正在识别本机硬件与推理服务...", "Detecting local hardware and inference server..."),
+    ("天梯署名（选填，≤20字，留空匿名，不可含网址）", "Leaderboard name (optional, ≤20 chars, empty = anonymous, no URLs)"),
+    ("如：老曹 / 你的网名（留空即匿名）", "e.g. your nickname (empty = anonymous)"),
+    ("一句话调优备注（选填，≤120字，方便同卡抄作业）", "One-line tuning note (optional, ≤120 chars, helps others with the same card)"),
+    ("如：Strata 0.2.15 + fa=on + DDR5-6400", "e.g. Strata 0.2.15 + fa=on + DDR5-6400"),
+    ("完整明文 JSON（含上方自愿填写的署名/备注，无任何隐私采集）",
+     "Full plain JSON (includes the optional name / note above; no private data)"),
+    ("复制 JSON", "Copy JSON"),
+    ("确认上传至 itbanana.com", "Upload to itbanana.com"),
+    ("不放心？把整个仓库源码发给你的 AI 审计一下即可确认：只上传上方 JSON，无任何隐私采集。目标地址：",
+     "Not sure? Have your AI audit the repository source: only the JSON above is uploaded, nothing private. Upload URL: "),
+    ("测速中 · 已用 ", "Benchmarking · elapsed "),
+    ("正在检测...", "Detecting..."),
+    ("'重新测速' : '开始测速'", "'Run again' : 'Start benchmark'"),
+    ("未知硬件", "Unknown hardware"),
+    ("GB 显存)", "GB VRAM)"),
+    ("'统一内存 ' : '系统内存 '", "'Unified memory ' : 'System RAM '"),
+    ("'系统: '", "'OS: '"),
+    ("'统一内存设备' : '独立显卡设备'", "'Unified memory device' : 'Discrete GPU device'"),
+    ("`已自动识别：${localHw.ram_type}（可改选通道数）`", "`Auto-detected: ${localHw.ram_type} (you can change the channels)`"),
+    ("不在列表中（不归入榜单）", "Not in the list (no leaderboard model)"),
+    ("'接口返回的模型名为「' + (rawName || '?') + '」，认不出是哪个模型。麻烦在上面选一下，成绩就能进天梯图了。'",
+     "'The server reported the model as \"' + (rawName || '?') + '\", which is not recognized. Please pick it above so the result can go on the leaderboard.'"),
+    ("'连接中...'", "'Connecting...'"),
+    ("正在连接推理服务并识别模型...", "Connecting to the server and detecting the model..."),
+    ("'已连接 · ' + res.models.length + ' 个模型'", "'Connected · ' + res.models.length + ' model(s)'"),
+    ("'未连接'", "'Not connected'"),
+    ("'已自动连上本机服务'", "'Connected to the local server automatically'"),
+    ("未检测到本机服务（请先启动服务或填端口后点重新检测）", "No local server found (start one, or enter a port and click Re-detect)"),
+    ("'初始化失败：'", "'Initialization failed: '"),
+    ("硬件识别失败，请刷新页面重试", "Hardware detection failed, please reload the page"),
+    ("请先连接本机推理服务并选择模型", "Connect to a local inference server and pick a model first"),
+    ("' 默认开启 MTP，开关对生成速度影响很大，请先选择本次是否开启了 MTP'",
+     "' enables MTP by default and it strongly affects generation speed. Please choose whether MTP is on for this run'"),
+    ("还没选天梯模型。选一下就能进天梯图和大家比一比。\\n\\n点「确定」先不选、直接开始测速，点「取消」回去选择。",
+     "No leaderboard model picked yet. Pick one to compare with others on the leaderboard.\\n\\nOK = start without one, Cancel = go back and pick."),
+    ("正在预热并执行测速，请稍候，进度会实时显示在这里...", "Warming up and benchmarking, please wait. Progress shows up here live..."),
+    ("'启动失败：'", "'Failed to start: '"),
+    ("stopRunTicker('开始测速')", "stopRunTicker('Start benchmark')"),
+    ("stopRunTicker('重新测速')", "stopRunTicker('Run again')"),
+    ("'\\n错误：'", "'\\nError: '"),
+    ("'服务端精确计时' : '客户端流式计时'", "'server timings' : 'client stream timing'"),
+    (">生成速度 (${fmtCtx(r.ctx_prompt)} · tok/s)<", ">Generation (${fmtCtx(r.ctx_prompt)} · tok/s)<"),
+    (">读题速度 (${fmtCtx(r.ctx_prompt)} · tok/s)<", ">Prompt processing (${fmtCtx(r.ctx_prompt)} · tok/s)<"),
+    (">首字延迟 (${fmtSrc(r.source)})<", ">Time to first token (${fmtSrc(r.source)})<"),
+    ("${x.runs} 轮（${fmtSrc(x.source)}）", "${x.runs} ${x.runs == 1 ? 'run' : 'runs'} (${fmtSrc(x.source)})"),
+    ("<th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th>",
+     "<th>Context</th><th>Generation (TG)</th><th>Prompt (PP)</th><th>TTFT</th><th>Samples</th>"),
+    ("'已复制'", "'Copied'"),
+    ("'上传中...'", "'Uploading...'"),
+    ("'🔒 本机实采'", "'🔒 Verified local run'"),
+    ("'🏆 恭喜！你已登上速度天梯图' : '🎉 恭喜！你的实测已成功上榜'",
+     "'🏆 Congrats! You are on the speed leaderboard' : '🎉 Congrats! Your benchmark made the leaderboard'"),
+    ("'🧪 已收录！1-bit 极限量化成绩单独排名，不计入主榜'", "'🧪 Recorded! 1-bit quants are ranked separately, not on the main board'"),
+    ("`1-bit 极限量化分区排名第 ${ranking.low_rank} / ${ranking.low_total} 名（2-bit 及以上才计入主榜和同配置排名）`",
+     "`#${ranking.low_rank} of ${ranking.low_total} in the 1-bit extreme quant section (only 2-bit and above count for the main board and same-setup ranking)`"),
+    ("'已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）'",
+     "'Recorded in the \"1-bit extreme quant\" section (only 2-bit and above count for the main board and same-setup ranking)'"),
+    ("'👑 新王登基！你的实测已登顶同配置同模型榜首'", "'👑 New champion! You are now #1 for this setup and model'"),
+    ("'🚩 首位开荒！你为该配置+模型立下了首条实测基准'", "'🚩 Pioneer! You set the first benchmark for this setup + model'"),
+    ("`🛡️ 卫冕榜首！你再次刷新了同配置最高纪录（${gainTxt}）` : '🛡️ 卫冕榜首！你仍是同配置第一'",
+     "`🛡️ Title defended! You beat the record for this setup again (${gainTxt})` : '🛡️ Title defended! You are still #1 for this setup'"),
+    ("`📈 刷新个人纪录！${gainTxt}`", "`📈 New personal best! ${gainTxt}`"),
+    ("`（中位 ${ranking.same_hw_median} tok/s）`", "` (median ${ranking.same_hw_median} tok/s)`"),
+    ("`，本次较个人历史最佳低 ${belowPb} tok/s${bestTg != null ? `（最佳 ${bestTg} tok/s）` : ''}，未刷新纪录`",
+     "`, ${belowPb} tok/s below your personal best${bestTg != null ? ` (best ${bestTg} tok/s)` : ''}, no new record`"),
+    ("`，刷新个人纪录 ${gainTxt}（该配置目前仅你一人实测）` : '，同配置首个基准！'",
+     "`, new personal best ${gainTxt} (you are the only one with this setup so far)` : ', first benchmark for this setup!'"),
+    ("`，卫冕同配置榜首，刷新个人纪录 ${gainTxt}` : '，卫冕同配置榜首'",
+     "`, still #1 for this setup, new personal best ${gainTxt}` : ', still #1 for this setup'"),
+    ("'，当前同配置榜首！'", "', currently #1 for this setup!'"),
+    ("`，距同配置第一差 ${gap} tok/s${pbTail}` : `，距同配置第一仅差 ${gap} tok/s，调优后再冲一次！`",
+     "`, ${gap} tok/s behind #1 for this setup${pbTail}` : `, only ${gap} tok/s behind #1 for this setup, tune and try again!`"),
+    ("`🏆 同配置同模型速度排名第 ${sameHwRank} / ${sameHwTotal} 名${medTxt}${hwTail}`",
+     "`🏆 Rank for this setup and model: #${sameHwRank} of ${sameHwTotal}${medTxt}${hwTail}`"),
+    ("`同模型速度排名第 ${sameModelRank} / ${sameModelTotal} 名`", "`Rank for this model: #${sameModelRank} of ${sameModelTotal}`"),
+    ("`全站已汇聚 ${resp.total_runs} 次真实测速（${tc} 位贡献者），你是第 ${resp.contributor_no} 位加入的贡献者，感谢！`",
+     "`${resp.total_runs} real benchmark runs from ${tc} contributors so far. You are contributor #${resp.contributor_no}. Thank you!`"),
+    ("`全站已汇聚 ${resp.total_runs} 次真实测速，来自 ${tc} 位贡献者，感谢参与！`",
+     "`${resp.total_runs} real benchmark runs from ${tc} contributors so far. Thanks for taking part!`"),
+    ("`全站已汇聚 ${resp.total_samples || 1} 条测速记录，来自 ${tc} 位贡献者，感谢参与！`",
+     "`${resp.total_samples || 1} benchmark records from ${tc} contributors so far. Thanks for taking part!`"),
+    ("`同配置同模型参考基准 ${g.tg_median} tok/s（共 1 位实测用户）。`",
+     "`Reference for this setup and model: ${g.tg_median} tok/s (1 tester).`"),
+    ("`同配置同模型参考区间 ${g.tg_min}–${g.tg_max} tok/s（中位 ${g.tg_median} tok/s，共 ${g.contributors} 位实测用户）。`",
+     "`Range for this setup and model: ${g.tg_min}–${g.tg_max} tok/s (median ${g.tg_median} tok/s, ${g.contributors} testers).`"),
+    ("'📮 实测已提交，成绩收到啦！'", "'📮 Submitted, result received!'"),
+    ("'⏳ 成绩已提交，等待人工审核后上榜'", "'⏳ Submitted! It joins the leaderboard after manual review'"),
+    ("`🏆 去速度天梯图查看本次 #${recId} 与个人最佳 #${bestRecId} →`",
+     "`🏆 See this run #${recId} and your personal best #${bestRecId} on the leaderboard →`"),
+    ("`🏆 去速度天梯图查看我的 #${recId} 排名与同卡配方 →`", "`🏆 See my #${recId} rank and same-card recipes on the leaderboard →`"),
+    ("'去 itbanana.com/llm-speed 看看天梯图 →'", "'See the leaderboard at itbanana.com/llm-speed →'"),
+    ("`去 itbanana.com 查看我的 #${recId} 实测记录 →` : '前往 itbanana.com/llm-speed 查看实测榜 →'",
+     "`See my record #${recId} on itbanana.com →` : 'See the leaderboard at itbanana.com/llm-speed →'"),
+    ("'实测 #' + recId", "'Record #' + recId"),
+    ("'读题 ' + r0.pp_tps + ' tok/s' : '生成速度'", "'prompt ' + r0.pp_tps + ' tok/s' : 'generation'"),
+    ("'已完成上传'", "'Uploaded'"),
+    ("'上传失败：'", "'Upload failed: '"),
+    ("'重试上传'", "'Retry upload'"),
+]
+
+
+def _to_english(html: str) -> str:
+    for zh, en in _EN_PAIRS:
+        html = html.replace(zh, en)
+    return html
+
+
+def render_page(token: str, default_submit_url: str, lang: str = "zh") -> str:
+    html = _render_html(token, default_submit_url)
+    if lang == "en":
+        html = _to_english(html)
+        switch = '<a class="lang-switch" href="/?lang=zh">简体中文</a>'
+    else:
+        switch = '<a class="lang-switch" href="/?lang=en">English</a>'
+    return html.replace("<!--LANG_SWITCH-->", switch, 1)
 
 
 def _render_html(token: str, default_submit_url: str) -> str:
@@ -61,6 +245,7 @@ def _render_html(token: str, default_submit_url: str) -> str:
     line-height: 1.5;
   }}
   .wrap {{ max-width: 780px; margin: 24px auto 60px; padding: 0 16px; }}
+  .lang-switch {{ font-size: 13px; color: inherit; opacity: .75; }}
   header {{ display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; gap: 12px; flex-wrap: wrap; }}
   h1 {{ margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }}
   .sub {{ color: var(--muted); font-size: 13px; }}
@@ -225,6 +410,7 @@ def _render_html(token: str, default_submit_url: str) -> str:
       <div class="sub">测完实时上榜 itbanana.com/llm-speed · 对比同款硬件真实速度与调优上限</div>
     </div>
     <span class="badge">🔒 仅限本机实测认证</span>
+    <!--LANG_SWITCH-->
   </header>
 
   <div class="trust">
@@ -1064,7 +1250,12 @@ def create_ui_server(
 ) -> tuple[http.server.ThreadingHTTPServer, str]:
     """Create a 127.0.0.1-only local web UI server and return (server, session_token)."""
     token = secrets.token_hex(16)
-    html_bytes = _render_html(token, submit_url).encode("utf-8")
+    pages: Dict[str, bytes] = {}
+
+    def page_bytes(lang: str) -> bytes:
+        if lang not in pages:
+            pages[lang] = render_page(token, submit_url, lang).encode("utf-8")
+        return pages[lang]
     lock = threading.Lock()
     job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None}
 
@@ -1076,7 +1267,7 @@ def create_ui_server(
         try:
             endpoint = cfg["endpoint"].rstrip("/")
             if not st_module.is_local_endpoint(endpoint):
-                raise ValueError(st_module.LOCAL_ONLY_ERR)
+                raise ValueError(st_module.local_only_err())
             model = cfg["model"]
             api_key = cfg.get("api_key")
             runs = max(1, min(10, int(cfg.get("runs") or 3)))
@@ -1111,7 +1302,8 @@ def create_ui_server(
             )
 
             if not results:
-                raise RuntimeError("所有上下文档位均未能完成测速，请检查服务端上下文上限设置")
+                raise RuntimeError(_t(st_module, "所有上下文档位均未能完成测速，请检查服务端上下文上限设置",
+                                      "No context tier finished. Check the server's context limit settings."))
 
             client_id = None if cfg.get("anonymous") else (
                 st_module.clean_client_id(cfg.get("client_id")) or st_module.get_or_create_client_id()
@@ -1161,7 +1353,7 @@ def create_ui_server(
                 payload["nickname"] = nick
             if note:
                 payload["note"] = note
-            log("测速完成！")
+            log(_t(st_module, "测速完成！", "Benchmark finished!"))
             with lock:
                 job["state"] = "done"
                 job["payload"] = payload
@@ -1200,8 +1392,16 @@ def create_ui_server(
         def do_GET(self) -> None:
             if not self._host_ok():
                 return
-            path = urllib.parse.urlparse(self.path).path
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
             if path == "/" or path == "/index.html":
+                wanted = (urllib.parse.parse_qs(parsed.query).get("lang") or [""])[0]
+                if wanted and hasattr(st_module, "normalize_lang") and st_module.normalize_lang(wanted):
+                    # 页面上切换语言：之后的测速日志也跟着切换，并记住这次选择
+                    st_module.set_lang(wanted)
+                    if hasattr(st_module, "save_lang"):
+                        st_module.save_lang(st_module.LANG)
+                html_bytes = page_bytes(_lang(st_module))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -1276,10 +1476,10 @@ def create_ui_server(
             elif path == "/api/start":
                 with lock:
                     if job["state"] == "running":
-                        self._send_json(409, {"error": "已有测速正在进行中"})
+                        self._send_json(409, {"error": _t(st_module, "已有测速正在进行中", "A benchmark is already running")})
                         return
                     job["state"] = "running"
-                    job["logs"] = ["开始测速..."]
+                    job["logs"] = [_t(st_module, "开始测速...", "Starting benchmark...")]
                     job["payload"] = None
                     job["error"] = None
                 t = threading.Thread(target=run_job, args=(body,), daemon=True)
@@ -1288,7 +1488,7 @@ def create_ui_server(
             elif path == "/api/upload":
                 payload = body.get("payload")
                 if not isinstance(payload, dict):
-                    self._send_json(400, {"error": "缺少 payload"})
+                    self._send_json(400, {"error": _t(st_module, "缺少 payload", "Missing payload")})
                     return
                 try:
                     resp = st_module.http_json(submit_url, payload=payload, timeout=15.0)
@@ -1332,15 +1532,16 @@ def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, ope
     server, _ = create_ui_server(st_module, submit_url=submit_url, stats_url=stats_url, port=port)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}"
-    print(f"\n{PRIVACY_BANNER_CLI}\n", file=sys.stderr)
-    print(f"🌐 llm-speedtest 本地 WebUI 已启动：{url}", file=sys.stderr)
-    print("👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。", file=sys.stderr)
+    print(f"\n{_t(st_module, PRIVACY_BANNER_CLI, PRIVACY_BANNER_CLI_EN)}\n", file=sys.stderr)
+    print(_t(st_module, f"🌐 llm-speedtest 本地 WebUI 已启动：{url}", f"🌐 llm-speedtest local web UI is running: {url}"), file=sys.stderr)
+    print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
+             "👉 The browser opens automatically; press Ctrl+C to quit when done."), file=sys.stderr)
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n已退出。", file=sys.stderr)
+        print(_t(st_module, "\n已退出。", "\nExited."), file=sys.stderr)
     finally:
         server.server_close()
     return 0

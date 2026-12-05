@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.51"
+CLIENT_VERSION = "0.3.52"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -52,6 +52,132 @@ BURST_DECODE_S = 0.002
 _NO_IGNORE_EOS_ENDPOINTS: set = set()
 # endpoint -> Ollama 原生 API 根地址（None 表示不是 Ollama 或原生接口不可用）
 _OLLAMA_NATIVE_ROOTS: Dict[str, Optional[str]] = {}
+
+
+# ---------------------------------------------------------------------------
+# 界面语言：所有面向用户的文案都写成 T("中文", "English")。
+# 语言按顺序决定：--lang → 环境变量 LLM_SPEEDTEST_LANG → 上次保存的选择 → 交互询问（默认系统语言）→ 系统语言。
+# 只影响终端 / 网页上的提示文字；上传的 JSON 字段与取值不随语言变化。
+# ---------------------------------------------------------------------------
+LANG = "zh"
+LANG_ENV = "LLM_SPEEDTEST_LANG"
+
+
+def T(zh: str, en: str) -> str:
+    """Pick the Chinese or English text for the current UI language."""
+    return en if LANG == "en" else zh
+
+
+def _sep() -> str:
+    """List separator for the current language."""
+    return T("、", ", ")
+
+
+def normalize_lang(val: Any) -> Optional[str]:
+    s = str(val or "").strip().lower().replace("_", "-")
+    if not s:
+        return None
+    if s.startswith("zh") or s in ("cn", "chinese", "中文", "简体中文"):
+        return "zh"
+    if s.startswith("en") or s == "english":
+        return "en"
+    return None
+
+
+def set_lang(val: Any) -> str:
+    global LANG
+    LANG = normalize_lang(val) or "zh"
+    return LANG
+
+
+def detect_system_lang() -> str:
+    """'zh' when the terminal locale or the OS display language is Chinese, otherwise 'en'."""
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        if (os.environ.get(var) or "").lower().startswith("zh"):
+            return "zh"
+    system = platform.system().lower()
+    try:
+        if system == "darwin":
+            # 终端的 LANG 常是 en_US，即使系统界面是中文；AppleLanguages 才是用户真正选的语言
+            out = run_cmd(["defaults", "read", "-g", "AppleLanguages"], timeout=2.0)
+            m = re.search(r'\(\s*"?([A-Za-z][A-Za-z-]*)', out or "")
+            if m and m.group(1).lower().startswith("zh"):
+                return "zh"
+        elif system.startswith("win"):
+            import ctypes
+
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()  # type: ignore[attr-defined]
+            if lang_id & 0x3FF == 0x04:  # LANG_CHINESE
+                return "zh"
+    except Exception:
+        pass
+    return "en"
+
+
+def get_lang_path() -> str:
+    """The saved language choice lives next to the anonymous client_id."""
+    return os.path.join(os.path.dirname(get_client_id_path()), "lang")
+
+
+def load_saved_lang() -> Optional[str]:
+    try:
+        with open(get_lang_path(), "r", encoding="utf-8") as f:
+            return normalize_lang(f.read())
+    except OSError:
+        return None
+
+
+def save_lang(lang: str) -> None:
+    path = get_lang_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(lang + "\n")
+    except OSError:
+        pass
+
+
+def _argv_lang(argv: List[str]) -> Optional[str]:
+    for i, a in enumerate(argv):
+        if a == "--lang" and i + 1 < len(argv):
+            return normalize_lang(argv[i + 1])
+        if a.startswith("--lang="):
+            return normalize_lang(a.split("=", 1)[1])
+    return None
+
+
+def preferred_lang(argv: List[str]) -> Tuple[str, bool]:
+    """(language, chosen). chosen=False means nobody picked one yet and it is only the system default."""
+    for val in (_argv_lang(argv), normalize_lang(os.environ.get(LANG_ENV)), load_saved_lang()):
+        if val:
+            return val, True
+    return detect_system_lang(), False
+
+
+def prompt_lang(default: str) -> str:
+    """Ask once which language to use; Enter keeps the detected system language."""
+    default_num, default_name = ("2", "English") if default == "en" else ("1", "简体中文")
+    print("", file=sys.stderr)
+    print("请选择语言 / Select language:", file=sys.stderr)
+    print("  1) 简体中文", file=sys.stderr)
+    print("  2) English", file=sys.stderr)
+    for _ in range(3):
+        try:
+            ans = input(f"直接回车 = {default_name} / Press Enter for {default_name} [{default_num}]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("", file=sys.stderr)
+            return default
+        if not ans:
+            return default
+        if ans == "1":
+            return "zh"
+        if ans == "2":
+            return "en"
+        picked = normalize_lang(ans)
+        if picked:
+            return picked
+        print("请输入 1 或 2 / Please enter 1 or 2.", file=sys.stderr)
+    return default
 
 
 def clean_client_id(val: Optional[str]) -> Optional[str]:
@@ -279,7 +405,7 @@ class _Spinner:
         while not self._stop.is_set():
             secs = int(time.monotonic() - t0)
             elapsed = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
-            line = f"   {_c(frames[i % len(frames)], '36')} {self.text} · 已等待 {elapsed}"
+            line = f"   {_c(frames[i % len(frames)], '36')} {self.text} · {T('已等待', 'waited')} {elapsed}"
             pad = max(0, self._width - _display_width(line))
             self._width = _display_width(line)
             try:
@@ -1154,11 +1280,19 @@ def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
     if ranking or (model_id and model_id in LIVE_BOARD_MODEL_IDS):
         return None
     labels = dict(KNOWN_LEADERBOARD_MODELS)
-    live = "、".join(labels.get(m, m) for m in LIVE_BOARD_MODEL_IDS)
+    live = _sep().join(labels.get(m, m) for m in LIVE_BOARD_MODEL_IDS)
     if not model_id:
-        return f"成绩已保存。这次没匹配到天梯图的榜单模型，所以暂时没放进榜单（天梯图目前展示 {live}）。"
+        return T(
+            f"成绩已保存。这次没匹配到天梯图的榜单模型，所以暂时没放进榜单（天梯图目前展示 {live}）。",
+            f"Result saved. It did not match a leaderboard model, so it is not on a board yet "
+            f"(the leaderboard currently shows {live}).",
+        )
     name = labels.get(model_id, model_id)
-    return f"成绩已保存。天梯图目前只展示 {live}，{name} 的榜单开放后就能在天梯图上看到这条成绩。"
+    return T(
+        f"成绩已保存。天梯图目前只展示 {live}，{name} 的榜单开放后就能在天梯图上看到这条成绩。",
+        f"Result saved. The leaderboard currently shows only {live}; this result will appear "
+        f"once a {name} board opens.",
+    )
 
 
 # 1-bit 级别的极限量化（IQ1_S/IQ1_M、UD-IQ1_*、TQ1_0、Q1_0、1.58bit、MLX 1bit）：天梯图把它们单独放进
@@ -1176,10 +1310,13 @@ def low_quant_notice(model: Optional[Dict[str, Any]]) -> Optional[str]:
     q = m.get("quant")
     if not (is_one_bit_quant(q) if q else is_one_bit_quant(m.get("model_raw"))):
         return None
-    label = f"（{q}）" if q else ""
-    return (
+    label = T(f"（{q}）", f" ({q})") if q else ""
+    return T(
         f"这是 1-bit 极限量化{label}的成绩：上传后进天梯图的「1-bit 极限量化」分区单独排名，"
-        "不计入主榜、硬件排名和同配置排名（2-bit 及以上才进主榜）。"
+        "不计入主榜、硬件排名和同配置排名（2-bit 及以上才进主榜）。",
+        f"This is an extreme 1-bit quant{label}: after upload it is ranked separately in the "
+        "\"1-bit extreme quant\" section, not on the main board, hardware or same-setup rankings "
+        "(2-bit and above go on the main board).",
     )
 
 
@@ -1266,8 +1403,14 @@ def map_model_id(raw: str) -> Optional[str]:
 def unknown_model_reason(model_name: str) -> str:
     """Why the leaderboard model could not be told from what the server reported."""
     if infer_quant(model_name) and not parse_model_name(model_name):
-        return f"服务只报了「{model_name}」，这里面只有量化档位、没有模型名字，看不出是哪个模型"
-    return f"服务报的模型名是「{model_name}」，匹配不到天梯图的榜单模型"
+        return T(
+            f"服务只报了「{model_name}」，这里面只有量化档位、没有模型名字，看不出是哪个模型",
+            f"The server only reported \"{model_name}\", which is just a quant level with no model name",
+        )
+    return T(
+        f"服务报的模型名是「{model_name}」，匹配不到天梯图的榜单模型",
+        f"The server reported the model as \"{model_name}\", which does not match any leaderboard model",
+    )
 
 
 def normalize_typed_model_id(text: str) -> Optional[str]:
@@ -1594,21 +1737,36 @@ def detect_hardware() -> Dict[str, Any]:
         pool = nv_active or nv
         name, vram, count, others = choose_gpu_group([(g["name"], g["vram_gb"]) for g in pool])
         if nv_active and len(nv_active) < len(nv):
-            _note(f"检测到 {len(nv)} 张 NVIDIA 显卡，其中 {len(nv_active)} 张已加载模型（显存占用 ≥{NV_ACTIVE_USED_MB // 1024}GB），按这 {len(nv_active)} 张中的同型号卡统计。")
+            _note(T(
+                f"检测到 {len(nv)} 张 NVIDIA 显卡，其中 {len(nv_active)} 张已加载模型（显存占用 ≥{NV_ACTIVE_USED_MB // 1024}GB），按这 {len(nv_active)} 张中的同型号卡统计。",
+                f"Found {len(nv)} NVIDIA GPUs, {len(nv_active)} of them with a model loaded (≥{NV_ACTIVE_USED_MB // 1024}GB VRAM used); counting the matching cards among those {len(nv_active)}.",
+            ))
         mix = gpu_mix_from(pool) if (nv_active and others) else None
         if mix:
-            _note(f"检测到多卡混搭且都已加载模型（{format_gpu_mix(mix)}），成绩会标记为混搭配置，不按单卡 {name} 排名。")
+            _note(T(
+                f"检测到多卡混搭且都已加载模型（{format_gpu_mix(mix)}），成绩会标记为混搭配置，不按单卡 {name} 排名。",
+                f"Found a mixed multi-GPU setup with models loaded on all of them ({format_gpu_mix(mix)}); the result is marked as mixed and not ranked as {name}.",
+            ))
         elif others:
-            _note(f"检测到不同型号的显卡（{'、'.join(others)}），按 {name} ×{count} 统计；如不对请用 --hw-id / --gpu-count 手动指定。")
+            _note(T(
+                f"检测到不同型号的显卡（{'、'.join(others)}），按 {name} ×{count} 统计；如不对请用 --hw-id / --gpu-count 手动指定。",
+                f"Found other GPU models ({', '.join(others)}); counting as {name} ×{count}. If that is wrong, set --hw-id / --gpu-count.",
+            ))
         if other_dgpu:
-            _note(f"同时检测到非 NVIDIA 显卡（{'、'.join(g[0] for g in other_dgpu)}），按 NVIDIA 显卡统计；如模型实际跑在其它卡上请用 --hw-id 指定。")
+            _note(T(
+                f"同时检测到非 NVIDIA 显卡（{'、'.join(g[0] for g in other_dgpu)}），按 NVIDIA 显卡统计；如模型实际跑在其它卡上请用 --hw-id 指定。",
+                f"Also found non-NVIDIA GPUs ({', '.join(g[0] for g in other_dgpu)}); counting the NVIDIA GPUs. If the model runs on another card, set --hw-id.",
+            ))
         spec = _gpu_spec(name, vram, count)
         if mix:
             spec["gpu_mix"] = mix
         return spec
 
     if nv and other_dgpu:
-        _note(f"NVIDIA 显卡（{nv[0]['name']}）上未发现已加载的模型，按 {other_dgpu[0][0]} 统计；如不对请用 --hw-id 手动指定。")
+        _note(T(
+            f"NVIDIA 显卡（{nv[0]['name']}）上未发现已加载的模型，按 {other_dgpu[0][0]} 统计；如不对请用 --hw-id 手动指定。",
+            f"No model is loaded on the NVIDIA GPU ({nv[0]['name']}); counting {other_dgpu[0][0]} instead. If that is wrong, set --hw-id.",
+        ))
 
     # 3. AMD Ryzen AI Max+ 395 (unified) on Linux/Windows
     if cpu_raw and "ai max" in cpu_raw.lower() and "395" in cpu_raw.lower() and not other_dgpu:
@@ -1629,7 +1787,10 @@ def detect_hardware() -> Dict[str, Any]:
     if other:
         name, vram, count, others = choose_gpu_group(other_dgpu or other)
         if others:
-            _note(f"检测到不同型号的显卡（{'、'.join(others)}），按 {name} ×{count} 统计；如不对请用 --hw-id / --gpu-count 手动指定。")
+            _note(T(
+                f"检测到不同型号的显卡（{'、'.join(others)}），按 {name} ×{count} 统计；如不对请用 --hw-id / --gpu-count 手动指定。",
+                f"Found other GPU models ({', '.join(others)}); counting as {name} ×{count}. If that is wrong, set --hw-id / --gpu-count.",
+            ))
         return _gpu_spec(name, vram, count)
 
     return {
@@ -1885,10 +2046,14 @@ def endpoint_candidates(raw: str) -> List[str]:
     return cands
 
 
-LOCAL_ONLY_ERR = (
-    "为保证硬件规格真实可信，本工具仅支持在运行大模型的本机进行测速（仅允许 127.0.0.1 / localhost）。\n"
-    "如推理服务运行在另一台电脑或服务器上，请直接到那台机器上（或通过 SSH 登录后）运行本脚本。"
-)
+def local_only_err() -> str:
+    return T(
+        "为保证硬件规格真实可信，本工具仅支持在运行大模型的本机进行测速（仅允许 127.0.0.1 / localhost）。\n"
+        "如推理服务运行在另一台电脑或服务器上，请直接到那台机器上（或通过 SSH 登录后）运行本脚本。",
+        "To keep hardware specs trustworthy, this tool only benchmarks on the machine running the model "
+        "(127.0.0.1 / localhost only).\n"
+        "If the inference server runs on another computer or server, run this script there (e.g. over SSH).",
+    )
 
 
 class AuthRequiredError(RuntimeError):
@@ -1897,7 +2062,8 @@ class AuthRequiredError(RuntimeError):
         self.endpoint = endpoint
         self.status_code = status_code
         super().__init__(
-            f"已发现本机服务 {endpoint}，但该服务开启了 API Key 验证（HTTP {status_code}）。请传入 --api-key <密钥>。"
+            T(f"已发现本机服务 {endpoint}，但该服务开启了 API Key 验证（HTTP {status_code}）。请传入 --api-key <密钥>。",
+              f"Found a local server at {endpoint}, but it requires an API key (HTTP {status_code}). Pass --api-key <key>.")
         )
 
 
@@ -1905,9 +2071,9 @@ def resolve_endpoint(raw: str, api_key: Optional[str] = None, explicit_model: Op
     """Normalize and probe a user-supplied local endpoint (rejects non-local hosts)."""
     cands = endpoint_candidates(raw)
     if not cands:
-        raise RuntimeError("接口地址不能为空。")
+        raise RuntimeError(T("接口地址不能为空。", "The endpoint address cannot be empty."))
     if not is_local_endpoint(cands[0]):
-        raise ValueError(LOCAL_ONLY_ERR)
+        raise ValueError(local_only_err())
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     last_err: Optional[Exception] = None
     auth_cand: Optional[Tuple[str, int]] = None
@@ -1936,13 +2102,16 @@ def resolve_endpoint(raw: str, api_key: Optional[str] = None, explicit_model: Op
         return cands[0], [explicit_model]
     if empty_cand:
         raise RuntimeError(
-            f"已连接本机服务 {empty_cand}，但当前未加载任何模型（/models 返回空列表），请先在客户端中加载并启动模型。"
+            T(f"已连接本机服务 {empty_cand}，但当前未加载任何模型（/models 返回空列表），请先在客户端中加载并启动模型。",
+              f"Connected to the local server {empty_cand}, but no model is loaded (/models is empty). Load and start a model first.")
         )
-    err_hint = f"（{last_err}）" if last_err else ""
-    raise RuntimeError(
+    err_hint = T(f"（{last_err}）", f" ({last_err})") if last_err else ""
+    raise RuntimeError(T(
         f"连不上本机接口 {raw}（已尝试 {', '.join(cands[:3])}{' 等' if len(cands) > 3 else ''}）。"
-        f"请确认服务已启动并加载模型{err_hint}。"
-    )
+        f"请确认服务已启动并加载模型{err_hint}。",
+        f"Cannot reach the local endpoint {raw} (tried {', '.join(cands[:3])}{' etc.' if len(cands) > 3 else ''}). "
+        f"Make sure the server is running with a model loaded{err_hint}.",
+    ))
 
 
 _LLM_PROC_TIER1 = (
@@ -2255,13 +2424,17 @@ def discover_endpoint(
         raise AuthRequiredError(keyed[0], 401)
     if empty_cand:
         raise RuntimeError(
-            f"已发现本机服务 {empty_cand}，但当前未加载任何模型（/models 返回空列表），请先在客户端中加载并启动模型。"
+            T(f"已发现本机服务 {empty_cand}，但当前未加载任何模型（/models 返回空列表），请先在客户端中加载并启动模型。",
+              f"Found the local server {empty_cand}, but no model is loaded (/models is empty). Load and start a model first.")
         )
-    raise RuntimeError(
+    raise RuntimeError(T(
         "未在本机常见端口及本地推理进程中发现已启动的 OpenAI 兼容服务。\n"
         "  · 如果你使用的是 Strata / LM Studio 等桌面客户端，请确认已加载模型并开启本地 API 服务；\n"
-        "  · 如果使用了自定义端口，可在下方直接输入端口号（如 8080 或 17880）。"
-    )
+        "  · 如果使用了自定义端口，可在下方直接输入端口号（如 8080 或 17880）。",
+        "No running OpenAI-compatible server found on common local ports or among local inference processes.\n"
+        "  · If you use a desktop app such as Strata / LM Studio, load a model and enable its local API server;\n"
+        "  · If you use a custom port, type the port number below (e.g. 8080 or 17880).",
+    ))
 
 
 def _health_identity(endpoint: str) -> Tuple[Optional[str], Optional[str]]:
@@ -2359,11 +2532,11 @@ def other_running_services(chosen_endpoint: str) -> List[str]:
 
 def describe_service(endpoint: str, models: List[str], api_key: Optional[str] = None) -> str:
     rep = probe_server(endpoint, models[0] if models else "", api_key=api_key)
-    eng = rep.get("runtime") or rep.get("engine") or "未知引擎"
+    eng = rep.get("runtime") or rep.get("engine") or T("未知引擎", "unknown engine")
     port = _port_of(endpoint)
     first = models[0] if models else "?"
-    more = f" 等 {len(models)} 个模型" if len(models) > 1 else ""
-    return f"端口 {port} · {eng} · {first}{more}"
+    more = T(f" 等 {len(models)} 个模型", f" ({len(models)} models)") if len(models) > 1 else ""
+    return f"{T('端口', 'port')} {port} · {eng} · {first}{more}"
 
 
 def choose_service_interactive(hits: List[Tuple[str, List[str]]], auth: List[str]) -> Optional[str]:
@@ -2373,11 +2546,11 @@ def choose_service_interactive(hits: List[Tuple[str, List[str]]], auth: List[str
     for ep in auth:
         eng, model = ident.get(ep, (None, None))
         what = " · ".join(x for x in (eng, model) if x)
-        rows.append((ep, f"端口 {_port_of(ep)}{' · ' + what if what else ''} · 需要 API Key"))
-    print("\n◆ 本机发现多个推理服务，请选择要测速的那个：", file=sys.stderr)
+        rows.append((ep, f"{T('端口', 'port')} {_port_of(ep)}{' · ' + what if what else ''} · {T('需要 API Key', 'API key required')}"))
+    print(T("\n◆ 本机发现多个推理服务，请选择要测速的那个：", "\n◆ Found several local inference servers. Which one should be tested?"), file=sys.stderr)
     for idx, (_ep, label) in enumerate(rows, 1):
         print(f"   {idx}) {label}", file=sys.stderr)
-    pick = _ask_int("请输入编号", 1) or 1
+    pick = _ask_int(T("请输入编号", "Enter a number"), 1) or 1
     return rows[min(max(1, pick), len(rows)) - 1][0]
 
 
@@ -3429,15 +3602,15 @@ def build_detected_from(args: Any) -> Optional[Dict[str, str]]:
 def describe_mtp(args: Any) -> str:
     """Human-readable MTP / drafter state for the summary lines."""
     names = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark", "dfly2": "DFly2", "eagle": "EAGLE",
-             "lookup": "Lookup", "draft": "草稿模型", "medusa": "Medusa"}
+             "lookup": "Lookup", "draft": T("草稿模型", "draft model"), "medusa": "Medusa"}
     d = getattr(args, "drafter", None)
     if getattr(args, "mtp", None) == "false" or d == "off":
-        return "关闭"
+        return T("关闭", "off")
     if d:
-        return "开启（" + " + ".join(names.get(p, p) for p in d.split("+")) + "）"
+        return T("开启（", "on (") + " + ".join(names.get(p, p) for p in d.split("+")) + T("）", ")")
     if getattr(args, "mtp", None) == "true":
-        return "开启"
-    return "未知"
+        return T("开启", "on")
+    return T("未知", "unknown")
 
 
 def infer_mtp_from_results(results: List[Dict[str, Any]]) -> Optional[bool]:
@@ -3477,10 +3650,19 @@ def sample_timing_problem(s: Dict[str, Any]) -> Optional[str]:
 
 
 TIMING_PROBLEM_TEXT = {
-    "burst": "生成的 token 是同时一次性到达的（服务端没有逐个流式输出），测不出生成速度",
-    "implausible_tg": f"生成速度超过 {int(MAX_PLAUSIBLE_TG_TPS)} tok/s，单路请求在本地硬件上不可能达到",
-    "implausible_pp": f"读题速度超过 {int(MAX_PLAUSIBLE_PP_TPS)} tok/s，本地硬件不可能达到",
+    "burst": ("生成的 token 是同时一次性到达的（服务端没有逐个流式输出），测不出生成速度",
+              "the generated tokens arrived all at once (the server did not stream them one by one), "
+              "so generation speed cannot be measured"),
+    "implausible_tg": (f"生成速度超过 {int(MAX_PLAUSIBLE_TG_TPS)} tok/s，单路请求在本地硬件上不可能达到",
+                       f"generation speed above {int(MAX_PLAUSIBLE_TG_TPS)} tok/s is impossible for a single "
+                       "request on local hardware"),
+    "implausible_pp": (f"读题速度超过 {int(MAX_PLAUSIBLE_PP_TPS)} tok/s，本地硬件不可能达到",
+                       f"prompt processing above {int(MAX_PLAUSIBLE_PP_TPS)} tok/s is impossible on local hardware"),
 }
+
+
+def timing_problem_text(prob: str) -> str:
+    return T(*TIMING_PROBLEM_TEXT[prob])
 
 
 def tier_timing_problem(samples: List[Dict[str, Any]]) -> Optional[str]:
@@ -3498,24 +3680,34 @@ def tier_quality_warnings(samples: List[Dict[str, Any]], gen_tokens_cap: int) ->
         return warns
     prob = tier_timing_problem(samples)
     if prob:
-        warns.append(
-            f"计时无效：{TIMING_PROBLEM_TEXT[prob]}。推理服务可能返回了缓存或模拟数据、没有真正在 GPU 上推理，"
-            f"或中间有代理缓冲了响应。本档成绩不会保存或上传。"
-        )
+        warns.append(T(
+            f"计时无效：{timing_problem_text(prob)}。推理服务可能返回了缓存或模拟数据、没有真正在 GPU 上推理，"
+            f"或中间有代理缓冲了响应。本档成绩不会保存或上传。",
+            f"Invalid timing: {timing_problem_text(prob)}. The server may have returned cached or fake data, "
+            f"not really run on the GPU, or a proxy buffered the response. This tier will not be saved or uploaded.",
+        ))
         return warns
     med_gen = int(round(statistics.median(s["gen_tokens"] for s in samples)))
     if med_gen < LADDER_MIN_GEN_TOKENS:
-        warns.append(
+        warns.append(T(
             f"模型每轮只生成了约 {med_gen} 个 token 就提前结束（天梯要求 ≥{LADDER_MIN_GEN_TOKENS}），"
-            f"本档成绩可以上传但不会计入速度天梯。可换用不会过早停止的模型/对话模板，或确认服务端支持 ignore_eos。"
-        )
+            f"本档成绩可以上传但不会计入速度天梯。可换用不会过早停止的模型/对话模板，或确认服务端支持 ignore_eos。",
+            f"The model stopped after only about {med_gen} tokens per run (the leaderboard needs ≥{LADDER_MIN_GEN_TOKENS}). "
+            f"This tier can be uploaded but will not count on the leaderboard. Use a model / chat template that does not "
+            f"stop early, or make sure the server supports ignore_eos.",
+        ))
     elif med_gen < min(gen_tokens_cap, 256) * 0.5:
-        warns.append(f"模型每轮只生成了约 {med_gen} 个 token（上限 {gen_tokens_cap}），样本偏短，成绩波动可能较大。")
+        warns.append(T(
+            f"模型每轮只生成了约 {med_gen} 个 token（上限 {gen_tokens_cap}），样本偏短，成绩波动可能较大。",
+            f"The model generated only about {med_gen} tokens per run (limit {gen_tokens_cap}); short samples may make results noisy.",
+        ))
     if any(s.get("tokens_estimated") for s in samples):
-        warns.append(
+        warns.append(T(
             "推理服务未返回生成 token 数（usage），已按输出字数估算生成速度，结果可能有偏差；"
-            "建议升级推理服务或使用支持 stream_options.include_usage 的版本。"
-        )
+            "建议升级推理服务或使用支持 stream_options.include_usage 的版本。",
+            "The server did not report generated token counts (usage), so generation speed was estimated from output "
+            "length and may be off. Consider upgrading to a version that supports stream_options.include_usage.",
+        ))
     return warns
 
 
@@ -3524,6 +3716,14 @@ LogFn = Callable[..., None]
 
 def _stderr_log(msg: str, color: Optional[str] = None) -> None:
     print(_c(msg, color) if color else msg, file=sys.stderr)
+
+
+def _runs_en(n: Any) -> str:
+    return f"{n} run" if str(n) == "1" else f"{n} runs"
+
+
+def source_label(source: Optional[str]) -> str:
+    return T("服务端精确计时", "server timings") if source == "timings" else T("客户端流式计时", "client stream timing")
 
 
 def benchmark_context(
@@ -3546,14 +3746,17 @@ def benchmark_context(
     req_timeout = timeout or timeout_for_ctx(ctx_prompt)
     ctx_lbl = tier_label or format_ctx_label(ctx_prompt)
     cpt = chars_per_token
-    emit(f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：", "1;36")
+    emit(T(
+        f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
+        f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
+    ), "1;36")
     for i in range(tier_runs):
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000}"
         prompt = build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
-        slow_hint = "（长上下文读题较慢，请耐心等待）" if ctx_prompt >= 16384 else ""
-        spin = _Spinner(f"第 {i + 1}/{tier_runs} 轮测速中{slow_hint}", enabled=log is None)
+        slow_hint = T("（长上下文读题较慢，请耐心等待）", " (long contexts take a while to read, please wait)") if ctx_prompt >= 16384 else ""
+        spin = _Spinner(T(f"第 {i + 1}/{tier_runs} 轮测速中{slow_hint}", f"Run {i + 1}/{tier_runs} in progress{slow_hint}"), enabled=log is None)
         if slow_hint and not spin.enabled:
-            emit(f"   第 {i + 1}/{tier_runs} 轮进行中{slow_hint}...")
+            emit(T(f"   第 {i + 1}/{tier_runs} 轮进行中{slow_hint}...", f"   Run {i + 1}/{tier_runs} in progress{slow_hint}..."))
         with spin:
             r = run_single_completion(
                 endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout, ttft_overhead_s=ttft_overhead_s
@@ -3563,12 +3766,17 @@ def benchmark_context(
             measured_cpt = len(prompt) / float(r["prompt_tokens"])
             if 3.0 <= measured_cpt <= 8.0:
                 cpt = measured_cpt
-        src_lbl = "服务端精确计时" if r["source"] == "timings" else "客户端流式计时"
+        src_lbl = source_label(r["source"])
+        tg_txt = _c(str(r['tg_tps']), '1;33') if log is None else r['tg_tps']
         emit(
-            f"   第 {i + 1}/{tier_runs} 轮：生成 {_c(str(r['tg_tps']), '1;33') if log is None else r['tg_tps']} tok/s | "
-            f"读题 {r['pp_tps']} tok/s | 首字 {r['ttft_ms']} ms（输入 {r['prompt_tokens']} / 生成 {r['gen_tokens']} tok，{src_lbl}）"
-            + (f" | MTP 接受率 {r['draft_accepted'] / r['draft_n']:.0%}" if r.get("draft_n") else "")
-            + (" | 计时无效" if sample_timing_problem(r) else "")
+            T(
+                f"   第 {i + 1}/{tier_runs} 轮：生成 {tg_txt} tok/s | "
+                f"读题 {r['pp_tps']} tok/s | 首字 {r['ttft_ms']} ms（输入 {r['prompt_tokens']} / 生成 {r['gen_tokens']} tok，{src_lbl}）",
+                f"   Run {i + 1}/{tier_runs}: generation {tg_txt} tok/s | "
+                f"prompt {r['pp_tps']} tok/s | TTFT {r['ttft_ms']} ms (input {r['prompt_tokens']} / generated {r['gen_tokens']} tok, {src_lbl})",
+            )
+            + (T(f" | MTP 接受率 {r['draft_accepted'] / r['draft_n']:.0%}", f" | MTP acceptance {r['draft_accepted'] / r['draft_n']:.0%}") if r.get("draft_n") else "")
+            + (T(" | 计时无效", " | invalid timing") if sample_timing_problem(r) else "")
         )
 
     for w in tier_quality_warnings(samples, gen_tokens):
@@ -3631,29 +3839,32 @@ def run_benchmark_tiers(
     """
     emit = log or _stderr_log
     if server_busy(endpoint, api_key=api_key):
-        emit(
+        emit(T(
             "! 推理服务当前正在处理其他请求（例如有人正在聊天或有后台任务），测出的速度会偏低；"
             "建议先停止其它请求后再测。",
-            "33",
-        )
+            "! The server is busy with other requests (someone chatting or a background job), so results will be low. "
+            "Stop other requests before benchmarking.",
+        ), "33")
     warm_source: Optional[str] = None
     if warmup:
-        emit("\n▸ 正在发送预热请求（避免冷启动影响成绩）...")
-        with _Spinner("预热中（首次加载模型可能较慢）", enabled=log is None):
+        emit(T("\n▸ 正在发送预热请求（避免冷启动影响成绩）...", "\n▸ Sending a warm-up request (so a cold start does not skew results)..."))
+        with _Spinner(T("预热中（首次加载模型可能较慢）", "Warming up (the first model load can be slow)"), enabled=log is None):
             warm_source = run_single_completion(
                 endpoint, model_name, build_warmup_prompt(ctx_limit), 24, api_key=api_key
             ).get("source")
 
     overhead = 0.0
     if warm_source != "timings":
-        with _Spinner("正在测量单次请求固定开销", enabled=log is None):
+        with _Spinner(T("正在测量单次请求固定开销", "Measuring fixed per-request overhead"), enabled=log is None):
             measured = measure_ttft_overhead(endpoint, model_name, api_key=api_key)
         if measured:
             overhead = measured
-            emit(
+            emit(T(
                 f"▸ 该推理服务未提供服务端计时：已测得单次请求固定开销约 {overhead * 1000:.0f} ms，"
-                f"估算读题速度时将扣除这部分开销。"
-            )
+                f"估算读题速度时将扣除这部分开销。",
+                f"▸ This server reports no server-side timings: measured a fixed per-request overhead of about "
+                f"{overhead * 1000:.0f} ms, which is subtracted when estimating prompt speed.",
+            ))
 
     results: List[Dict[str, Any]] = []
     done: List[Tuple[str, int, float]] = []  # (档位标签, 实际输入目标, 超时)，与 results 一一对应，供异常重测使用
@@ -3662,11 +3873,11 @@ def run_benchmark_tiers(
         lbl = format_ctx_label(c)
         target = effective_ctx_target(c, gen_tokens, ctx_limit)
         if target is None:
-            emit(f"▸ 跳过 [{lbl}]（当前服务上下文上限 {ctx_limit} tokens）")
+            emit(T(f"▸ 跳过 [{lbl}]（当前服务上下文上限 {ctx_limit} tokens）", f"▸ Skipping [{lbl}] (server context limit is {ctx_limit} tokens)"))
             continue
         req_timeout, est = estimate_tier_timeout(target, results[-1] if results else None)
         if est is not None and est >= 120:
-            emit(f"▸ [{lbl}] 预计每轮约 {est / 60:.0f} 分钟")
+            emit(T(f"▸ [{lbl}] 预计每轮约 {est / 60:.0f} 分钟", f"▸ [{lbl}] about {est / 60:.0f} min per run expected"))
         try:
             res, cpt = benchmark_context(
                 endpoint,
@@ -3687,7 +3898,10 @@ def run_benchmark_tiers(
             raise
         except Exception as e:
             if results:
-                emit(f"! [{lbl}] 测速失败（可能超出当前上下文上限、显存不足或等待超时：{e}），已保留已完成档位成绩并停止更高档位。", "33")
+                emit(T(
+                    f"! [{lbl}] 测速失败（可能超出当前上下文上限、显存不足或等待超时：{e}），已保留已完成档位成绩并停止更高档位。",
+                    f"! [{lbl}] failed (context limit exceeded, out of memory or timed out: {e}); keeping finished tiers and skipping larger ones.",
+                ), "33")
                 break
             raise
 
@@ -3705,10 +3919,12 @@ def run_benchmark_tiers(
         ref_lbl, ref_tg = max(longer, key=lambda x: x[1])
         if cur["tg_tps"] >= ref_tg * (1 - REMEASURE_TOLERANCE):
             continue
-        emit(
+        emit(T(
             f"\n▸ [{lbl}] 生成速度（{cur['tg_tps']} tok/s）低于更长的 [{ref_lbl}]（{ref_tg} tok/s），"
-            f"可能受偶发波动影响，正在重测该档一次..."
-        )
+            f"可能受偶发波动影响，正在重测该档一次...",
+            f"\n▸ [{lbl}] generation ({cur['tg_tps']} tok/s) is slower than the longer [{ref_lbl}] ({ref_tg} tok/s), "
+            f"probably a one-off fluctuation; re-running this tier once...",
+        ))
         try:
             again, _ = benchmark_context(
                 endpoint, model_name, target, gen_tokens, 1,
@@ -3718,14 +3934,16 @@ def run_benchmark_tiers(
         except KeyboardInterrupt:
             raise
         except Exception as e:
-            emit(f"! [{lbl}] 重测未完成（{e}），保留原成绩。", "33")
+            emit(T(f"! [{lbl}] 重测未完成（{e}），保留原成绩。", f"! [{lbl}] re-run did not finish ({e}); keeping the original result."), "33")
             continue
         if again["tg_tps"] > cur["tg_tps"] and not again.get("timing_invalid"):
             again["runs"] = int(cur.get("runs") or 1) + 1
             results[i] = again
-            emit(f"   [{lbl}] 采用重测成绩 {again['tg_tps']} tok/s（原 {cur['tg_tps']} tok/s）")
+            emit(T(f"   [{lbl}] 采用重测成绩 {again['tg_tps']} tok/s（原 {cur['tg_tps']} tok/s）",
+                   f"   [{lbl}] using the re-run result {again['tg_tps']} tok/s (was {cur['tg_tps']} tok/s)"))
         else:
-            emit(f"   [{lbl}] 重测结果 {again['tg_tps']} tok/s，保留原成绩 {cur['tg_tps']} tok/s")
+            emit(T(f"   [{lbl}] 重测结果 {again['tg_tps']} tok/s，保留原成绩 {cur['tg_tps']} tok/s",
+                   f"   [{lbl}] re-run gave {again['tg_tps']} tok/s; keeping the original {cur['tg_tps']} tok/s"))
     return drop_invalid_tiers(results, [d[0] for d in done], emit)
 
 
@@ -3738,15 +3956,18 @@ def drop_invalid_tiers(results: List[Dict[str, Any]], labels: List[str], emit: L
     bad = [(lbl, r["timing_invalid"]) for lbl, r in zip(labels, results) if r.get("timing_invalid")]
     if not bad:
         return results
-    reasons = "；".join(dict.fromkeys(TIMING_PROBLEM_TEXT[p] for _, p in bad))
-    tiers = "、".join(lbl for lbl, _ in bad)
+    reasons = T("；", "; ").join(dict.fromkeys(timing_problem_text(p) for _, p in bad))
+    tiers = _sep().join(lbl for lbl, _ in bad)
     good = [r for r in results if not r.get("timing_invalid")]
     if not good:
-        raise TimingInvalidError(
+        raise TimingInvalidError(T(
             f"所有档位计时均无效（{reasons}）。请确认推理服务确实在本机 GPU 上推理、支持逐 token 流式输出，"
-            f"且没有返回缓存结果；本次成绩不会上传。"
-        )
-    emit(f"! [{tiers}] 计时无效（{reasons}），已从成绩中剔除，不会上传。", "1;31")
+            f"且没有返回缓存结果；本次成绩不会上传。",
+            f"Timing was invalid for every tier ({reasons}). Make sure the server really runs on this machine's GPU, "
+            f"streams tokens one by one and does not return cached results. Nothing will be uploaded.",
+        ))
+    emit(T(f"! [{tiers}] 计时无效（{reasons}），已从成绩中剔除，不会上传。",
+           f"! [{tiers}] invalid timing ({reasons}); removed from the results and will not be uploaded."), "1;31")
     return good
 
 
@@ -3757,64 +3978,70 @@ REMEASURE_MAX_CTX = 196608
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="llm-speedtest：本机大模型标准化测速工具（https://itbanana.com/llm-speed）。"
+        description=T("llm-speedtest：本机大模型标准化测速工具（https://itbanana.com/llm-speed）。", "llm-speedtest: standardized local LLM speed benchmark (https://itbanana.com/llm-speed).")
     )
-    p.add_argument("--endpoint", help="本机 OpenAI 兼容接口地址，例如 http://127.0.0.1:8080/v1 或端口号 8080（不填则自动扫描）")
-    p.add_argument("--api-key", help="本机推理服务 API Key（选填，绝不上传）")
-    p.add_argument("--model", help="指定要测试的模型名（默认取 /v1/models 返回的第一个模型）")
-    p.add_argument("--model-id", help="标准模型 ID（例如 qwen38-flash-next、qwen38-27b）")
-    p.add_argument("--quant", help="量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）")
-    p.add_argument("--engine", help="推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / maya）")
-    p.add_argument("--engine-version", help="推理引擎版本号（例如 0.2.15）")
-    p.add_argument("--backend", help="计算后端（cuda / rocm / vulkan / metal）")
-    p.add_argument("--kv-cache", help="KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）")
-    p.add_argument("--mtp", choices=["true", "false"], help="是否开启 MTP / 推测解码（不填则自动识别）")
-    p.add_argument("--drafter", help="实际使用的草稿器（mtp / dflash2 / dspark / eagle / lookup / off；不填则自动识别）")
-    p.add_argument("--ctx-limit", type=int, help="服务端配置的最大上下文长度（例如 131072；不填则自动探测）")
-    p.add_argument("--fit", choices=["gpu", "hybrid"], help="模型加载方式：gpu（全显存）或 hybrid（显存+内存）")
+    p.add_argument("--endpoint", help=T("本机 OpenAI 兼容接口地址，例如 http://127.0.0.1:8080/v1 或端口号 8080（不填则自动扫描）", "Local OpenAI-compatible endpoint, e.g. http://127.0.0.1:8080/v1 or just the port 8080 (auto-scan if omitted)"))
+    p.add_argument("--api-key", help=T("本机推理服务 API Key（选填，绝不上传）", "API key of the local inference server (optional, never uploaded)"))
+    p.add_argument("--model", help=T("指定要测试的模型名（默认取 /v1/models 返回的第一个模型）", "Model name to test (default: the first model from /v1/models)"))
+    p.add_argument("--model-id", help=T("标准模型 ID（例如 qwen38-flash-next、qwen38-27b）", "Leaderboard model ID (e.g. qwen38-flash-next, qwen38-27b)"))
+    p.add_argument("--quant", help=T("量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）", "Quantization (e.g. 'GSQ-RCO IQ3_S', 'Q4_K_M', 'FP8')"))
+    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / maya）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / maya)"))
+    p.add_argument("--engine-version", help=T("推理引擎版本号（例如 0.2.15）", "Engine version (e.g. 0.2.15)"))
+    p.add_argument("--backend", help=T("计算后端（cuda / rocm / vulkan / metal）", "Compute backend (cuda / rocm / vulkan / metal)"))
+    p.add_argument("--kv-cache", help=T("KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）", "KV cache precision (f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4)"))
+    p.add_argument("--mtp", choices=["true", "false"], help=T("是否开启 MTP / 推测解码（不填则自动识别）", "Whether MTP / speculative decoding is on (auto-detected if omitted)"))
+    p.add_argument("--drafter", help=T("实际使用的草稿器（mtp / dflash2 / dspark / eagle / lookup / off；不填则自动识别）", "Drafter in use (mtp / dflash2 / dspark / eagle / lookup / off; auto-detected if omitted)"))
+    p.add_argument("--ctx-limit", type=int, help=T("服务端配置的最大上下文长度（例如 131072；不填则自动探测）", "Server's max context length (e.g. 131072; auto-detected if omitted)"))
+    p.add_argument("--fit", choices=["gpu", "hybrid"], help=T("模型加载方式：gpu（全显存）或 hybrid（显存+内存）", "How the model is loaded: gpu (all in VRAM) or hybrid (VRAM + system RAM)"))
 
     # Optional local hardware overrides (auto-detected by default)
-    p.add_argument("--hw-kind", choices=["gpu", "unified"], help="覆盖硬件类型（gpu 或 unified）")
-    p.add_argument("--hw-id", help="覆盖标准硬件 ID（例如 rtx4090-48）")
-    p.add_argument("--hw-raw", help="覆盖硬件型号名称")
-    p.add_argument("--gpu-count", type=int, help="覆盖显卡张数")
-    p.add_argument("--vram-gb", type=int, help="覆盖单卡显存 (GB)")
-    p.add_argument("--ram-gb", type=int, help="覆盖系统/统一内存 (GB)")
-    p.add_argument("--ram-type", help="内存代数（DDR4 / DDR5 / DDR3 / Unified）")
-    p.add_argument("--ram-channels", type=int, help="内存通道数（2 / 4 / 8 / 12）")
-    p.add_argument("--os", dest="target_os", choices=["linux", "windows", "macos"], help="覆盖操作系统")
+    p.add_argument("--hw-kind", choices=["gpu", "unified"], help=T("覆盖硬件类型（gpu 或 unified）", "Override hardware kind (gpu or unified)"))
+    p.add_argument("--hw-id", help=T("覆盖标准硬件 ID（例如 rtx4090-48）", "Override leaderboard hardware ID (e.g. rtx4090-48)"))
+    p.add_argument("--hw-raw", help=T("覆盖硬件型号名称", "Override hardware model name"))
+    p.add_argument("--gpu-count", type=int, help=T("覆盖显卡张数", "Override GPU count"))
+    p.add_argument("--vram-gb", type=int, help=T("覆盖单卡显存 (GB)", "Override VRAM per GPU (GB)"))
+    p.add_argument("--ram-gb", type=int, help=T("覆盖系统/统一内存 (GB)", "Override system / unified memory (GB)"))
+    p.add_argument("--ram-type", help=T("内存代数（DDR4 / DDR5 / DDR3 / Unified）", "Memory type (DDR4 / DDR5 / DDR3 / Unified)"))
+    p.add_argument("--ram-channels", type=int, help=T("内存通道数（2 / 4 / 8 / 12）", "Memory channels (2 / 4 / 8 / 12)"))
+    p.add_argument("--os", dest="target_os", choices=["linux", "windows", "macos"], help=T("覆盖操作系统", "Override operating system"))
 
     # Benchmark parameters
-    p.add_argument("--ctx", default=None, help=f"测试上下文档位，逗号分隔，支持 k 缩写（默认 {DEFAULT_CTX_STR}）")
-    p.add_argument("--gen-tokens", type=int, default=256, help="每轮生成 token 上限（默认 256，各上下文档位统一）")
-    p.add_argument("--runs", type=int, default=3, help="短上下文每档测速轮数，取中位数（默认 3；≥64k 自动 1 轮）")
-    p.add_argument("--no-warmup", action="store_true", help="跳过预热请求")
+    p.add_argument("--ctx", default=None, help=T(f"测试上下文档位，逗号分隔，支持 k 缩写（默认 {DEFAULT_CTX_STR}）", f"Context tiers to test, comma-separated, k suffix allowed (default {DEFAULT_CTX_STR})"))
+    p.add_argument("--gen-tokens", type=int, default=256, help=T("每轮生成 token 上限（默认 256，各上下文档位统一）", "Max tokens generated per run (default 256, same for every context tier)"))
+    p.add_argument("--runs", type=int, default=3, help=T("短上下文每档测速轮数，取中位数（默认 3；≥64k 自动 1 轮）", "Runs per short-context tier, median taken (default 3; ≥64k always 1 run)"))
+    p.add_argument("--no-warmup", action="store_true", help=T("跳过预热请求", "Skip the warm-up request"))
 
     # Optional leaderboard identity & tuning note (voluntary public fields; anonymous if omitted)
-    p.add_argument("--name", "--nickname", dest="nickname", help="选填：天梯图公开署名（≤20字，不含网址，留空匿名）")
-    p.add_argument("--note", help="选填：一句话调优备注（≤120字，如 'Strata 0.2.15 + fa=on'）")
-    p.add_argument("--anonymous", action="store_true", help="不附带本地随机匿名 client_id（完全匿名，不关联后续升级设备记录）")
-    p.add_argument("--client-id", help="选填：手动指定本地匿名 client_id（换新机时可用于沿用旧记录）")
+    p.add_argument("--name", "--nickname", dest="nickname", help=T("选填：天梯图公开署名（≤20字，不含网址，留空匿名）", "Optional: public display name on the leaderboard (≤20 chars, no URLs; empty = anonymous)"))
+    p.add_argument("--note", help=T("选填：一句话调优备注（≤120字，如 'Strata 0.2.15 + fa=on'）", "Optional: one-line tuning note (≤120 chars, e.g. 'Strata 0.2.15 + fa=on')"))
+    p.add_argument("--anonymous", action="store_true", help=T("不附带本地随机匿名 client_id（完全匿名，不关联后续升级设备记录）", "Do not send the random anonymous client_id (fully anonymous, not linked to later hardware upgrades)"))
+    p.add_argument("--client-id", help=T("选填：手动指定本地匿名 client_id（换新机时可用于沿用旧记录）", "Optional: set the anonymous client_id manually (to keep your history on a new machine)"))
 
     # Mode / upload / interaction controls
     # WebUI 入口暂时隐藏（减少自由填写导致的脏数据），代码保留，仍可用 --ui 手动启动
     p.add_argument("--ui", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--cli", action="store_true", help="直接进入终端命令行交互模式（默认即为此模式）")
+    p.add_argument("--cli", action="store_true", help=T("直接进入终端命令行交互模式（默认即为此模式）", "Use the interactive terminal mode (the default)"))
     p.add_argument("--ui-port", type=int, default=0, help=argparse.SUPPRESS)
-    p.add_argument("--detect-only", action="store_true", help="仅输出本机自动识别的硬件 JSON 并退出")
-    p.add_argument("--dry-run", action="store_true", help="仅本地测速并打印明文 JSON，不上传")
-    p.add_argument("--interactive", "-i", action="store_true", help="强制开启终端命令行交互模式")
-    p.add_argument("--non-interactive", action="store_true", help="关闭所有交互提示（适合脚本与 AI Agent 调用）")
-    p.add_argument("--yes", "-y", action="store_true", help="测速完成后跳过确认直接上传（命令行模式）")
+    p.add_argument("--detect-only", action="store_true", help=T("仅输出本机自动识别的硬件 JSON 并退出", "Print the detected hardware JSON and exit"))
+    p.add_argument("--dry-run", action="store_true", help=T("仅本地测速并打印明文 JSON，不上传", "Benchmark locally and print the plain JSON without uploading"))
+    p.add_argument("--interactive", "-i", action="store_true", help=T("强制开启终端命令行交互模式", "Force interactive terminal prompts"))
+    p.add_argument("--non-interactive", action="store_true", help=T("关闭所有交互提示（适合脚本与 AI Agent 调用）", "Disable all prompts (for scripts and AI agents)"))
+    p.add_argument("--yes", "-y", action="store_true", help=T("测速完成后跳过确认直接上传（命令行模式）", "Upload without asking for confirmation after the benchmark"))
     p.add_argument(
         "--resubmit",
         nargs="?",
         const="latest",
-        metavar="JSON文件",
-        help="重新上传之前保存的成绩（上传失败时使用；不填文件则取最近一次未上传成功的成绩）",
+        metavar=T("JSON文件", "JSON_FILE"),
+        help=T("重新上传之前保存的成绩（上传失败时使用；不填文件则取最近一次未上传成功的成绩）", "Re-upload a saved result (after a failed upload; without a file, the latest unsent result)"),
     )
-    p.add_argument("--submit-url", default=DEFAULT_SUBMIT_URL, help=f"上传接口地址（默认 {DEFAULT_SUBMIT_URL}）")
-    p.add_argument("--stats-url", default=DEFAULT_STATS_URL, help=f"社区统计接口地址（默认 {DEFAULT_STATS_URL}）")
+    p.add_argument("--submit-url", default=DEFAULT_SUBMIT_URL, help=T(f"上传接口地址（默认 {DEFAULT_SUBMIT_URL}）", f"Upload URL (default {DEFAULT_SUBMIT_URL})"))
+    p.add_argument(
+        "--lang",
+        type=lambda v: normalize_lang(v) or v,
+        choices=["zh", "en"],
+        help=T("界面语言：zh（简体中文）或 en（English）；会记住本次选择", "UI language: zh (Simplified Chinese) or en (English); the choice is remembered"),
+    )
+    p.add_argument("--stats-url", default=DEFAULT_STATS_URL, help=T(f"社区统计接口地址（默认 {DEFAULT_STATS_URL}）", f"Community stats URL (default {DEFAULT_STATS_URL})"))
     return p.parse_args(argv)
 
 
@@ -3862,18 +4089,19 @@ def print_estimate_hint(interactive: bool) -> None:
     """
     lines = [
         "",
-        "没有检测到运行中的模型，暂时测不了实测速度。",
-        "想先看看这台电脑大概能跑多快，可以打开：",
+        T("没有检测到运行中的模型，暂时测不了实测速度。", "No running model found, so there is nothing to benchmark yet."),
+        T("想先看看这台电脑大概能跑多快，可以打开：", "To see roughly how fast this computer could run, open:"),
         f"  {_c(HARDWARE_PICKER_URL, '1;36')}",
-        "选好你的显卡和内存，就能看到预估速度和同款硬件的实测成绩。",
-        "装好模型后再运行这条命令，就能实测上榜。",
+        T("选好你的显卡和内存，就能看到预估速度和同款硬件的实测成绩。",
+          "Pick your GPU and memory to see estimated speeds and real results from the same hardware."),
+        T("装好模型后再运行这条命令，就能实测上榜。", "Once a model is running, run this command again to benchmark and join the leaderboard."),
     ]
     for line in lines:
         print(line, file=sys.stderr)
     if not interactive or os.environ.get("SSH_CONNECTION"):
         return
     try:
-        ans = input("按回车在浏览器打开（输入 n 跳过）：").strip().lower()
+        ans = input(T("按回车在浏览器打开（输入 n 跳过）：", "Press Enter to open it in the browser (n to skip): ")).strip().lower()
     except (EOFError, KeyboardInterrupt):
         print("", file=sys.stderr)
         return
@@ -3913,9 +4141,9 @@ def flush_pending_input() -> int:
 
 
 def _ask(prompt_text: str, default: str = "") -> str:
-    suffix = f"（默认 {default}）" if default else ""
+    suffix = T(f"（默认 {default}）", f" (default {default})") if default else ""
     try:
-        ans = input(f"{prompt_text}{suffix}：").strip()
+        ans = input(f"{prompt_text}{suffix}{T('：', ': ')}").strip()
     except (EOFError, KeyboardInterrupt):
         return default
     return ans if ans else default
@@ -4009,12 +4237,14 @@ def print_welcome_banner() -> None:
     meta_row = (
         f" {_c('v' + CLIENT_VERSION, '1;36')}  {_c('·', '90')}  "
         f"{_c('by', '90')} {_c('ITBANANA.COM', '1;33')}  {_c('·', '90')}  "
-        f"{_c('本地大模型速度天梯图官方实测工具', '1')}"
+        f"{_c(T('本地大模型速度天梯图官方实测工具', 'Official benchmark for the Local LLM Speed Leaderboard'), '1')}"
     )
     footer_rows = [
-        f" {_c('●', '32')} 100% 开源 · 零依赖 · 仅采硬件、速度与随机匿名 client_id（--anonymous）",
-        f" {_c('●', '32')} 绝不收集用户名/主机名/路径/原始 IP/API Key，上传前明文可见",
-        f" {_c('▸', '36')} 速度天梯图：{_c('https://itbanana.com/llm-speed', '4;36')}",
+        f" {_c('●', '32')} " + T("100% 开源 · 零依赖 · 仅采硬件、速度与随机匿名 client_id（--anonymous）",
+                                 "100% open source · zero deps · only hardware, speed and a random anonymous ID (--anonymous)"),
+        f" {_c('●', '32')} " + T("绝不收集用户名/主机名/路径/原始 IP/API Key，上传前明文可见",
+                                 "Never collects user/host names, paths, IPs or API keys; plain JSON shown before upload"),
+        f" {_c('▸', '36')} {T('速度天梯图：', 'Leaderboard: ')}{_c('https://itbanana.com/llm-speed', '4;36')}",
     ]
 
     inner_width = max(77, max(_display_width(r) for r in logo_rows + [meta_row] + footer_rows) + 1)
@@ -4083,8 +4313,10 @@ def _read_nav_key(fd: Optional[int] = None) -> str:
 def prompt_launch_mode() -> str:
     """Let interactive terminal users choose CLI or local WebUI (with arrow-key support on TTY)."""
     options = [
-        ("cli", "1", "终端直接测速", "推荐", "适合本机或 SSH 终端，1–2 次按键即刻开测"),
-        ("ui", "2", "本地 WebUI 页面", "", "自动打开浏览器可视化面板，点选配置更直观"),
+        ("cli", "1", T("终端直接测速", "Benchmark in the terminal"), T("推荐", "recommended"),
+         T("适合本机或 SSH 终端，1–2 次按键即刻开测", "Works locally or over SSH; starts in 1–2 keypresses")),
+        ("ui", "2", T("本地 WebUI 页面", "Local web UI"), "",
+         T("自动打开浏览器可视化面板，点选配置更直观", "Opens a browser panel where you pick settings visually")),
     ]
 
     def _render_menu(selected: int) -> List[str]:
@@ -4105,7 +4337,7 @@ def prompt_launch_mode() -> str:
     if can_redraw:
         selected = 0
         print(
-            f"\n  {_c('请选择启动方式', '1')}  {_c('（↑/↓ 切换 · Enter 确认 · 或直接按 1/2）', '90')}\n",
+            f"\n  {_c(T('请选择启动方式', 'Choose how to start'), '1')}  {_c(T('（↑/↓ 切换 · Enter 确认 · 或直接按 1/2）', '(↑/↓ to move · Enter to confirm · or press 1/2)'), '90')}\n",
             file=sys.stderr,
         )
         lines = _render_menu(selected)
@@ -4145,7 +4377,7 @@ def prompt_launch_mode() -> str:
                     break
                 elif key in ("CTRL_C", "ESC", "q", "Q"):
                     sys.stderr.write(f"\033[{rendered_height}A\033[J")
-                    print(f"  {_c('已取消启动。', '90')}", file=sys.stderr)
+                    print(f"  {_c(T('已取消启动。', 'Cancelled.'), '90')}", file=sys.stderr)
                     return "quit"
                 else:
                     continue
@@ -4159,7 +4391,7 @@ def prompt_launch_mode() -> str:
             lines = _render_menu(selected)
             sys.stderr.write("\n".join(lines) + "\n")
             chosen_key, _num, chosen_label, _b, _d = options[selected]
-            print(f"\n  {_c('✓', '1;32')} 已选择：{_c(chosen_label, '1')}", file=sys.stderr)
+            print(f"\n  {_c('✓', '1;32')} {T('已选择：', 'Selected: ')}{_c(chosen_label, '1')}", file=sys.stderr)
             return chosen_key
         except Exception:
             # Fall back to standard text prompt if raw TTY fails
@@ -4173,10 +4405,10 @@ def prompt_launch_mode() -> str:
             sys.stderr.flush()
 
     # Fallback for non-TTY / piped input / unit tests
-    print(f"\n  {_c('请选择启动方式：', '1')}", file=sys.stderr)
+    print(f"\n  {_c(T('请选择启动方式：', 'Choose how to start:'), '1')}", file=sys.stderr)
     for line in _render_menu(0):
         print(line, file=sys.stderr)
-    choice = _ask("\n  请输入 1 或 2，直接回车默认 1", "1").lower()
+    choice = _ask(T("\n  请输入 1 或 2，直接回车默认 1", "\n  Enter 1 or 2 (Enter = 1)"), "1").lower()
     if choice in ("2", "ui", "web", "webui", "w"):
         return "ui"
     if choice in ("q", "quit", "exit"):
@@ -4188,15 +4420,19 @@ def _prompt_api_key_for_endpoint(
     auth_ep: str, explicit_model: Optional[str] = None
 ) -> Optional[Tuple[str, List[str], str]]:
     """Interactively ask for API key when a local server returns HTTP 401/403."""
-    print(f"\n! 已找到本机服务 {_c(auth_ep, '36')}，但你的推理服务开启了 API Key 验证。", file=sys.stderr)
+    print(T(f"\n! 已找到本机服务 {_c(auth_ep, '36')}，但你的推理服务开启了 API Key 验证。",
+            f"\n! Found a local server at {_c(auth_ep, '36')}, but it requires an API key."), file=sys.stderr)
     if (LAST_DISCOVERY.get("identity") or {}).get(auth_ep, (None, None))[0] == "unsloth" \
             or _health_identity(auth_ep)[0] == "unsloth":
-        print("  这是 Unsloth：Key 以 sk-unsloth- 开头，在 Unsloth 的 Settings → API 里创建；"
-              "用 unsloth run 启动时终端也会打印一个。", file=sys.stderr)
+        print(T("  这是 Unsloth：Key 以 sk-unsloth- 开头，在 Unsloth 的 Settings → API 里创建；"
+                "用 unsloth run 启动时终端也会打印一个。",
+                "  This is Unsloth: the key starts with sk-unsloth- and is created under Settings → API in Unsloth; "
+                "`unsloth run` also prints one in its terminal."), file=sys.stderr)
     while True:
-        entered = _ask("请输入本机服务的 API Key（仅本地验证，绝不上传；输入 q 退出）")
+        entered = _ask(T("请输入本机服务的 API Key（仅本地验证，绝不上传；输入 q 退出）",
+                         "Enter the local server's API key (checked locally only, never uploaded; q to quit)"))
         if not entered or entered.lower() in ("q", "quit", "exit"):
-            print("已退出测速。", file=sys.stderr)
+            print(T("已退出测速。", "Benchmark cancelled."), file=sys.stderr)
             return None
         # Be forgiving if user pasted "--api-key sk-xxx"
         key = re.sub(r"^(?:--api-key|api-key=)\s*", "", entered, flags=re.IGNORECASE).strip()
@@ -4204,9 +4440,9 @@ def _prompt_api_key_for_endpoint(
             ep, models = resolve_endpoint(auth_ep, api_key=key, explicit_model=explicit_model)
             return ep, models, key
         except AuthRequiredError:
-            print(_c("✗ API Key 不正确，请重新输入（输入 q 退出）。", "1;31"), file=sys.stderr)
+            print(_c(T("✗ API Key 不正确，请重新输入（输入 q 退出）。", "✗ Wrong API key, please try again (q to quit)."), "1;31"), file=sys.stderr)
         except RuntimeError as e:
-            print(_c(f"✗ 连接失败：{e}", "1;31"), file=sys.stderr)
+            print(_c(T(f"✗ 连接失败：{e}", f"✗ Connection failed: {e}"), "1;31"), file=sys.stderr)
             return None
 
 
@@ -4230,7 +4466,7 @@ def typed_model_id(text: str) -> Optional[str]:
 
 def ask_leaderboard_model() -> Optional[str]:
     """Ask which model was tested. Enter twice skips; a typo is asked again instead of silently dropped."""
-    prompt = "模型编号或名称（直接回车 = 不归入榜单）"
+    prompt = T("模型编号或名称（直接回车 = 不归入榜单）", "Model number or name (Enter = no leaderboard model)")
     confirmed_skip = False
     for _ in range(3):
         pick_raw = _ask(prompt).strip()
@@ -4239,15 +4475,17 @@ def ask_leaderboard_model() -> Optional[str]:
                 return None
             confirmed_skip = True
             # 一路回车很容易错过这一步，不归榜之前再确认一次
-            print(_c("  还没选模型。选一下就能进天梯图和大家比一比；不选也没关系，成绩照样保存。", "33"), file=sys.stderr)
-            prompt = "输入模型编号或名称（再按一次回车 = 先不选）"
+            print(_c(T("  还没选模型。选一下就能进天梯图和大家比一比；不选也没关系，成绩照样保存。",
+                       "  No model picked yet. Pick one to compare with others on the leaderboard; if you skip, the result is still saved."), "33"), file=sys.stderr)
+            prompt = T("输入模型编号或名称（再按一次回车 = 先不选）", "Enter a model number or name (Enter again = skip)")
             continue
         mid = typed_model_id(pick_raw)
         if mid:
             return mid
-        print(_c(f"  没认出「{pick_raw}」。请输入 1–{len(KNOWN_LEADERBOARD_MODELS)} 的编号，或完整的模型名（例如 Qwen4 27B）。", "33"),
+        print(_c(T(f"  没认出「{pick_raw}」。请输入 1–{len(KNOWN_LEADERBOARD_MODELS)} 的编号，或完整的模型名（例如 Qwen4 27B）。",
+                   f"  Did not recognize \"{pick_raw}\". Enter a number 1–{len(KNOWN_LEADERBOARD_MODELS)} or a full model name (e.g. Qwen4 27B)."), "33"),
               file=sys.stderr)
-        prompt = "模型编号或名称（直接回车 = 先不选）"
+        prompt = T("模型编号或名称（直接回车 = 先不选）", "Model number or name (Enter = skip)")
         confirmed_skip = True
     return None
 
@@ -4263,10 +4501,10 @@ def run_interactive_wizard(
     if args.model:
         model_name = args.model
     elif len(models) > 1:
-        print("\n◆ 检测到本机已加载多个模型，请选择要测速的模型：", file=sys.stderr)
+        print(T("\n◆ 检测到本机已加载多个模型，请选择要测速的模型：", "\n◆ Several models are loaded. Which one should be tested?"), file=sys.stderr)
         for idx, m in enumerate(models, 1):
             print(f"   {idx}) {m}", file=sys.stderr)
-        pick = _ask_int("请输入模型编号", 1) or 1
+        pick = _ask_int(T("请输入模型编号", "Enter the model number"), 1) or 1
         model_name = models[min(max(1, pick), len(models)) - 1]
     else:
         model_name = models[0]
@@ -4276,11 +4514,14 @@ def run_interactive_wizard(
         args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
     if not args.model_id:
         print(
-            _c(f"\n! {unknown_model_reason(model_name)}。麻烦选一下，成绩就能进天梯图了。", "1;33"),
+            _c(T(f"\n! {unknown_model_reason(model_name)}。麻烦选一下，成绩就能进天梯图了。",
+                 f"\n! {unknown_model_reason(model_name)}. Please pick the model so the result can go on the leaderboard."), "1;33"),
             file=sys.stderr,
         )
         # 回车不默认归到某个榜单模型：新模型（如刚发布的 Qwen4）的成绩被记到别的模型下比不上榜更糟
-        print("  如果实际测的是下面某个模型，输入编号；也可以输入模型名；直接回车 = 不归入任何榜单，只上传原始模型名：",
+        print(T("  如果实际测的是下面某个模型，输入编号；也可以输入模型名；直接回车 = 不归入任何榜单，只上传原始模型名：",
+                "  If you are testing one of these models, enter its number or type a model name; "
+                "Enter = no leaderboard model, only the raw model name is uploaded:"),
               file=sys.stderr)
         for idx, (_mid, label) in enumerate(KNOWN_LEADERBOARD_MODELS, 1):
             print(f"   {idx:>2}) {label}", file=sys.stderr)
@@ -4289,56 +4530,59 @@ def run_interactive_wizard(
     ctx_str = args.ctx or DEFAULT_CTX_STR
 
     vram_part = f" {hw['vram_gb']}GB" if hw.get("vram_gb") and str(hw["vram_gb"]) not in str(hw.get("hw_raw", "")) else ""
-    ram_part = f" + 内存 {hw['ram_gb']}GB" if hw.get("ram_gb") else ""
+    ram_part = T(f" + 内存 {hw['ram_gb']}GB", f" + {hw['ram_gb']}GB RAM") if hw.get("ram_gb") else ""
     ddr_part = f" {hw['ram_type']}" if hw.get("ram_type") else ""
     ver = getattr(args, "engine_version", None)
-    eng_part = f" | 引擎: {args.engine}{' ' + str(ver) if ver else ''}" if args.engine else ""
-    q_part = f" | 量化: {guessed_q}" if guessed_q else ""
+    eng_part = f" | {T('引擎', 'Engine')}: {args.engine}{' ' + str(ver) if ver else ''}" if args.engine else ""
+    q_part = f" | {T('量化', 'Quant')}: {guessed_q}" if guessed_q else ""
     kv_part = f" | KV: {normalize_kv_cache(args.kv_cache)}" if args.kv_cache else ""
     sensitive = (args.engine or "").lower() in MTP_SENSITIVE_ENGINES
     # MTP 对成绩影响大的引擎：服务端没报草稿器时，先发一个很短的请求看它会不会回传草稿统计，仍不确定才问用户
     if args.mtp is None and sensitive:
-        print("▸ 正在确认 MTP / 推测解码是否开启（发送一个很短的请求）...", file=sys.stderr)
+        print(T("▸ 正在确认 MTP / 推测解码是否开启（发送一个很短的请求）...", "▸ Checking whether MTP / speculative decoding is on (one very short request)..."), file=sys.stderr)
         if quick_draft_check(endpoint, model_name, api_key=args.api_key):
             args.mtp = "true"
             _detected_from(args)["mtp"] = "timings"
     mtp_part = f" | MTP: {describe_mtp(args)}" if args.mtp is not None or getattr(args, "drafter", None) else ""
-    lim_part = f"（服务上限 ≈{format_ctx_label(detected_ctx_limit)}，超限档位自动跳过）" if detected_ctx_limit else ""
-    hw_label = f"{format_gpu_mix(hw['gpu_mix'])}（混搭）" if hw.get("gpu_mix") else f"{hw['hw_raw'] + vram_part} ×{hw['gpu_count']}"
+    lim_part = T(f"（服务上限 ≈{format_ctx_label(detected_ctx_limit)}，超限档位自动跳过）",
+                 f" (server limit ≈{format_ctx_label(detected_ctx_limit)}; larger tiers are skipped)") if detected_ctx_limit else ""
+    hw_label = f"{format_gpu_mix(hw['gpu_mix'])}{T('（混搭）', ' (mixed)')}" if hw.get("gpu_mix") else f"{hw['hw_raw'] + vram_part} ×{hw['gpu_count']}"
     print(
-        f"\n◆ 即将测速：{_c(hw_label, '1')}{ram_part}{ddr_part}"
-        f" | 模型: {_c(model_name, '1')}{q_part}{eng_part}{kv_part}{mtp_part}",
+        f"\n◆ {T('即将测速：', 'About to test: ')}{_c(hw_label, '1')}{ram_part}{ddr_part}"
+        f" | {T('模型', 'Model')}: {_c(model_name, '1')}{q_part}{eng_part}{kv_part}{mtp_part}",
         file=sys.stderr,
     )
     auto = [k for k, v in _detected_from(args).items() if str(v).startswith(("server:", "timings"))]
     if auto:
-        labels = {"engine": "引擎", "engine_version": "版本", "kv": "KV", "quant": "量化", "drafter": "MTP",
-                  "mtp": "MTP"}
+        labels = {"engine": T("引擎", "engine"), "engine_version": T("版本", "version"), "kv": "KV",
+                  "quant": T("量化", "quant"), "drafter": "MTP", "mtp": "MTP"}
         shown = []
         for k in auto:
             if labels.get(k) and labels[k] not in shown:
                 shown.append(labels[k])
-        print(f"  （{'、'.join(shown)} 由推理服务自报，自动识别）", file=sys.stderr)
-    print(f"▸ 测速上下文档位：{ctx_str}{lim_part}", file=sys.stderr)
+        print(T(f"  （{'、'.join(shown)} 由推理服务自报，自动识别）", f"  ({', '.join(shown)} reported by the server itself)"), file=sys.stderr)
+    print(f"▸ {T('测速上下文档位：', 'Context tiers: ')}{ctx_str}{lim_part}", file=sys.stderr)
 
     if not args.quant:
-        ans = _ask("没认出量化版本。本次用的是哪一种？（如 Q4_K_M、UD-Q6_K_XL、GSQ-RCO IQ3_S、8bit；直接回车跳过）")
+        ans = _ask(T("没认出量化版本。本次用的是哪一种？（如 Q4_K_M、UD-Q6_K_XL、GSQ-RCO IQ3_S、8bit；直接回车跳过）",
+                     "Could not detect the quantization. Which one is it? (e.g. Q4_K_M, UD-Q6_K_XL, GSQ-RCO IQ3_S, 8bit; Enter to skip)"))
         q = infer_quant(ans)
         if q:
             args.quant = q
             _detected_from(args)["quant"] = "user"
         elif ans:
-            print(_c(f"! 没认出「{ans}」是哪种量化，这项先留空", "1;33"), file=sys.stderr)
+            print(_c(T(f"! 没认出「{ans}」是哪种量化，这项先留空", f"! \"{ans}\" is not a known quantization; leaving it empty"), "1;33"), file=sys.stderr)
 
     missing = []
     if not args.engine:
-        missing.append("引擎如 Strata/llama.cpp")
+        missing.append(T("引擎如 Strata/llama.cpp", "engine like Strata/llama.cpp"))
     if not args.kv_cache:
-        missing.append("KV 如 kv f16 / kv q8_0 / kv int8")
+        missing.append(T("KV 如 kv f16 / kv q8_0 / kv int8", "KV like kv f16 / kv q8_0 / kv int8"))
     if hw.get("kind") == "gpu" and not hw.get("ram_type"):
-        missing.append("内存如 DDR4/DDR5 双通道")
+        missing.append(T("内存如 DDR4/DDR5 双通道", "memory like DDR5 dual channel"))
     if args.mtp is None and sensitive:
-        ans = _ask(f"{args.engine} 没有报告 MTP 状态，开关对生成速度影响很大。本次是否开启了 MTP？[y=开启 / n=关闭 / 回车=不确定]").lower()
+        ans = _ask(T(f"{args.engine} 没有报告 MTP 状态，开关对生成速度影响很大。本次是否开启了 MTP？[y=开启 / n=关闭 / 回车=不确定]",
+                     f"{args.engine} did not report its MTP state, which strongly affects generation speed. Is MTP on? [y=on / n=off / Enter=not sure]")).lower()
         if ans in ("y", "yes", "1", "开", "开启", "是"):
             args.mtp = "true"
             _detected_from(args)["mtp"] = "user"
@@ -4347,9 +4591,10 @@ def run_interactive_wizard(
             args.drafter = "off"
             _detected_from(args)["mtp"] = "user"
     if args.mtp is None:
-        missing.append("开MTP/不开MTP")
+        missing.append(T("开MTP/不开MTP", "mtp on/off"))
     if missing:
-        extra = _ask(f"可选一句话补充（如 {'、'.join(missing)}；直接回车立即开始测速）")
+        extra = _ask(T(f"可选一句话补充（如 {'、'.join(missing)}；直接回车立即开始测速）",
+                       f"Optional one-line details ({'; '.join(missing)}; Enter to start now)"))
         if extra:
             _apply_parsed(args, hw, parse_human_note(extra))
 
@@ -4361,36 +4606,42 @@ def print_summary(payload: Dict[str, Any]) -> None:
     sw = payload["software"]
     mdl = payload["model"]
     ram_str = f"{hw.get('ram_gb') or '?'}GB" + (f" {hw['ram_type']}" if hw.get("ram_type") else "")
-    vram_str = f" ({hw['vram_gb']}GB 显存)" if hw.get("vram_gb") else ""
+    vram_str = T(f" ({hw['vram_gb']}GB 显存)", f" ({hw['vram_gb']}GB VRAM)") if hw.get("vram_gb") else ""
     cpu_str = (
         f" · CPU {hw['cpu_raw']}"
         if hw.get("cpu_raw") and hw.get("kind") != "unified" and hw["cpu_raw"] != hw.get("hw_raw")
         else ""
     )
-    kv_str = f" | KV Cache：{sw['kv_cache']}" if sw.get("kv_cache") else ""
+    kv_str = f" | KV Cache{T('：', ': ')}{sw['kv_cache']}" if sw.get("kv_cache") else ""
     ver_str = f" {sw['engine_version']}" if sw.get("engine_version") else ""
     mtp_desc = describe_mtp(argparse.Namespace(mtp=("true" if sw.get("mtp") else "false") if sw.get("mtp") is not None else None,
                                                drafter=sw.get("drafter")))
-    mtp_str = f" | MTP：{mtp_desc}" if mtp_desc != "未知" else ""
+    mtp_str = f" | MTP{T('：', ': ')}{mtp_desc}" if mtp_desc != T("未知", "unknown") else ""
+    unset = T("未填", "not set")
     lines = [
-        f"  ◆ 本机硬件：{hw['hw_raw']}{vram_str} ×{hw['gpu_count']}{cpu_str} · 内存 {ram_str} · {hw.get('os') or ''}",
-        f"  ◆ 测试模型：{mdl['model_raw']} | 量化：{mdl.get('quant') or '未填'} | 引擎：{sw.get('engine') or '未填'}{ver_str}{kv_str}{mtp_str}",
+        T(f"  ◆ 本机硬件：{hw['hw_raw']}{vram_str} ×{hw['gpu_count']}{cpu_str} · 内存 {ram_str} · {hw.get('os') or ''}",
+          f"  ◆ Hardware: {hw['hw_raw']}{vram_str} ×{hw['gpu_count']}{cpu_str} · RAM {ram_str} · {hw.get('os') or ''}"),
+        T(f"  ◆ 测试模型：{mdl['model_raw']} | 量化：{mdl.get('quant') or unset} | 引擎：{sw.get('engine') or unset}{ver_str}{kv_str}{mtp_str}",
+          f"  ◆ Model: {mdl['model_raw']} | Quant: {mdl.get('quant') or unset} | Engine: {sw.get('engine') or unset}{ver_str}{kv_str}{mtp_str}"),
     ]
     if payload.get("nickname") or payload.get("note"):
         meta_parts = []
         if payload.get("nickname"):
-            meta_parts.append(f"署名：{payload['nickname']}")
+            meta_parts.append(f"{T('署名：', 'Name: ')}{payload['nickname']}")
         if payload.get("note"):
-            meta_parts.append(f"备注：{payload['note']}")
+            meta_parts.append(f"{T('备注：', 'Note: ')}{payload['note']}")
         lines.append(f"  ◆ {' | '.join(meta_parts)}")
     for r in payload["results"]:
-        src_lbl = "服务端精确计时" if r["source"] == "timings" else "客户端流式计时"
+        src_lbl = source_label(r["source"])
         lbl = format_ctx_label(r["ctx_prompt"])
-        lines.append(
-            f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → 生成 {_c(str(r['tg_tps']) + ' tok/s', '1;33')} | "
-            f"读题 {r.get('pp_tps') or '-'} tok/s | 首字 {r.get('ttft_ms') or '-'} ms（{r['runs']}轮，{src_lbl}）"
-        )
-    header_label = " 测速成绩单 "
+        tg_txt = _c(str(r['tg_tps']) + ' tok/s', '1;33')
+        lines.append(T(
+            f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → 生成 {tg_txt} | "
+            f"读题 {r.get('pp_tps') or '-'} tok/s | 首字 {r.get('ttft_ms') or '-'} ms（{r['runs']}轮，{src_lbl}）",
+            f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → generation {tg_txt} | "
+            f"prompt {r.get('pp_tps') or '-'} tok/s | TTFT {r.get('ttft_ms') or '-'} ms ({_runs_en(r['runs'])}, {src_lbl})",
+        ))
+    header_label = T(" 测速成绩单 ", " Results ")
     label_w = _display_width(header_label)
     inner_width = max(58, max((_display_width(line) for line in lines), default=0) + 1, label_w + 4)
     dash_total = inner_width - label_w
@@ -4403,13 +4654,13 @@ def print_summary(payload: Dict[str, Any]) -> None:
 
 
 REVIEW_REASON_TEXT = {
-    "outlier_vs_median": "明显高于同配置其他用户的成绩",
-    "too_many_client_ids": "同一网络短时间内出现了多个匿名 ID",
-    "outlier_vs_best": "明显高于同配置目前的最高成绩",
-    "unknown_hw_id": "你的硬件型号还没有收录进硬件库",
-    "over_bandwidth_cap": "超过了该硬件的理论显存带宽上限",
-    "sse_timings_mismatch": "服务端计时与客户端计时差距过大",
-    "manual_hardware": "硬件信息是手动指定的",
+    "outlier_vs_median": ("明显高于同配置其他用户的成绩", "it is far above other users with the same setup"),
+    "too_many_client_ids": ("同一网络短时间内出现了多个匿名 ID", "several anonymous IDs came from one network in a short time"),
+    "outlier_vs_best": ("明显高于同配置目前的最高成绩", "it is far above the current best for the same setup"),
+    "unknown_hw_id": ("你的硬件型号还没有收录进硬件库", "your hardware is not in the hardware database yet"),
+    "over_bandwidth_cap": ("超过了该硬件的理论显存带宽上限", "it exceeds the theoretical memory bandwidth limit of this hardware"),
+    "sse_timings_mismatch": ("服务端计时与客户端计时差距过大", "server and client timings differ too much"),
+    "manual_hardware": ("硬件信息是手动指定的", "the hardware was specified manually"),
 }
 
 
@@ -4422,19 +4673,22 @@ def review_notice(resp: Dict[str, Any]) -> List[str]:
         reasons: List[str] = []
         for r in flagged:
             key = str(r.get("flag_reason") or "").split(":", 1)[0]
-            txt = REVIEW_REASON_TEXT.get(key, "触发了自动质检规则")
+            txt = T(*REVIEW_REASON_TEXT.get(key, ("触发了自动质检规则", "it triggered an automatic quality check")))
             if txt not in reasons:
                 reasons.append(txt)
-        tiers = "、".join(str(r.get("ctx_tier") or format_ctx_label(int(r.get("ctx_prompt") or 0))) for r in flagged)
-        lines.append(
-            f"成绩已收到，但 [{tiers}] 档因{'；'.join(reasons)}，需要人工审核通过后才会出现在速度天梯上（通常 1–2 天）。"
-        )
+        tiers = _sep().join(str(r.get("ctx_tier") or format_ctx_label(int(r.get("ctx_prompt") or 0))) for r in flagged)
+        lines.append(T(
+            f"成绩已收到，但 [{tiers}] 档因{'；'.join(reasons)}，需要人工审核通过后才会出现在速度天梯上（通常 1–2 天）。",
+            f"Result received, but the [{tiers}] tier(s) need manual review before appearing on the leaderboard "
+            f"(usually 1–2 days) because {'; '.join(reasons)}.",
+        ))
     for n in resp.get("notices") if isinstance(resp.get("notices"), list) else []:
         if isinstance(n, str) and n.strip():
             lines.append(n.strip())
     dropped = resp.get("dropped") if isinstance(resp.get("dropped"), list) else []
     if dropped:
-        lines.append(f"有 {len(dropped)} 档数据未通过服务端格式校验，未被收录：" + "；".join(str(d.get("error")) for d in dropped if isinstance(d, dict)))
+        lines.append(T(f"有 {len(dropped)} 档数据未通过服务端格式校验，未被收录：",
+                       f"{len(dropped)} tier(s) failed server-side validation and were not recorded: ") + T("；", "; ").join(str(d.get("error")) for d in dropped if isinstance(d, dict)))
     return lines
 
 
@@ -4501,10 +4755,14 @@ def community_text(resp: Dict[str, Any]) -> str:
     runs = resp.get("total_runs")
     no = resp.get("contributor_no")
     if runs and no:
-        return f"全站已汇聚 {runs} 次真实测速（{total_c} 位贡献者），你是第 {no} 位加入的贡献者，感谢！"
+        return T(f"全站已汇聚 {runs} 次真实测速（{total_c} 位贡献者），你是第 {no} 位加入的贡献者，感谢！",
+                 f"{runs} real benchmark runs from {total_c} contributors so far. You are contributor #{no}. Thank you!")
     if runs:
-        return f"全站已汇聚 {runs} 次真实测速，来自 {total_c} 位贡献者，感谢参与！"
-    return f"全站已汇聚 {resp.get('total_samples') or 1} 条测速记录，来自 {total_c} 位贡献者，感谢参与！"
+        return T(f"全站已汇聚 {runs} 次真实测速，来自 {total_c} 位贡献者，感谢参与！",
+                 f"{runs} real benchmark runs from {total_c} contributors so far. Thanks for taking part!")
+    total = resp.get('total_samples') or 1
+    return T(f"全站已汇聚 {total} 条测速记录，来自 {total_c} 位贡献者，感谢参与！",
+             f"{total} benchmark records from {total_c} contributors so far. Thanks for taking part!")
 
 
 def personal_best_info(ranking: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -4589,27 +4847,29 @@ def print_upload_ceremony(
         # 1-bit 极限量化 / 未收录显卡的成绩：不算主榜 / 同配置排名，下面的榜首类称号都不适用
         is_king = is_pioneer = is_defend = is_new_pb = False
     if has_flagged and not ranking:
-        title = "★ 成绩已提交，等待人工审核后上榜 ★"
+        title = T("★ 成绩已提交，等待人工审核后上榜 ★", "★ Submitted! It joins the leaderboard after manual review ★")
     elif not_on_board:
-        title = "★ 实测已提交，成绩收到啦！ ★"
+        title = T("★ 实测已提交，成绩收到啦！ ★", "★ Submitted, result received! ★")
     elif is_unlisted:
-        title = "★ 成绩已上天梯！你的显卡暂未收录，先列在「暂未收录的显卡」分区 ★"
+        title = T("★ 成绩已上天梯！你的显卡暂未收录，先列在「暂未收录的显卡」分区 ★", "★ On the leaderboard! Your GPU is not in the database yet, so it is listed under \"Unlisted GPUs\" ★")
     elif is_low:
-        title = "★ 已收录！1-bit 极限量化成绩单独排名，不计入主榜 ★"
+        title = T("★ 已收录！1-bit 极限量化成绩单独排名，不计入主榜 ★", "★ Recorded! 1-bit quants are ranked separately, not on the main board ★")
     elif is_king:
-        title = "★ 新王登基！你的本机实测已登顶同配置同模型榜首！ ★"
+        title = T("★ 新王登基！你的本机实测已登顶同配置同模型榜首！ ★", "★ New champion! You are now #1 for this setup and model! ★")
     elif is_pioneer:
-        title = "★ 首位开荒！你为该配置+模型立下了首条实测基准！ ★"
+        title = T("★ 首位开荒！你为该配置+模型立下了首条实测基准！ ★", "★ Pioneer! You set the first benchmark for this setup + model! ★")
     elif is_defend:
-        title = f"★ 卫冕榜首！你再次刷新了同配置同模型最高纪录（{gain_txt}） ★" if gain_txt else "★ 卫冕榜首！你仍是同配置同模型第一 ★"
+        title = T(f"★ 卫冕榜首！你再次刷新了同配置同模型最高纪录（{gain_txt}） ★",
+                  f"★ Title defended! You beat the record for this setup and model again ({gain_txt}) ★") if gain_txt else T("★ 卫冕榜首！你仍是同配置同模型第一 ★", "★ Title defended! You are still #1 for this setup and model ★")
     elif is_new_pb:
-        title = f"★ 刷新个人纪录！{gain_txt}，成绩已载入速度天梯图 ★"
+        title = T(f"★ 刷新个人纪录！{gain_txt}，成绩已载入速度天梯图 ★", f"★ New personal best! {gain_txt}, now on the leaderboard ★")
     elif ranking:
-        title = "★ 恭喜上榜！实测成绩已载入速度天梯图 ★"
+        title = T("★ 恭喜上榜！实测成绩已载入速度天梯图 ★", "★ Congrats! Your result is on the speed leaderboard ★")
     else:
-        title = "★ 恭喜！你的本机实测已成功上榜 ★"
+        title = T("★ 恭喜！你的本机实测已成功上榜 ★", "★ Congrats! Your local benchmark made the leaderboard ★")
 
-    badge = f"实测编号 #{rec_id} · [本机实采认证]" if rec_id else "[本机实采认证]"
+    verified = T("[本机实采认证]", "[verified local run]")
+    badge = f"{T('实测编号', 'Record')} #{rec_id} · {verified}" if rec_id else verified
     cnt = f" ×{hw['gpu_count']}" if (hw.get("gpu_count") or 1) > 1 else ""
     cpu_part = (
         f" · {hw['cpu_raw']}"
@@ -4622,84 +4882,98 @@ def print_upload_ceremony(
     quant_raw = str(mdl.get("quant") or "")
     quant = f" · {quant_raw}" if quant_raw and quant_raw.lower() != model_raw.strip().lower() else ""
     kv = f" · KV {sw['kv_cache']}" if sw.get("kv_cache") else ""
-    author = payload.get("nickname") or "匿名贡献者"
+    author = payload.get("nickname") or T("匿名贡献者", "anonymous")
 
     info_lines: List[str] = [
         f"  ★ {_c(badge, '1;36')}",
-        f"  ◆ 硬件：{hw.get('hw_raw', 'Unknown')}{cnt}{cpu_part}{ram}",
-        f"  ◆ 模型：{model_raw}{quant}{kv}",
+        f"  ◆ {T('硬件：', 'Hardware: ')}{hw.get('hw_raw', 'Unknown')}{cnt}{cpu_part}{ram}",
+        f"  ◆ {T('模型：', 'Model: ')}{model_raw}{quant}{kv}",
     ]
     if len(results) == 1:
-        info_lines.append(
-            f"  ▸ 成绩：生成 {_c(str(r0.get('tg_tps', '-')) + ' tok/s', '1;32')}  |  "
-            f"读题 {r0.get('pp_tps') or '-'} tok/s  |  署名：{author}"
-        )
+        tg0 = _c(str(r0.get('tg_tps', '-')) + ' tok/s', '1;32')
+        info_lines.append(T(
+            f"  ▸ 成绩：生成 {tg0}  |  读题 {r0.get('pp_tps') or '-'} tok/s  |  署名：{author}",
+            f"  ▸ Result: generation {tg0}  |  prompt {r0.get('pp_tps') or '-'} tok/s  |  name: {author}",
+        ))
     else:
-        info_lines.append(f"  ▸ 多档实测成绩（共 {len(results)} 档） · 署名：{author}")
+        info_lines.append(T(f"  ▸ 多档实测成绩（共 {len(results)} 档） · 署名：{author}",
+                            f"  ▸ Results for {len(results)} context tiers · name: {author}"))
         for r in results:
             lbl = format_ctx_label(r.get("ctx_prompt") or 0)
-            info_lines.append(
-                f"     [{lbl:>5}] 生成 {_c(str(r.get('tg_tps', '-')) + ' tok/s', '1;32')}  |  "
-                f"读题 {r.get('pp_tps') or '-'} tok/s  |  首字 {r.get('ttft_ms') or '-'} ms"
-            )
+            tg = _c(str(r.get('tg_tps', '-')) + ' tok/s', '1;32')
+            info_lines.append(T(
+                f"     [{lbl:>5}] 生成 {tg}  |  读题 {r.get('pp_tps') or '-'} tok/s  |  首字 {r.get('ttft_ms') or '-'} ms",
+                f"     [{lbl:>5}] generation {tg}  |  prompt {r.get('pp_tps') or '-'} tok/s  |  TTFT {r.get('ttft_ms') or '-'} ms",
+            ))
     if payload.get("note"):
-        info_lines.append(f"  ◆ 备注：{payload['note']}")
+        info_lines.append(f"  ◆ {T('备注：', 'Note: ')}{payload['note']}")
 
     ranking_lines: List[str] = []
     if is_unlisted:
-        u_name = ranking.get("hw_raw") or hw.get("hw_raw") or "这张显卡"
+        u_name = ranking.get("hw_raw") or hw.get("hw_raw") or T("这张显卡", "this GPU")
         u_rank, u_total = ranking.get("unlisted_rank"), ranking.get("unlisted_total")
-        rank_txt = f"（该分区第 {_c(str(u_rank), '1;33')} / {u_total} 名）" if (u_rank and u_total) else ""
-        ranking_lines.append(f"  ★ 显卡「{u_name}」暂未收录进天梯硬件库，成绩已先列在「暂未收录的显卡」分区{rank_txt}")
-        ranking_lines.append("  ★ 我们会尽快收录这张卡，收录后成绩自动并入主榜参与排名，不用重测")
+        rank_txt = T(f"（该分区第 {_c(str(u_rank), '1;33')} / {u_total} 名）",
+                     f" (#{_c(str(u_rank), '1;33')} of {u_total} in that section)") if (u_rank and u_total) else ""
+        ranking_lines.append(T(f"  ★ 显卡「{u_name}」暂未收录进天梯硬件库，成绩已先列在「暂未收录的显卡」分区{rank_txt}",
+                               f"  ★ The GPU \"{u_name}\" is not in the hardware database yet; the result is listed under \"Unlisted GPUs\"{rank_txt}"))
+        ranking_lines.append(T("  ★ 我们会尽快收录这张卡，收录后成绩自动并入主榜参与排名，不用重测",
+                               "  ★ We will add this card soon; your result then joins the main board automatically, no re-run needed"))
     elif is_low:
         low_rank, low_total = ranking.get("low_rank"), ranking.get("low_total")
         if low_rank is not None and low_total is not None:
-            ranking_lines.append(
+            ranking_lines.append(T(
                 f"  ★ 1-bit 极限量化分区排名：第 {_c(str(low_rank), '1;33')} / {low_total} 名"
-                "（2-bit 及以上才计入主榜和同配置排名）"
-            )
+                "（2-bit 及以上才计入主榜和同配置排名）",
+                f"  ★ 1-bit extreme quant section: #{_c(str(low_rank), '1;33')} of {low_total}"
+                " (only 2-bit and above count for the main board and same-setup ranking)",
+            ))
         else:
-            ranking_lines.append("  ★ 已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）")
+            ranking_lines.append(T("  ★ 已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）",
+                                   "  ★ Recorded in the \"1-bit extreme quant\" section (only 2-bit and above count for the main board and same-setup ranking)"))
     elif ranking:
         vs_med = ranking.get("vs_median_pct")
         med_val = ranking.get("same_hw_median")
         # 新版后端的排名/中位对比按「个人最佳」计；未刷新纪录时需明确说明，避免误读为本次成绩
-        med_subject = "个人最佳较" if (pb["new_api"] and not pb["is_pb"]) else "较"
+        med_subject = T("个人最佳较", "personal best vs ") if (pb["new_api"] and not pb["is_pb"]) else T("较", "vs ")
         med_txt = (
-            f"（{med_subject}同配置中位 {med_val} tok/s {'+' if vs_med >= 0 else ''}{vs_med}%）"
+            T(f"（{med_subject}同配置中位 {med_val} tok/s {'+' if vs_med >= 0 else ''}{vs_med}%）",
+              f" ({med_subject}same-setup median {med_val} tok/s: {'+' if vs_med >= 0 else ''}{vs_med}%)")
             if (not is_sole_hw and vs_med is not None and med_val is not None)
             else ""
         )
         pb_tail = ""
         if not pb["is_pb"] and pb["below"] > 0.05:
-            best_txt = f"（最佳 {pb['best']:g} tok/s）" if pb["best"] is not None else ""
-            pb_tail = f" · 本次较个人历史最佳低 {pb['below']:g} tok/s{best_txt}，未刷新纪录"
-        new_pb_tail = f" · ★ 刷新个人纪录 {gain_txt}" if (pb["is_pb"] and returning and gain_txt) else ""
+            best_txt = T(f"（最佳 {pb['best']:g} tok/s）", f" (best {pb['best']:g} tok/s)") if pb["best"] is not None else ""
+            pb_tail = T(f" · 本次较个人历史最佳低 {pb['below']:g} tok/s{best_txt}，未刷新纪录",
+                        f" · {pb['below']:g} tok/s below your personal best{best_txt}, no new record")
+        new_pb_tail = T(f" · ★ 刷新个人纪录 {gain_txt}", f" · ★ new personal best {gain_txt}") if (pb["is_pb"] and returning and gain_txt) else ""
         if same_hw_rank == 1:
             if not pb["is_pb"]:
                 hw_tail = pb_tail
             elif is_sole_hw:
-                hw_tail = (new_pb_tail + "（该配置目前仅你一人实测）") if returning else " · ★ 同配置首个基准！"
+                hw_tail = (new_pb_tail + T("（该配置目前仅你一人实测）", " (you are the only one with this setup so far)")) if returning \
+                    else T(" · ★ 同配置首个基准！", " · ★ first benchmark for this setup!")
             elif returning and pb["was_top"]:
-                hw_tail = " · ★ 卫冕同配置榜首" + (f"，刷新个人纪录 {gain_txt}" if gain_txt else "")
+                hw_tail = T(" · ★ 卫冕同配置榜首", " · ★ still #1 for this setup") + (T(f"，刷新个人纪录 {gain_txt}", f", new personal best {gain_txt}") if gain_txt else "")
             else:
-                hw_tail = " · ★ 当前同配置榜首！"
+                hw_tail = T(" · ★ 当前同配置榜首！", " · ★ currently #1 for this setup!")
         else:
             # 旧后端：非第 1 名时 gap 即本次与第一名之差；新后端：个人最佳与第一名之差
-            hw_tail = f" · 距同配置第一仅差 {gap:g} tok/s，调优后再冲一次！" if gap > 0.05 else ""
+            hw_tail = T(f" · 距同配置第一仅差 {gap:g} tok/s，调优后再冲一次！", f" · only {gap:g} tok/s behind #1 for this setup, tune and try again!") if gap > 0.05 else ""
             hw_tail += pb_tail + new_pb_tail
 
         if same_hw_rank is not None and same_hw_total is not None:
-            ranking_lines.append(
-                f"  ★ 同配置同模型速度排名：第 {_c(str(same_hw_rank), '1;33')} / {same_hw_total} 名{med_txt}{hw_tail}"
-            )
+            ranking_lines.append(T(
+                f"  ★ 同配置同模型速度排名：第 {_c(str(same_hw_rank), '1;33')} / {same_hw_total} 名{med_txt}{hw_tail}",
+                f"  ★ Rank for this setup and model: #{_c(str(same_hw_rank), '1;33')} of {same_hw_total}{med_txt}{hw_tail}",
+            ))
         same_model_rank = ranking.get("same_model_rank") or ranking.get("overall_rank")
         same_model_total = ranking.get("same_model_total") or ranking.get("overall_total")
         if same_model_rank is not None and same_model_total is not None:
-            ranking_lines.append(
-                f"  ★ 同模型速度排名：第 {_c(str(same_model_rank), '1;36')} / {same_model_total} 名"
-            )
+            ranking_lines.append(T(
+                f"  ★ 同模型速度排名：第 {_c(str(same_model_rank), '1;36')} / {same_model_total} 名",
+                f"  ★ Rank for this model: #{_c(str(same_model_rank), '1;36')} of {same_model_total}",
+            ))
 
     community_lines: List[str] = [f"  ! {line}" for line in review]
     if not_on_board:
@@ -4709,38 +4983,42 @@ def print_upload_ceremony(
     if stats and isinstance(stats.get("group"), dict) and stats["group"].get("contributors"):
         g = stats["group"]
         if g.get("contributors") == 1 and g.get("tg_min") == g.get("tg_max"):
-            community_lines.append(
-                f"  ◆ 同配置同模型参考基准：{g['tg_median']} tok/s（共 1 位实测用户）"
-            )
+            community_lines.append(T(
+                f"  ◆ 同配置同模型参考基准：{g['tg_median']} tok/s（共 1 位实测用户）",
+                f"  ◆ Reference for this setup and model: {g['tg_median']} tok/s (1 tester)",
+            ))
         else:
-            community_lines.append(
-                f"  ◆ 同配置同模型参考区间：{g['tg_min']}–{g['tg_max']} tok/s（中位 {g['tg_median']} tok/s，共 {g['contributors']} 位实测用户）"
-            )
+            community_lines.append(T(
+                f"  ◆ 同配置同模型参考区间：{g['tg_min']}–{g['tg_max']} tok/s（中位 {g['tg_median']} tok/s，共 {g['contributors']} 位实测用户）",
+                f"  ◆ Range for this setup and model: {g['tg_min']}–{g['tg_max']} tok/s (median {g['tg_median']} tok/s, {g['contributors']} testers)",
+            ))
 
     ladder_url = (ranking or {}).get("ladder_url") or (
         f"https://itbanana.com/llm-speed?highlight={rec_id}" if rec_id else "https://itbanana.com/llm-speed"
     )
     footer_label = (
-        f"直达天梯图查看本次成绩 #{rec_id}（天梯展示你的个人最佳 #{pb['best_id']}）"
+        T(f"直达天梯图查看本次成绩 #{rec_id}（天梯展示你的个人最佳 #{pb['best_id']}）",
+          f"See this result #{rec_id} on the leaderboard (it shows your personal best #{pb['best_id']})")
         if (not pb["is_pb"] and pb["best_id"] and rec_id and pb["best_id"] != rec_id)
-        else ("直达天梯图查看我的成绩" if is_unlisted else "直达天梯图高亮我的成绩")
+        else (T("直达天梯图查看我的成绩", "See my result on the leaderboard") if is_unlisted
+              else T("直达天梯图高亮我的成绩", "See my result highlighted on the leaderboard"))
     )
     if not_on_board:
         # 不上榜的成绩网页用高亮链接单独展示给本人
         ladder_url = f"https://itbanana.com/llm-speed?highlight={rec_id}" if rec_id else "https://itbanana.com/llm-speed"
-        footer_label = "查看我的成绩" if rec_id else "看看天梯图"
+        footer_label = T("查看我的成绩", "See my result") if rec_id else T("看看天梯图", "See the leaderboard")
     if any(isinstance(r, dict) and r.get("id") == rec_id and r.get("status") == "flagged" for r in resp.get("results") or []):
         # 待审核的成绩现在还看不到，链接照给：审核通过后同一个链接就能打开
-        footer_label = "审核通过后在这里查看"
+        footer_label = T("审核通过后在这里查看", "Available here after review")
 
     title_w = _display_width(title)
     # 卡片宽度不超过终端宽度：过宽时终端会把每条边框折行，整张卡片就散了
     max_inner = max(title_w + 4, _terminal_columns() - 2)
-    footer_line = f"  → {footer_label}：{_c(ladder_url, '1;4;36')}"
+    footer_line = f"  → {footer_label}{T('：', ': ')}{_c(ladder_url, '1;4;36')}"
     footer_lines = [footer_line]
     if _display_width(footer_line) > max_inner:
         # 链接单独成行且不拆开，保证终端里可以直接点击
-        footer_lines = _wrap_display(f"  → {footer_label}：", max_inner) + [f"     {_c(ladder_url, '1;4;36')}"]
+        footer_lines = _wrap_display(f"  → {footer_label}{T('：', ':')}", max_inner) + [f"     {_c(ladder_url, '1;4;36')}"]
 
     def _fit(lines: List[str]) -> List[str]:
         out: List[str] = []
@@ -4782,8 +5060,10 @@ def _import_ui_module():
     try:
         import ui as ui_mod
     except ImportError:
-        print("未找到网页界面文件 ui.py（一键脚本下载它失败时会跳过）。", file=sys.stderr)
-        print("请直接运行命令行测速（去掉 --ui），或重新运行安装命令后再试。", file=sys.stderr)
+        print(T("未找到网页界面文件 ui.py（一键脚本下载它失败时会跳过）。",
+                "The web UI file ui.py is missing (the installer skips it if its download fails)."), file=sys.stderr)
+        print(T("请直接运行命令行测速（去掉 --ui），或重新运行安装命令后再试。",
+                "Run the terminal benchmark instead (without --ui), or re-run the install command."), file=sys.stderr)
         return None
     return ui_mod
 
@@ -4791,7 +5071,16 @@ def _import_ui_module():
 def main(argv: Optional[List[str]] = None) -> int:
     configure_console()
     raw_argv = sys.argv[1:] if argv is None else argv
+    lang, lang_chosen = preferred_lang(raw_argv)
+    set_lang(lang)
     args = parse_args(raw_argv)
+    if _argv_lang(raw_argv):
+        save_lang(LANG)
+    elif not lang_chosen and sys.stdin.isatty() and not (args.non_interactive or args.yes or args.detect_only):
+        set_lang(prompt_lang(lang))
+        save_lang(LANG)
+        print(T("✓ 已切换为简体中文（已记住，之后可用 --lang en 改为英文）",
+                "✓ English selected (remembered; use --lang zh to switch to Chinese)"), file=sys.stderr)
 
     if args.resubmit:
         return resubmit(args.resubmit, args.submit_url, args.stats_url)
@@ -4845,16 +5134,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # 1. Detect local hardware first
     hw = resolve_hardware(args)
-    vram_hint = f" ({hw['vram_gb']}GB 显存)" if hw.get("vram_gb") else ""
+    vram_hint = T(f" ({hw['vram_gb']}GB 显存)", f" ({hw['vram_gb']}GB VRAM)") if hw.get("vram_gb") else ""
     cpu_hint = (
         f" · CPU {hw['cpu_raw']}"
         if hw.get("cpu_raw") and hw.get("kind") != "unified" and hw["cpu_raw"] != hw.get("hw_raw")
         else ""
     )
     ram_type_hint = f" {hw['ram_type']}" if hw.get("ram_type") and hw.get("ram_type") != "Unified" else ""
-    ram_hint = f" · 内存 {hw['ram_gb']}GB{ram_type_hint}" if hw.get("ram_gb") else ""
+    ram_hint = f" · {T('内存', 'RAM')} {hw['ram_gb']}GB{ram_type_hint}" if hw.get("ram_gb") else ""
     print(
-        f"\n◆ 本机硬件：{_c(hw['hw_raw'] + vram_hint, '1')} ×{hw['gpu_count']}{cpu_hint}{ram_hint} · 系统 {hw.get('os') or ''}",
+        f"\n◆ {T('本机硬件：', 'Hardware: ')}{_c(hw['hw_raw'] + vram_hint, '1')} ×{hw['gpu_count']}{cpu_hint}{ram_hint} · {T('系统', 'OS')} {hw.get('os') or ''}",
         file=sys.stderr,
     )
     if hw.get("detected_by") != "manual":
@@ -4886,7 +5175,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print_estimate_hint(interactive=interactive)
             return 1
     else:
-        print("▸ 正在扫描本机推理服务...", file=sys.stderr)
+        print(T("▸ 正在扫描本机推理服务...", "▸ Scanning for local inference servers..."), file=sys.stderr)
         try:
             endpoint, models = discover_endpoint(
                 api_key=args.api_key, chooser=choose_service_interactive if interactive and not args.model else None
@@ -4906,9 +5195,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 1
             print(f"\n! {e}", file=sys.stderr)
             while True:
-                entered = _ask("请输入本机服务端口（如 8080，或完整本机地址；输入 q 退出）")
+                entered = _ask(T("请输入本机服务端口（如 8080，或完整本机地址；输入 q 退出）",
+                                 "Enter the local server port (e.g. 8080, or a full local address; q to quit)"))
                 if not entered or entered.lower() in ("q", "quit", "exit"):
-                    print("已退出测速。", file=sys.stderr)
+                    print(T("已退出测速。", "Benchmark cancelled."), file=sys.stderr)
                     print_estimate_hint(interactive=True)
                     return 1
                 try:
@@ -4926,25 +5216,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                     print(_c(f"✗ {e2}", "1;31"), file=sys.stderr)
 
     if not is_local_endpoint(endpoint):
-        print(_c(f"\n✗ {LOCAL_ONLY_ERR}", "1;31"), file=sys.stderr)
+        print(_c(f"\n✗ {local_only_err()}", "1;31"), file=sys.stderr)
         return 2
 
     others = other_running_services(endpoint) if not args.endpoint else []   # 只有本次自动扫描过才知道其它服务
     if others:
-        ports = "、".join(str(_port_of(e)) for e in others)
+        ports = _sep().join(str(_port_of(e)) for e in others)
         print(
-            _c(f"! 本机还有其它推理服务在运行（端口 {ports}），它们会占用显存 / 内存，测出的速度可能偏低；"
-               f"想要成绩准确，建议先关掉它们再测。", "33"),
+            _c(T(f"! 本机还有其它推理服务在运行（端口 {ports}），它们会占用显存 / 内存，测出的速度可能偏低；"
+                 f"想要成绩准确，建议先关掉它们再测。",
+                 f"! Other inference servers are running here (ports {ports}). They use VRAM / RAM and may lower "
+                 f"your results; stop them first for accurate numbers."), "33"),
             file=sys.stderr,
         )
 
     detected_ctx_limit = detect_server_ctx_limit(endpoint, api_key=args.api_key)
     effective_ctx_limit = args.ctx_limit or detected_ctx_limit
-    ctx_lim_hint = f" · 上下文上限 {effective_ctx_limit}" if effective_ctx_limit else ""
-    print(f"✓ 已连接本机服务：{_c(endpoint, '36')}（{len(models)} 个已加载模型{ctx_lim_hint}）", file=sys.stderr)
+    ctx_lim_hint = f" · {T('上下文上限', 'context limit')} {effective_ctx_limit}" if effective_ctx_limit else ""
+    print(T(f"✓ 已连接本机服务：{_c(endpoint, '36')}（{len(models)} 个已加载模型{ctx_lim_hint}）",
+            f"✓ Connected to local server: {_c(endpoint, '36')} ({len(models)} model(s) loaded{ctx_lim_hint})"), file=sys.stderr)
 
     if not models and not args.model:
-        print(_c("❌ 未检测到已加载模型，请先加载模型或通过 --model <模型名> 指定。", "1;31"), file=sys.stderr)
+        print(_c(T("❌ 未检测到已加载模型，请先加载模型或通过 --model <模型名> 指定。",
+                   "❌ No loaded model found. Load a model first or pass --model <name>."), "1;31"), file=sys.stderr)
         print_estimate_hint(interactive=interactive)
         return 1
 
@@ -4953,11 +5247,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         model_name = args.model or models[0]
         ctx_str = args.ctx or DEFAULT_CTX_STR
-        print(f"▸ 测试模型：{_c(model_name, '1')}", file=sys.stderr)
+        print(f"▸ {T('测试模型：', 'Model: ')}{_c(model_name, '1')}", file=sys.stderr)
         if not args.model and len(models) > 1:
-            others = "、".join(models[1:6]) + ("…" if len(models) > 6 else "")
+            others = _sep().join(models[1:6]) + ("…" if len(models) > 6 else "")
             print(
-                _c(f"  ! 服务上加载了 {len(models)} 个模型，默认测第一个；如需测其它模型（{others}）请加 --model <模型名>", "33"),
+                _c(T(f"  ! 服务上加载了 {len(models)} 个模型，默认测第一个；如需测其它模型（{others}）请加 --model <模型名>",
+                     f"  ! {len(models)} models are loaded; testing the first one. To test another ({others}), add --model <name>"), "33"),
                 file=sys.stderr,
             )
         apply_self_report(args, endpoint, model_name)
@@ -4965,14 +5260,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
         if not args.model_id:
             print(
-                _c(f"  ! {unknown_model_reason(model_name)}。想进天梯图的话，可以加 --model-id <模型ID>"
-                   "（例如 qwen38-flash-next）。", "33"),
+                _c(T(f"  ! {unknown_model_reason(model_name)}。想进天梯图的话，可以加 --model-id <模型ID>"
+                     "（例如 qwen38-flash-next）。",
+                     f"  ! {unknown_model_reason(model_name)}. To get on the leaderboard, add --model-id <id>"
+                     " (e.g. qwen38-flash-next)."), "33"),
                 file=sys.stderr,
             )
+        unknown = T("未知", "unknown")
         print(
-            f"▸ 识别结果：引擎 {args.engine or '未知'}"
+            f"▸ {T('识别结果：引擎', 'Detected: engine')} {args.engine or unknown}"
             + (f" {args.engine_version}" if getattr(args, "engine_version", None) else "")
-            + f" | 量化 {args.quant or '未知'} | KV {normalize_kv_cache(args.kv_cache) or '未知'}"
+            + f" | {T('量化', 'quant')} {args.quant or unknown} | KV {normalize_kv_cache(args.kv_cache) or unknown}"
             + f" | MTP {describe_mtp(args)}",
             file=sys.stderr,
         )
@@ -4989,7 +5287,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
 
     if not results:
-        print(_c("✗ 所有上下文档位均未能完成测速，请检查服务端上下文上限设置。", "1;31"), file=sys.stderr)
+        print(_c(T("✗ 所有上下文档位均未能完成测速，请检查服务端上下文上限设置。",
+                   "✗ No context tier finished. Check the server's context limit settings."), "1;31"), file=sys.stderr)
         return 1
 
     saw_drafts = infer_mtp_from_results(results)
@@ -4999,15 +5298,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.mtp = "true"
         _detected_from(args)["mtp"] = "timings"
         _detected_from(args).pop("drafter", None)
-        print(_c("! 推理服务报告未开启草稿器，但实测返回了草稿统计，已按实测记为「开启 MTP / 推测解码」。", "33"), file=sys.stderr)
+        print(_c(T("! 推理服务报告未开启草稿器，但实测返回了草稿统计，已按实测记为「开启 MTP / 推测解码」。",
+                   "! The server said no drafter is on, but the runs returned draft stats, so MTP / speculative decoding is recorded as on."), "33"), file=sys.stderr)
     elif args.mtp is None and saw_drafts:
         args.mtp = "true"
         _detected_from(args)["mtp"] = "timings"
-        print("▸ 推理服务返回了 MTP / 推测解码草稿统计，已自动记为「开启 MTP」。", file=sys.stderr)
+        print(T("▸ 推理服务返回了 MTP / 推测解码草稿统计，已自动记为「开启 MTP」。",
+                "▸ The server returned MTP / speculative decoding stats, so MTP is recorded as on."), file=sys.stderr)
     if args.mtp is None and (args.engine or "").lower() in MTP_SENSITIVE_ENGINES:
         print(
-            _c(f"! {args.engine} 的 MTP 开关对成绩影响很大，但本次未能确认是否开启；"
-               f"建议加 --mtp true/false 重新上传，否则天梯图无法与同配置成绩对比。", "33"),
+            _c(T(f"! {args.engine} 的 MTP 开关对成绩影响很大，但本次未能确认是否开启；"
+                 f"建议加 --mtp true/false 重新上传，否则天梯图无法与同配置成绩对比。",
+                 f"! MTP strongly affects {args.engine} results, but it could not be confirmed this time. "
+                 f"Re-run with --mtp true/false, otherwise the result cannot be compared with the same setup."), "33"),
             file=sys.stderr,
         )
 
@@ -5052,40 +5355,45 @@ def main(argv: Optional[List[str]] = None) -> int:
     # In interactive mode (not dry-run / not --yes), allow optional nickname & tuning note before final JSON review
     if interactive and not args.dry_run and not args.yes and not nickname and not note:
         flush_pending_input()
-        in_nick = clean_public_text(_ask("天梯图公开署名（选填，≤20字，直接回车保持匿名）"), 20)
+        in_nick = clean_public_text(_ask(T("天梯图公开署名（选填，≤20字，直接回车保持匿名）",
+                                           "Public name on the leaderboard (optional, ≤20 chars, Enter = anonymous)")), 20)
         if in_nick:
             payload["nickname"] = in_nick
-        in_note = clean_public_text(_ask("一句话调优备注（选填，≤120字，方便同卡抄作业，直接回车跳过）"), 120)
+        in_note = clean_public_text(_ask(T("一句话调优备注（选填，≤120字，方便同卡抄作业，直接回车跳过）",
+                                           "One-line tuning note (optional, ≤120 chars, helps others with the same card; Enter to skip)")), 120)
         if in_note:
             payload["note"] = in_note
 
-    print("\n--- 即将上传的完整明文 JSON（零个人隐私，请核对） ---")
+    print(T("\n--- 即将上传的完整明文 JSON（零个人隐私，请核对） ---", "\n--- Full plain JSON to be uploaded (no personal data, please review) ---"))
     print(json.dumps(payload, indent=2, ensure_ascii=False))
 
     saved_path = save_pending_payload(payload)
 
     if args.dry_run:
-        print(_c("\n✓ 试运行完成（--dry-run 模式，未上传数据）。", "32"), file=sys.stderr)
+        print(_c(T("\n✓ 试运行完成（--dry-run 模式，未上传数据）。", "\n✓ Dry run finished (--dry-run, nothing uploaded)."), "32"), file=sys.stderr)
         if saved_path:
-            print(f"  成绩已保存到 {saved_path}，之后可用 --resubmit \"{saved_path}\" 上传。", file=sys.stderr)
+            print(T(f"  成绩已保存到 {saved_path}，之后可用 --resubmit \"{saved_path}\" 上传。",
+                    f"  Result saved to {saved_path}; upload it later with --resubmit \"{saved_path}\"."), file=sys.stderr)
         return 0
 
     if not args.yes:
         if not interactive:
-            print("未传入 --yes，跳过上传（如需自动上传请加 --yes）。", file=sys.stderr)
+            print(T("未传入 --yes，跳过上传（如需自动上传请加 --yes）。", "No --yes given, skipping upload (add --yes to upload automatically)."), file=sys.stderr)
             if saved_path:
-                print(f"成绩已保存到 {saved_path}，之后可用 --resubmit 上传。", file=sys.stderr)
+                print(T(f"成绩已保存到 {saved_path}，之后可用 --resubmit 上传。", f"Result saved to {saved_path}; upload it later with --resubmit."), file=sys.stderr)
             return 0
         flush_pending_input()
         try:
-            ans = input("\n确认将这份实测成绩上传至 itbanana.com 速度天梯图？[Y/n，直接回车立即上榜]：").strip().lower()
+            ans = input(T("\n确认将这份实测成绩上传至 itbanana.com 速度天梯图？[Y/n，直接回车立即上榜]：",
+                          "\nUpload this result to the itbanana.com speed leaderboard? [Y/n, Enter = upload]: ")).strip().lower()
         except (EOFError, KeyboardInterrupt):
-            print("\n已取消上传，本次测速成绩仅保留在本地。", file=sys.stderr)
+            print(T("\n已取消上传，本次测速成绩仅保留在本地。", "\nUpload cancelled; the result stays on this machine."), file=sys.stderr)
             return 0
         if ans and ans not in ("y", "yes"):
-            print("已取消上传，本次测速成绩仅保留在本地。", file=sys.stderr)
+            print(T("已取消上传，本次测速成绩仅保留在本地。", "Upload cancelled; the result stays on this machine."), file=sys.stderr)
             if saved_path:
-                print(f"  （已保存到 {saved_path}，改主意了可用 --resubmit 上传）", file=sys.stderr)
+                print(T(f"  （已保存到 {saved_path}，改主意了可用 --resubmit 上传）",
+                        f"  (saved to {saved_path}; upload it later with --resubmit if you change your mind)"), file=sys.stderr)
             return 0
 
     return upload_payload(payload, args.submit_url, args.stats_url, saved_path)
@@ -5098,9 +5406,11 @@ def upload_payload(
     saved_path: Optional[str] = None,
 ) -> int:
     """Upload a finished payload, then show the ranking card. Shared by normal runs and --resubmit."""
-    print("\n▸ 正在将实测成绩刻入 itbanana.com 速度天梯图...", file=sys.stderr)
+    print(T("\n▸ 正在将实测成绩刻入 itbanana.com 速度天梯图...", "\n▸ Uploading the result to the itbanana.com speed leaderboard..."), file=sys.stderr)
     retry_hint = (
-        f"\n  成绩已保存在 {saved_path}，网络恢复后运行：python speedtest.py --resubmit" if saved_path else ""
+        T(f"\n  成绩已保存在 {saved_path}，网络恢复后运行：python speedtest.py --resubmit",
+          f"\n  The result is saved in {saved_path}; when the network is back, run: python speedtest.py --resubmit")
+        if saved_path else ""
     )
     try:
         resp = http_json(submit_url, payload=payload, timeout=30.0)
@@ -5110,10 +5420,10 @@ def upload_payload(
             detail = json.loads(detail).get("error") or detail
         except Exception:
             pass
-        print(_c(f"\n✗ 上传失败（HTTP {e.code}）：{detail}", "1;31") + (retry_hint if e.code in (429, 500, 502, 503, 504) else ""), file=sys.stderr)
+        print(_c(T(f"\n✗ 上传失败（HTTP {e.code}）：{detail}", f"\n✗ Upload failed (HTTP {e.code}): {detail}"), "1;31") + (retry_hint if e.code in (429, 500, 502, 503, 504) else ""), file=sys.stderr)
         return 1
     except Exception as e:
-        print(_c(f"\n✗ 上传失败：{e}", "1;31") + retry_hint, file=sys.stderr)
+        print(_c(T(f"\n✗ 上传失败：{e}", f"\n✗ Upload failed: {e}"), "1;31") + retry_hint, file=sys.stderr)
         return 1
 
     mark_uploaded(saved_path)
@@ -5136,18 +5446,19 @@ def upload_payload(
 def resubmit(target: str, submit_url: str, stats_url: Optional[str]) -> int:
     path = find_latest_pending() if target == "latest" else os.path.expanduser(target)
     if not path or not os.path.isfile(path):
-        print(_c("✗ 没有找到待上传的成绩文件。", "1;31") + f"（保存目录：{get_results_dir()}）", file=sys.stderr)
+        print(_c(T("✗ 没有找到待上传的成绩文件。", "✗ No saved result waiting for upload."), "1;31")
+              + T(f"（保存目录：{get_results_dir()}）", f" (results folder: {get_results_dir()})"), file=sys.stderr)
         return 1
     try:
         with open(path, "r", encoding="utf-8") as f:
             payload = json.load(f)
     except (OSError, ValueError) as e:
-        print(_c(f"✗ 读取成绩文件失败：{e}", "1;31"), file=sys.stderr)
+        print(_c(T(f"✗ 读取成绩文件失败：{e}", f"✗ Could not read the result file: {e}"), "1;31"), file=sys.stderr)
         return 1
     if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
-        print(_c("✗ 这不是 llm-speedtest 保存的成绩文件。", "1;31"), file=sys.stderr)
+        print(_c(T("✗ 这不是 llm-speedtest 保存的成绩文件。", "✗ This is not a result file saved by llm-speedtest."), "1;31"), file=sys.stderr)
         return 1
-    print(f"▸ 重新上传 {path}", file=sys.stderr)
+    print(f"▸ {T('重新上传', 'Re-uploading')} {path}", file=sys.stderr)
     return upload_payload(payload, submit_url, stats_url, saved_path=path)
 
 
@@ -5157,7 +5468,7 @@ def cli(argv: Optional[List[str]] = None) -> int:
     try:
         return main(argv)
     except KeyboardInterrupt:
-        print(_c("\n已中断测速（Ctrl+C），本次未上传任何数据。", "33"), file=sys.stderr)
+        print(_c(T("\n已中断测速（Ctrl+C），本次未上传任何数据。", "\nBenchmark interrupted (Ctrl+C); nothing was uploaded."), "33"), file=sys.stderr)
         return 130
     except TimingInvalidError as e:
         print(_c(f"\n✗ {e}", "1;31"), file=sys.stderr)
@@ -5171,8 +5482,10 @@ def cli(argv: Optional[List[str]] = None) -> int:
             detail = ""
         detail = re.sub(r"\s+", " ", detail)[:300]
         print(
-            _c(f"\n✗ 推理服务返回错误 HTTP {e.code}{('：' + detail) if detail else ''}", "1;31")
-            + "\n  请确认模型已正确加载、上下文上限足够，或查看推理服务自身的日志。",
+            _c(T(f"\n✗ 推理服务返回错误 HTTP {e.code}{('：' + detail) if detail else ''}",
+                 f"\n✗ The inference server returned HTTP {e.code}{(': ' + detail) if detail else ''}"), "1;31")
+            + T("\n  请确认模型已正确加载、上下文上限足够，或查看推理服务自身的日志。",
+                "\n  Make sure the model is loaded and the context limit is large enough, or check the server's own logs."),
             file=sys.stderr,
         )
         return 1
@@ -5181,8 +5494,9 @@ def cli(argv: Optional[List[str]] = None) -> int:
             raise
         reason = getattr(e, "reason", None) or e
         print(
-            _c(f"\n✗ 连接推理服务失败或请求超时：{reason}", "1;31")
-            + "\n  请确认推理服务仍在运行；长上下文档位耗时较久，显存/内存不足时服务也可能中途退出。",
+            _c(T(f"\n✗ 连接推理服务失败或请求超时：{reason}", f"\n✗ Could not reach the inference server or the request timed out: {reason}"), "1;31")
+            + T("\n  请确认推理服务仍在运行；长上下文档位耗时较久，显存/内存不足时服务也可能中途退出。",
+                "\n  Make sure the server is still running; long-context tiers take a while, and the server may exit when VRAM / RAM runs out."),
             file=sys.stderr,
         )
         return 1
@@ -5190,8 +5504,9 @@ def cli(argv: Optional[List[str]] = None) -> int:
         if debug:
             raise
         print(
-            _c(f"\n✗ 出现意外错误：{type(e).__name__}: {e}", "1;31")
-            + "\n  如需反馈，请设置环境变量 LLM_SPEEDTEST_DEBUG=1 重新运行以获取完整报错信息。",
+            _c(T(f"\n✗ 出现意外错误：{type(e).__name__}: {e}", f"\n✗ Unexpected error: {type(e).__name__}: {e}"), "1;31")
+            + T("\n  如需反馈，请设置环境变量 LLM_SPEEDTEST_DEBUG=1 重新运行以获取完整报错信息。",
+                "\n  To report it, re-run with the environment variable LLM_SPEEDTEST_DEBUG=1 for the full traceback."),
             file=sys.stderr,
         )
         return 1

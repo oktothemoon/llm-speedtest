@@ -73,7 +73,9 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 
 </details>
 
-运行后直接进入中文终端引导，适合本机或 SSH 终端：自动识别本机硬件、扫描端口与模型（如服务设置了 API Key 会直接引导输入）→ 自动跑 `1k / 32k / 64k / 128k / 256k` 测速 → 查看成绩单与明文 JSON → 选填署名/调优备注 → 确认上传并生成专属上榜战绩卡片与天梯直达链接。
+首次运行会先询问界面语言（`1` 简体中文 / `2` English，直接回车 = 系统语言），选择会被记住，之后可用 `--lang zh` / `--lang en` 切换。
+
+随后进入终端引导，适合本机或 SSH 终端：自动识别本机硬件、扫描端口与模型（如服务设置了 API Key 会直接引导输入）→ 自动跑 `1k / 32k / 64k / 128k / 256k` 测速 → 查看成绩单与明文 JSON → 选填署名/调优备注 → 确认上传并生成专属上榜战绩卡片与天梯直达链接。
 
 > 💡 **本机暂时没有运行中的模型？** 工具会在退出前给出 [配置选择器](https://itbanana.com/llm-hardware) 链接，先看预估速度，装好模型后再运行即可实测上榜。（只打印链接，不发送任何数据；本机终端可按回车直接在浏览器打开，SSH 与 `--non-interactive` 下只打印不询问。）
 
@@ -92,6 +94,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 | `--name` / `--note` | 选填：天梯图公开署名（≤20 字）与一句话调优备注（≤120 字），不填默认匿名 |
 | `--anonymous` / `--client-id ID` | 不附带本地随机匿名 `client_id` / 手动指定 `client_id`（换新机时可沿用旧记录） |
 | `--ram-type` / `--ram-channels` | 内存代数（`DDR4`/`DDR5` 等）与通道数 |
+| `--lang zh` / `--lang en` | 界面语言（简体中文 / English），会记住本次选择；也可用环境变量 `LLM_SPEEDTEST_LANG`。不填时首次交互运行会询问，默认系统语言 |
 | `--detect-only` | 仅打印本机自动识别的硬件规格并退出 |
 | `--dry-run` / `--non-interactive` / `--yes` | 仅测不传 / 关闭交互向导 / 免确认直接上传 |
 | `--resubmit [文件]` | 重新上传之前保存的成绩（每次测完都会自动保存到 `~/.config/llm-speedtest/results/`（Windows 为 `%APPDATA%\llm-speedtest\results\`），上传失败或暂不上传时可稍后补传；不填文件则取最近一次未上传成功的成绩） |

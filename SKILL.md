@@ -1,5 +1,7 @@
 # llm-speedtest — AI Agent 操作指南（SKILL）
 
+> **English-speaking users:** the steps below are written in Chinese; follow them as-is and add `--lang en` to every `speedtest.py` command so all terminal output and prompts are in English. Report results to the user in English.
+
 如果你是用户的 AI Agent（如 Claude Code、Codex、Cursor、OpenClaw、Antigravity 等），用户把本仓库交给你跑本地大模型测速，请按以下 4 步执行（支持 Windows / macOS / Linux；Windows 上请将 `python3` 替换为 `python`）：
 
 > **本机测速原则**：本工具仅支持在运行推理服务的**本机**测速（仅允许 `127.0.0.1` / `localhost`），不支持跨局域网远端测速。如果用户的推理服务运行在另一台服务器上，请先通过 SSH 登录到该服务器后再运行 `speedtest.py`。
@@ -19,6 +21,7 @@
 - `--ram-type` / `--ram-channels`：如 `DDR4`、`DDR5` 和通道数（若已知）
 - `--fit`：`gpu`（全放显存）或 `hybrid`（显存 + 内存）
 - `--name` / `--note`（完全可选）：若用户想在 [速度天梯图（itbanana.com/llm-speed）](https://itbanana.com/llm-speed) 上署名或留下调优参数备注，可传入自定义昵称（≤20 字）与调优说明（≤120 字，勿包含网址或个人信息）；用户未提供则留空保持匿名。
+- `--lang`（建议传）：界面语言。用户用英文和你交流时传 `--lang en`，用中文时传 `--lang zh`，这样终端输出与提示都是用户的语言；向用户转述结果时也用用户的语言。
 - `--anonymous` / `--client-id`（可选）：默认会自动附带本地随机匿名 `client_id`（保存在 `~/.config/llm-speedtest/client_id`，不含任何机器或个人隐私），便于日后升级硬件关联历史成绩；若用户希望完全不附带，可加 `--anonymous`。
 
 ## 第 2 步：先跑一次 `--non-interactive --dry-run`（仅本地测速，不上传）
@@ -33,6 +36,7 @@ python3 speedtest.py \
   --ram-type DDR4 \
   --ram-channels 2 \
   --fit hybrid \
+  --lang zh \
   --non-interactive \
   --dry-run
 ```

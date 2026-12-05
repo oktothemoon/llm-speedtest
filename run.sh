@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # llm-speedtest 一键启动脚本（macOS / Linux）
-# 无需预先安装 Git；自动检测 Python 3.9+，缺失时提供中文指引或一键安装。
+# 无需预先安装 Git；自动检测 Python 3.9+，缺失时提供指引或一键安装。
+# 首次运行会询问界面语言（1 简体中文 / 2 English，直接回车 = 系统语言），选择会被记住。
 # 用法:
 #   curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.sh | bash
 # 可选环境变量:
 #   LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   LLM_SPEEDTEST_DIR       本地安装目录（默认 ~/llm-speedtest）
+#   LLM_SPEEDTEST_LANG      界面语言 zh / en（设置后不再询问）
 
 set -euo pipefail
 
@@ -33,6 +35,89 @@ err()   { printf '\033[31m[llm-speedtest]\033[0m %s\n' "$*" >&2; }
 
 has_tty() {
   [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null
+}
+
+# 界面语言：zh / en。t "中文" "English" 按当前语言输出其中一个
+UI_LANG=""
+t() { if [ "$UI_LANG" = "en" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+
+lang_norm() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    zh*|cn|chinese) echo zh ;;
+    en*|english) echo en ;;
+    *) echo "" ;;
+  esac
+}
+
+detect_system_lang() {
+  local v
+  for v in "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}" "${LANGUAGE:-}"; do
+    case "$v" in zh*|ZH*) echo zh; return ;; esac
+  done
+  # macOS 终端的 LANG 常是 en_US，即使系统界面是中文；以系统首选语言为准
+  if [ "$OS_NAME" = "Darwin" ] && defaults read -g AppleLanguages 2>/dev/null | sed -n '2p' | grep -Eqi '^[[:space:]]*"?zh'; then
+    echo zh
+    return
+  fi
+  echo en
+}
+
+ask_lang() {
+  local def="$1" num name reply i
+  if [ "$def" = "en" ]; then num=2; name="English"; else num=1; name="简体中文"; fi
+  {
+    echo ""
+    echo "请选择语言 / Select language:"
+    echo "  1) 简体中文"
+    echo "  2) English"
+  } >/dev/tty
+  for i in 1 2 3; do
+    printf '直接回车 = %s / Press Enter for %s [%s]: ' "$name" "$name" "$num" >/dev/tty
+    if ! read -r reply </dev/tty; then
+      echo "$def"
+      return
+    fi
+    reply="$(printf '%s' "$reply" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "$reply" in
+      "") echo "$def"; return ;;
+      1|zh*|cn) echo zh; return ;;
+      2|en*) echo en; return ;;
+    esac
+    echo "请输入 1 或 2 / Please enter 1 or 2." >/dev/tty
+  done
+  echo "$def"
+}
+
+# 语言按顺序决定：--lang 参数 → LLM_SPEEDTEST_LANG → 上次保存的选择 → 询问（默认系统语言）。
+# 结果通过 LLM_SPEEDTEST_LANG 传给 speedtest.py，避免问两次；保存位置与 speedtest.py 相同。
+choose_lang() {
+  local arg prev="" want="" noask=0
+  for arg in "$@"; do
+    [ "$prev" = "--lang" ] && want="$arg"
+    case "$arg" in
+      --lang=*) want="${arg#--lang=}" ;;
+      --non-interactive|--yes|-y|--detect-only) noask=1 ;;
+    esac
+    prev="$arg"
+  done
+  local lang_file="${XDG_CONFIG_HOME:-$HOME/.config}/llm-speedtest/lang"
+  UI_LANG="$(lang_norm "$want")"
+  [ -n "$UI_LANG" ] || UI_LANG="$(lang_norm "${LLM_SPEEDTEST_LANG:-}")"
+  if [ -z "$UI_LANG" ] && [ -f "$lang_file" ]; then
+    UI_LANG="$(lang_norm "$(head -n 1 "$lang_file" 2>/dev/null || true)")"
+  fi
+  if [ -z "$UI_LANG" ]; then
+    local def
+    def="$(detect_system_lang)"
+    UI_LANG="$def"
+    if [ "$noask" -eq 0 ] && has_tty; then
+      UI_LANG="$(ask_lang "$def")"
+      if mkdir -p "$(dirname "$lang_file")" 2>/dev/null; then
+        printf '%s\n' "$UI_LANG" >"$lang_file" 2>/dev/null || true
+      fi
+    fi
+  fi
+  export LLM_SPEEDTEST_LANG="$UI_LANG"
 }
 
 ask_yes_no() {
@@ -123,38 +208,38 @@ find_python() {
 guide_and_install_python() {
   echo ""
   if [ -n "$FOUND_OLD_PYTHON" ]; then
-    warn "检测到当前 Python 版本过低：$FOUND_OLD_PYTHON（本工具需要 Python 3.9 及以上版本）。"
+    warn "$(t "检测到当前 Python 版本过低：$FOUND_OLD_PYTHON（本工具需要 Python 3.9 及以上版本）。" "Python is too old: $FOUND_OLD_PYTHON (this tool needs Python 3.9 or newer).")"
   else
-    warn "未检测到可用的 Python 3.9+ 环境（本工具基于纯 Python 标准库，无需额外第三方依赖）。"
+    warn "$(t "未检测到可用的 Python 3.9+ 环境（本工具基于纯 Python 标准库，无需额外第三方依赖）。" "No Python 3.9+ found (this tool only uses the Python standard library, no other dependencies).")"
   fi
   echo ""
 
   if [ "$OS_NAME" = "Darwin" ]; then
     if command -v brew >/dev/null 2>&1; then
-      info "检测到本机已安装 Homebrew，可直接安装 Python 3.12："
+      info "$(t "检测到本机已安装 Homebrew，可直接安装 Python 3.12：" "Homebrew is installed, so Python 3.12 can be installed with:")"
       echo "  brew install python@3.12"
       echo ""
-      if ask_yes_no "是否现在通过 Homebrew 自动安装 Python 3.12？" "Y"; then
+      if ask_yes_no "$(t "是否现在通过 Homebrew 自动安装 Python 3.12？" "Install Python 3.12 with Homebrew now?")" "Y"; then
         brew install python@3.12 || true
         if find_python; then
-          ok "Python 安装成功：$PYTHON_BIN"
+          ok "$(t "Python 安装成功：" "Python installed: ")$PYTHON_BIN"
           return 0
         fi
       fi
     else
-      info "macOS 安装 Python 3.9+（任选其一）："
-      echo "  1. 推荐：前往官网下载 macOS 安装包，双击一路下一步即可："
+      info "$(t "macOS 安装 Python 3.9+（任选其一）：" "Install Python 3.9+ on macOS (either option):")"
+      echo "  $(t "1. 推荐：前往官网下载 macOS 安装包，双击一路下一步即可：" "1. Recommended: download the macOS installer from python.org and click through it:")"
       echo "     https://www.python.org/downloads/macos/"
-      echo "  2. 或在终端运行以下命令安装 Apple 命令行工具（自带 Python 3.9+）："
+      echo "  $(t "2. 或在终端运行以下命令安装 Apple 命令行工具（自带 Python 3.9+）：" "2. Or install Apple's Command Line Tools (includes Python 3.9+) with:")"
       echo "     xcode-select --install"
       echo ""
-      if ! is_macos_clt_installed && ask_yes_no "是否现在触发 xcode-select --install 弹窗？" "N"; then
+      if ! is_macos_clt_installed && ask_yes_no "$(t "是否现在触发 xcode-select --install 弹窗？" "Open the xcode-select --install dialog now?")" "N"; then
         xcode-select --install || true
-        info "请在弹出的系统窗口中点击「安装」，完成后重新运行本命令即可。"
+        info "$(t "请在弹出的系统窗口中点击「安装」，完成后重新运行本命令即可。" "Click \"Install\" in the system dialog, then run this command again.")"
         exit 1
       fi
     fi
-    info "安装完成后，重新粘贴运行本命令即可开始测速。"
+    info "$(t "安装完成后，重新粘贴运行本命令即可开始测速。" "After installing, run this command again to start the benchmark.")"
     exit 1
   fi
 
@@ -180,26 +265,26 @@ guide_and_install_python() {
   fi
 
   if [ -n "$install_cmd" ]; then
-    info "检测到系统包管理器，可通过以下命令安装 Python 3："
+    info "$(t "检测到系统包管理器，可通过以下命令安装 Python 3：" "Python 3 can be installed with your package manager:")"
     echo "  $install_cmd"
     echo ""
-    if ask_yes_no "是否现在自动执行上述命令安装 Python 3？" "Y"; then
+    if ask_yes_no "$(t "是否现在自动执行上述命令安装 Python 3？" "Run this command now to install Python 3?")" "Y"; then
       if bash -c "$install_cmd"; then
         if find_python; then
-          ok "Python 安装成功：$PYTHON_BIN"
+          ok "$(t "Python 安装成功：" "Python installed: ")$PYTHON_BIN"
           return 0
         fi
-        warn "系统默认仓库安装的 Python 版本仍低于 3.9。"
+        warn "$(t "系统默认仓库安装的 Python 版本仍低于 3.9。" "The Python from your system repositories is still older than 3.9.")"
       else
-        warn "自动安装未能完成。"
+        warn "$(t "自动安装未能完成。" "Automatic installation did not finish.")"
       fi
     fi
   fi
 
   echo ""
-  info "请手动安装 Python 3.9+ 后重新运行本命令："
-  echo "  - 官网下载：https://www.python.org/downloads/"
-  echo "  - 或使用 uv 快速获取：curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12"
+  info "$(t "请手动安装 Python 3.9+ 后重新运行本命令：" "Please install Python 3.9+ manually, then run this command again:")"
+  echo "  - $(t "官网下载：" "Download: ")https://www.python.org/downloads/"
+  echo "  - $(t "或使用 uv 快速获取：" "Or get it quickly with uv: ")curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12"
   exit 1
 }
 
@@ -219,8 +304,8 @@ download_file() {
       ok_dl=1
     fi
   else
-    err "未找到 curl 或 wget，无法自动下载测速脚本。"
-    echo "请手动访问 https://github.com/oktothemoon/llm-speedtest 下载 speedtest.py。" >&2
+    err "$(t "未找到 curl 或 wget，无法自动下载测速脚本。" "Neither curl nor wget found, cannot download the script.")"
+    echo "$(t "请手动访问 https://github.com/oktothemoon/llm-speedtest 下载 speedtest.py。" "Please download speedtest.py from https://github.com/oktothemoon/llm-speedtest manually.")" >&2
     exit 1
   fi
 
@@ -242,26 +327,26 @@ sync_files() {
   fi
 
   if [ -d "$INSTALL_DIR/.git" ] && [ -n "$git_bin" ]; then
-    info "检测到本地 Git 仓库（$INSTALL_DIR），正在更新..."
+    info "$(t "检测到本地 Git 仓库（$INSTALL_DIR），正在更新..." "Found a local Git checkout ($INSTALL_DIR), updating...")"
     if "$git_bin" -C "$INSTALL_DIR" pull --ff-only >/dev/null 2>&1; then
       if [ -f "$INSTALL_DIR/speedtest.py" ]; then
-        ok "已通过 Git 更新到最新版本。"
+        ok "$(t "已通过 Git 更新到最新版本。" "Updated to the latest version with Git.")"
         return 0
       fi
     else
       if [ -f "$INSTALL_DIR/speedtest.py" ]; then
-        warn "Git 自动更新未完成（可能网络异常或存在本地修改），将继续使用本地文件。"
+        warn "$(t "Git 自动更新未完成（可能网络异常或存在本地修改），将继续使用本地文件。" "Git update did not finish (network problem or local changes); using the local files.")"
         return 0
       fi
     fi
   fi
 
-  info "正在下载最新测速脚本到 $INSTALL_DIR ..."
+  info "$(t "正在下载最新测速脚本到 $INSTALL_DIR ..." "Downloading the latest script to $INSTALL_DIR ...")"
   # 只有 speedtest.py 是必需的；ui.py 是网页界面（仅 --ui 用到），从同一个源顺带下载，失败不影响测速
   local base="" host="" downloaded=0
   for base in "${BASE_URLS[@]}"; do
     host="${base#https://}"; host="${host#http://}"; host="${host%%/*}"
-    info "尝试下载源：$host"
+    info "$(t "尝试下载源：" "Trying mirror: ")$host"
     if download_file "$base/speedtest.py" "$INSTALL_DIR/speedtest.py.new"; then
       mv -f "$INSTALL_DIR/speedtest.py.new" "$INSTALL_DIR/speedtest.py"
       if download_file "$base/ui.py" "$INSTALL_DIR/ui.py.new" 2>/dev/null; then
@@ -274,26 +359,28 @@ sync_files() {
       break
     fi
     rm -f "$INSTALL_DIR/speedtest.py.new"
-    warn "$host 连接失败，换下一个下载源..."
+    warn "$host $(t "连接失败，换下一个下载源..." "failed, trying the next mirror...")"
   done
   if [ "$downloaded" -ne 1 ]; then
     if [ -f "$INSTALL_DIR/speedtest.py" ]; then
-      warn "所有下载源都连接失败，将继续使用本地已有版本。"
+      warn "$(t "所有下载源都连接失败，将继续使用本地已有版本。" "All mirrors failed; using the version already on disk.")"
       return 0
     fi
-    err "所有下载源都连接失败（GitHub raw 和 jsDelivr 都连不上）。"
+    err "$(t "所有下载源都连接失败（GitHub raw 和 jsDelivr 都连不上）。" "All mirrors failed (neither GitHub raw nor jsDelivr is reachable).")"
     echo "" >&2
-    echo "这通常是临时的网络波动，请过一两分钟后重新运行同一条命令。" >&2
-    echo "如果多次重试仍然失败：" >&2
-    echo "  1. 检查网络或代理设置" >&2
-    echo "  2. 或用浏览器打开 https://github.com/oktothemoon/llm-speedtest ，点 Code → Download ZIP，解压后运行 python3 speedtest.py" >&2
+    echo "$(t "这通常是临时的网络波动，请过一两分钟后重新运行同一条命令。" "This is usually a temporary network issue; run the same command again in a minute or two.")" >&2
+    echo "$(t "如果多次重试仍然失败：" "If it keeps failing:")" >&2
+    echo "  $(t "1. 检查网络或代理设置" "1. Check your network or proxy settings")" >&2
+    echo "  $(t "2. 或用浏览器打开 https://github.com/oktothemoon/llm-speedtest ，点 Code → Download ZIP，解压后运行 python3 speedtest.py" "2. Or open https://github.com/oktothemoon/llm-speedtest in a browser, click Code → Download ZIP, unzip it and run python3 speedtest.py")" >&2
     exit 1
   fi
   chmod +x "$INSTALL_DIR/speedtest.py" 2>/dev/null || true
-  ok "脚本已就绪。"
+  ok "$(t "脚本已就绪。" "Script is ready.")"
 }
 
 main() {
+  choose_lang "$@"
+
   if ! find_python; then
     guide_and_install_python
   fi

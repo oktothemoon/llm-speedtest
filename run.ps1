@@ -1,11 +1,13 @@
 #Requires -Version 5.1
 # llm-speedtest 一键启动脚本（Windows PowerShell）
-# 无需预先安装 Git；自动检测 Python 3.9+（避开微软商店空壳），缺失时提供中文指引或 winget 自动安装。
+# 无需预先安装 Git；自动检测 Python 3.9+（避开微软商店空壳），缺失时提供指引或 winget 自动安装。
+# 首次运行会询问界面语言（1 简体中文 / 2 English，直接回车 = 系统语言），选择会被记住。
 # 用法:
 #   irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex
 # 可选环境变量:
 #   $env:LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   $env:LLM_SPEEDTEST_DIR       本地安装目录（默认 $HOME\llm-speedtest）
+#   $env:LLM_SPEEDTEST_LANG      界面语言 zh / en（设置后不再询问）
 
 function Invoke-LlmSpeedtest {
     param(
@@ -46,6 +48,69 @@ function Invoke-LlmSpeedtest {
     function Write-Ok([string]$Msg)   { Write-Host "[llm-speedtest] $Msg" -ForegroundColor Green }
     function Write-Warn([string]$Msg) { Write-Host "[llm-speedtest] $Msg" -ForegroundColor Yellow }
     function Write-Err([string]$Msg)  { Write-Host "[llm-speedtest] $Msg" -ForegroundColor Red }
+
+    # --- 界面语言：--lang 参数 → LLM_SPEEDTEST_LANG → 上次保存的选择 → 询问（默认系统语言） ---
+    # 结果通过 LLM_SPEEDTEST_LANG 传给 speedtest.py，避免问两次；保存位置与 speedtest.py 相同。
+    function Get-NormLang([string]$Value) {
+        if (-not $Value) { return $null }
+        $s = $Value.Trim().ToLower()
+        if ($s.StartsWith("zh") -or $s -in @("cn", "chinese")) { return "zh" }
+        if ($s.StartsWith("en") -or $s -eq "english") { return "en" }
+        return $null
+    }
+
+    $script:UiLang = "zh"
+    function Tr([string]$Zh, [string]$En) {
+        if ($script:UiLang -eq "en") { return $En }
+        return $Zh
+    }
+
+    $langWanted = $null
+    $noAsk = $false
+    for ($i = 0; $i -lt $ForwardArgs.Count; $i++) {
+        $a = $ForwardArgs[$i]
+        if ($a -eq "--lang" -and $i + 1 -lt $ForwardArgs.Count) { $langWanted = $ForwardArgs[$i + 1] }
+        elseif ($a -like "--lang=*") { $langWanted = $a.Substring(7) }
+        elseif ($a -in @("--non-interactive", "--yes", "-y", "--detect-only")) { $noAsk = $true }
+    }
+    $langBase = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME ".config" }
+    $langFile = Join-Path (Join-Path $langBase "llm-speedtest") "lang"
+    $chosen = Get-NormLang $langWanted
+    if (-not $chosen) { $chosen = Get-NormLang $env:LLM_SPEEDTEST_LANG }
+    if (-not $chosen -and (Test-Path $langFile)) {
+        try { $chosen = Get-NormLang ((Get-Content $langFile -TotalCount 1 -ErrorAction Stop) | Out-String) } catch {}
+    }
+    if (-not $chosen) {
+        $sysLang = "en"
+        try { if ((Get-UICulture).Name.ToLower().StartsWith("zh")) { $sysLang = "zh" } } catch {}
+        $chosen = $sysLang
+        $canAsk = $false
+        try { $canAsk = -not [Console]::IsInputRedirected } catch {}
+        if (-not $noAsk -and $canAsk) {
+            $defNum = if ($sysLang -eq "en") { "2" } else { "1" }
+            $defName = if ($sysLang -eq "en") { "English" } else { "简体中文" }
+            Write-Host ""
+            Write-Host "请选择语言 / Select language:"
+            Write-Host "  1) 简体中文"
+            Write-Host "  2) English"
+            for ($try = 0; $try -lt 3; $try++) {
+                $ans = ""
+                try { $ans = Read-Host "直接回车 = $defName / Press Enter for $defName [$defNum]" } catch { break }
+                $ans = "$ans".Trim().ToLower()
+                if ($ans -eq "") { break }
+                if ($ans -eq "1") { $chosen = "zh"; break }
+                if ($ans -eq "2") { $chosen = "en"; break }
+                $picked = Get-NormLang $ans
+                if ($picked) { $chosen = $picked; break }
+                Write-Host "请输入 1 或 2 / Please enter 1 or 2."
+            }
+            try {
+                New-Item -ItemType Directory -Path (Split-Path $langFile) -Force | Out-Null
+                Set-Content -Path $langFile -Value $chosen -Encoding ASCII
+            } catch {}
+        }
+    }
+    $script:UiLang = $chosen
 
     $script:FoundOldPython = $null
 
@@ -122,10 +187,10 @@ function Invoke-LlmSpeedtest {
 
     function Show-ManualPythonGuide {
         Write-Host ""
-        Write-Info "请按以下步骤安装 Python 3.9+（约 1 分钟）："
-        Write-Host "  1. 打开官方下载页：https://www.python.org/downloads/windows/"
-        Write-Host "  2. 运行安装包时，务必勾选底部的 [Add python.exe to PATH]，再点 Install Now" -ForegroundColor Yellow
-        Write-Host "  3. 安装完成后，重新打开一个 PowerShell 窗口，再次粘贴运行本命令即可。"
+        Write-Info (Tr "请按以下步骤安装 Python 3.9+（约 1 分钟）：" "Install Python 3.9+ like this (about 1 minute):")
+        Write-Host ("  " + (Tr "1. 打开官方下载页：" "1. Open the official download page: ") + "https://www.python.org/downloads/windows/")
+        Write-Host ("  " + (Tr "2. 运行安装包时，务必勾选底部的 [Add python.exe to PATH]，再点 Install Now" "2. In the installer, tick [Add python.exe to PATH] at the bottom, then click Install Now")) -ForegroundColor Yellow
+        Write-Host ("  " + (Tr "3. 安装完成后，重新打开一个 PowerShell 窗口，再次粘贴运行本命令即可。" "3. When done, open a new PowerShell window and run this command again."))
         Write-Host ""
     }
 
@@ -161,34 +226,34 @@ function Invoke-LlmSpeedtest {
     if (-not $py) {
         Write-Host ""
         if ($script:FoundOldPython) {
-            Write-Warn "检测到当前 Python 版本过低：$($script:FoundOldPython)（本工具需要 Python 3.9 及以上版本）。"
+            Write-Warn (Tr "检测到当前 Python 版本过低：$($script:FoundOldPython)（本工具需要 Python 3.9 及以上版本）。" "Python is too old: $($script:FoundOldPython) (this tool needs Python 3.9 or newer).")
         } else {
-            Write-Warn "未检测到可用的 Python 3.9+ 环境（本工具基于纯 Python 标准库，无需额外第三方依赖）。"
+            Write-Warn (Tr "未检测到可用的 Python 3.9+ 环境（本工具基于纯 Python 标准库，无需额外第三方依赖）。" "No Python 3.9+ found (this tool only uses the Python standard library, no other dependencies).")
         }
 
         $winget = Get-Command winget -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($winget) {
             Write-Host ""
-            Write-Info "检测到系统自带 winget，可一键安装官方 Python 3.12（用户级安装，不影响系统）："
+            Write-Info (Tr "检测到系统自带 winget，可一键安装官方 Python 3.12（用户级安装，不影响系统）：" "winget is available and can install the official Python 3.12 for your user only:")
             Write-Host "  winget install -e --id Python.Python.3.12 --scope user"
             Write-Host ""
             $ans = ""
             try {
-                $ans = Read-Host "是否现在使用 winget 自动安装 Python 3.12？[Y/n]"
+                $ans = Read-Host (Tr "是否现在使用 winget 自动安装 Python 3.12？[Y/n]" "Install Python 3.12 with winget now? [Y/n]")
             } catch {
                 $ans = "n"
             }
             if ([string]::IsNullOrWhiteSpace($ans) -or $ans.Trim().ToLower() -in @("y", "yes")) {
-                Write-Info "正在通过 winget 安装 Python 3.12，请稍候..."
+                Write-Info (Tr "正在通过 winget 安装 Python 3.12，请稍候..." "Installing Python 3.12 with winget, please wait...")
                 try {
                     & winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements
                 } catch {}
                 Refresh-SessionPath
                 $py = Find-Python
                 if ($py) {
-                    Write-Ok "Python $($py.Version) 安装成功：$($py.Exe)"
+                    Write-Ok (Tr "Python $($py.Version) 安装成功：$($py.Exe)" "Python $($py.Version) installed: $($py.Exe)")
                 } else {
-                    Write-Warn "winget 安装未生效或需要新终端才能生效。"
+                    Write-Warn (Tr "winget 安装未生效或需要新终端才能生效。" "The winget install did not take effect, or needs a new terminal.")
                     Show-ManualPythonGuide
                     return
                 }
@@ -214,27 +279,27 @@ function Invoke-LlmSpeedtest {
     $syncedByGit = $false
 
     if ((Test-Path $gitDir) -and $gitCmd) {
-        Write-Info "检测到本地 Git 仓库（$InstallDir），正在更新..."
+        Write-Info (Tr "检测到本地 Git 仓库（$InstallDir），正在更新..." "Found a local Git checkout ($InstallDir), updating...")
         try {
             & git -C $InstallDir pull --ff-only 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0 -and (Test-Path $speedtestPath)) {
-                Write-Ok "已通过 Git 更新到最新版本。"
+                Write-Ok (Tr "已通过 Git 更新到最新版本。" "Updated to the latest version with Git.")
                 $syncedByGit = $true
             }
         } catch {}
         if (-not $syncedByGit -and (Test-Path $speedtestPath)) {
-            Write-Warn "Git 自动更新未完成（可能网络异常或存在本地修改），将继续使用本地文件。"
+            Write-Warn (Tr "Git 自动更新未完成（可能网络异常或存在本地修改），将继续使用本地文件。" "Git update did not finish (network problem or local changes); using the local files.")
             $syncedByGit = $true
         }
     }
 
     if (-not $syncedByGit) {
-        Write-Info "正在下载最新测速脚本到 $InstallDir ..."
+        Write-Info (Tr "正在下载最新测速脚本到 $InstallDir ..." "Downloading the latest script to $InstallDir ...")
         # 只有 speedtest.py 是必需的；ui.py 是网页界面（仅 --ui 用到），从同一个源顺带下载，失败不影响测速
         $downloaded = $false
         foreach ($base in $BaseUrls) {
             $srcHost = ([Uri]$base).Host
-            Write-Info "尝试下载源：$srcHost"
+            Write-Info ((Tr "尝试下载源：" "Trying mirror: ") + $srcHost)
             if (Download-FileSafe -Url "$base/speedtest.py" -Dest "$speedtestPath.new") {
                 Move-Item -Path "$speedtestPath.new" -Destination $speedtestPath -Force
                 if (Download-FileSafe -Url "$base/ui.py" -Dest "$uiPath.new") {
@@ -247,27 +312,29 @@ function Invoke-LlmSpeedtest {
                 break
             }
             Remove-Item -Path "$speedtestPath.new" -Force -ErrorAction SilentlyContinue
-            Write-Warn "$srcHost 连接失败，换下一个下载源..."
+            Write-Warn ("$srcHost " + (Tr "连接失败，换下一个下载源..." "failed, trying the next mirror..."))
         }
         if (-not $downloaded) {
             if (Test-Path $speedtestPath) {
-                Write-Warn "所有下载源都连接失败，将继续使用本地已有版本。"
+                Write-Warn (Tr "所有下载源都连接失败，将继续使用本地已有版本。" "All mirrors failed; using the version already on disk.")
             } else {
-                Write-Err "所有下载源都连接失败（GitHub raw 和 jsDelivr 都连不上）。"
+                Write-Err (Tr "所有下载源都连接失败（GitHub raw 和 jsDelivr 都连不上）。" "All mirrors failed (neither GitHub raw nor jsDelivr is reachable).")
                 Write-Host ""
-                Write-Host "这通常是临时的网络波动，请过一两分钟后重新运行同一条命令。" -ForegroundColor Yellow
-                Write-Host "如果多次重试仍然失败："
-                Write-Host "  1. 检查网络或代理设置"
-                Write-Host "  2. 或用浏览器打开 https://github.com/oktothemoon/llm-speedtest ，点 Code → Download ZIP，解压后运行 python speedtest.py"
+                Write-Host (Tr "这通常是临时的网络波动，请过一两分钟后重新运行同一条命令。" "This is usually a temporary network issue; run the same command again in a minute or two.") -ForegroundColor Yellow
+                Write-Host (Tr "如果多次重试仍然失败：" "If it keeps failing:")
+                Write-Host ("  " + (Tr "1. 检查网络或代理设置" "1. Check your network or proxy settings"))
+                Write-Host ("  " + (Tr "2. 或用浏览器打开 https://github.com/oktothemoon/llm-speedtest ，点 Code → Download ZIP，解压后运行 python speedtest.py" "2. Or open https://github.com/oktothemoon/llm-speedtest in a browser, click Code → Download ZIP, unzip it and run python speedtest.py"))
                 return
             }
         } else {
-            Write-Ok "脚本已就绪。"
+            Write-Ok (Tr "脚本已就绪。" "Script is ready.")
         }
     }
 
     # --- 第 3 步：启动测速工具 ---
     Push-Location $InstallDir
+    $prevLangEnv = $env:LLM_SPEEDTEST_LANG
+    $env:LLM_SPEEDTEST_LANG = $script:UiLang
     try {
         $pyArgs = @()
         if ($py.Prefix -and $py.Prefix.Count -gt 0) {
@@ -279,6 +346,7 @@ function Invoke-LlmSpeedtest {
         }
         & $py.Exe @pyArgs
     } finally {
+        $env:LLM_SPEEDTEST_LANG = $prevLangEnv
         Pop-Location
     }
 }
