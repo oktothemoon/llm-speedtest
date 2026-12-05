@@ -2948,6 +2948,18 @@ class LanguageTests(unittest.TestCase):
         m_input, _ = self._main_detect([], tty=True)
         m_input.assert_not_called()
 
+    def test_after_picking_shows_how_to_switch_back_in_the_other_language(self):
+        _, out = self._main_detect([], tty=True)
+        self.assertIn("Selected: English", out)
+        self.assertIn("--lang zh", out)
+        self.assertIn("选错了", out)
+        # a wrong pick is fixed with --lang once, and the fix is remembered
+        self._main_detect(["--lang", "zh"], tty=True)
+        self.assertEqual(speedtest.load_saved_lang(), "zh")
+        m_input, out = self._main_detect([], tty=True)
+        m_input.assert_not_called()
+        self.assertNotIn("Selected", out)
+
     def test_non_interactive_and_lang_flag_do_not_ask(self):
         m_input, _ = self._main_detect(["--non-interactive"], tty=True)
         m_input.assert_not_called()

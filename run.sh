@@ -88,6 +88,25 @@ ask_lang() {
   echo "$def"
 }
 
+# 刚选完语言时提示怎么改回来；提示用"另一种语言"写，选错的人才看得懂。
+lang_switch_hint() {
+  local url="https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.sh"
+  if [ "$UI_LANG" = "en" ]; then
+    echo "✓ Selected: English (remembered)"
+    echo "  选错了？想换成简体中文，请运行：curl -fsSL $url | bash -s -- --lang zh"
+  else
+    echo "✓ 已选择：简体中文（已记住）"
+    echo "  Wrong language? To switch to English, run: curl -fsSL $url | bash -s -- --lang en"
+  fi
+  echo ""
+}
+
+save_lang_file() {
+  if mkdir -p "$(dirname "$1")" 2>/dev/null; then
+    printf '%s\n' "$2" >"$1" 2>/dev/null || true
+  fi
+}
+
 # 语言按顺序决定：--lang 参数 → LLM_SPEEDTEST_LANG → 上次保存的选择 → 询问（默认系统语言）。
 # 结果通过 LLM_SPEEDTEST_LANG 传给 speedtest.py，避免问两次；保存位置与 speedtest.py 相同。
 choose_lang() {
@@ -101,20 +120,25 @@ choose_lang() {
     prev="$arg"
   done
   local lang_file="${XDG_CONFIG_HOME:-$HOME/.config}/llm-speedtest/lang"
+  local saved=""
+  if [ -f "$lang_file" ]; then
+    saved="$(lang_norm "$(head -n 1 "$lang_file" 2>/dev/null || true)")"
+  fi
   UI_LANG="$(lang_norm "$want")"
   [ -n "$UI_LANG" ] || UI_LANG="$(lang_norm "${LLM_SPEEDTEST_LANG:-}")"
-  if [ -z "$UI_LANG" ] && [ -f "$lang_file" ]; then
-    UI_LANG="$(lang_norm "$(head -n 1 "$lang_file" 2>/dev/null || true)")"
-  fi
-  if [ -z "$UI_LANG" ]; then
+  if [ -n "$UI_LANG" ]; then
+    # 参数或环境变量主动指定的语言也记住，这样选错之后改一次就行
+    [ "$UI_LANG" = "$saved" ] || save_lang_file "$lang_file" "$UI_LANG"
+  elif [ -n "$saved" ]; then
+    UI_LANG="$saved"
+  else
     local def
     def="$(detect_system_lang)"
     UI_LANG="$def"
     if [ "$noask" -eq 0 ] && has_tty; then
       UI_LANG="$(ask_lang "$def")"
-      if mkdir -p "$(dirname "$lang_file")" 2>/dev/null; then
-        printf '%s\n' "$UI_LANG" >"$lang_file" 2>/dev/null || true
-      fi
+      save_lang_file "$lang_file" "$UI_LANG"
+      lang_switch_hint >/dev/tty
     fi
   fi
   export LLM_SPEEDTEST_LANG="$UI_LANG"

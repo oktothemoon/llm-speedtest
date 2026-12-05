@@ -7,7 +7,7 @@
 # 可选环境变量:
 #   $env:LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   $env:LLM_SPEEDTEST_DIR       本地安装目录（默认 $HOME\llm-speedtest）
-#   $env:LLM_SPEEDTEST_LANG      界面语言 zh / en（设置后不再询问）
+#   $env:LLM_SPEEDTEST_LANG      界面语言 zh / en（设置后不再询问，并记住这次的选择）
 
 function Invoke-LlmSpeedtest {
     param(
@@ -75,12 +75,24 @@ function Invoke-LlmSpeedtest {
     }
     $langBase = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME ".config" }
     $langFile = Join-Path (Join-Path $langBase "llm-speedtest") "lang"
+    function Save-LangFile([string]$Value) {
+        try {
+            New-Item -ItemType Directory -Path (Split-Path $langFile) -Force | Out-Null
+            Set-Content -Path $langFile -Value $Value -Encoding ASCII
+        } catch {}
+    }
+    $savedLang = $null
+    if (Test-Path $langFile) {
+        try { $savedLang = Get-NormLang ((Get-Content $langFile -TotalCount 1 -ErrorAction Stop) | Out-String) } catch {}
+    }
     $chosen = Get-NormLang $langWanted
     if (-not $chosen) { $chosen = Get-NormLang $env:LLM_SPEEDTEST_LANG }
-    if (-not $chosen -and (Test-Path $langFile)) {
-        try { $chosen = Get-NormLang ((Get-Content $langFile -TotalCount 1 -ErrorAction Stop) | Out-String) } catch {}
-    }
-    if (-not $chosen) {
+    if ($chosen) {
+        # 参数或环境变量主动指定的语言也记住；irm | iex 无法带参数，选错后只能靠环境变量改
+        if ($chosen -ne $savedLang) { Save-LangFile $chosen }
+    } elseif ($savedLang) {
+        $chosen = $savedLang
+    } else {
         $sysLang = "en"
         try { if ((Get-UICulture).Name.ToLower().StartsWith("zh")) { $sysLang = "zh" } } catch {}
         $chosen = $sysLang
@@ -104,10 +116,17 @@ function Invoke-LlmSpeedtest {
                 if ($picked) { $chosen = $picked; break }
                 Write-Host "请输入 1 或 2 / Please enter 1 or 2."
             }
-            try {
-                New-Item -ItemType Directory -Path (Split-Path $langFile) -Force | Out-Null
-                Set-Content -Path $langFile -Value $chosen -Encoding ASCII
-            } catch {}
+            Save-LangFile $chosen
+            # 提示用"另一种语言"写，选错的人才看得懂
+            $psUrl = "https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1"
+            if ($chosen -eq "en") {
+                Write-Host "✓ Selected: English (remembered)" -ForegroundColor Green
+                Write-Host "  选错了？想换成简体中文，请运行：`$env:LLM_SPEEDTEST_LANG=`"zh`"; irm $psUrl | iex"
+            } else {
+                Write-Host "✓ 已选择：简体中文（已记住）" -ForegroundColor Green
+                Write-Host "  Wrong language? To switch to English, run: `$env:LLM_SPEEDTEST_LANG=`"en`"; irm $psUrl | iex"
+            }
+            Write-Host ""
         }
     }
     $script:UiLang = $chosen

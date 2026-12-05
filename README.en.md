@@ -74,7 +74,7 @@ Or click **Code → Download ZIP** at the top of the GitHub page, unzip, and run
 
 </details>
 
-On first run it asks for the UI language (`1` 简体中文 / `2` English; press Enter for your system language). The choice is remembered; switch later with `--lang en` / `--lang zh`.
+On first run it asks for the UI language (`1` 简体中文 / `2` English; press Enter for your system language). The choice is remembered. Picked the wrong one? Right after you choose, the screen shows how to switch, in the other language. On macOS / Linux add the option to the one-line command, e.g. `curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.sh | bash -s -- --lang en`. On Windows set the environment variable first, e.g. `$env:LLM_SPEEDTEST_LANG="en"; irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex`. Either way the new choice is remembered.
 
 Then you get a guided terminal flow (works locally or over SSH): it detects your hardware, scans ports and models (and prompts for an API key if the server needs one) → runs the `1k / 32k / 64k / 128k / 256k` benchmarks → shows the scorecard and the plain-text JSON → optional display name / tuning note → confirm to upload and get your personal result card and a direct leaderboard link.
 

@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.52"
+CLIENT_VERSION = "0.3.53"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5079,8 +5079,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif not lang_chosen and sys.stdin.isatty() and not (args.non_interactive or args.yes or args.detect_only):
         set_lang(prompt_lang(lang))
         save_lang(LANG)
-        print(T("✓ 已切换为简体中文（已记住，之后可用 --lang en 改为英文）",
-                "✓ English selected (remembered; use --lang zh to switch to Chinese)"), file=sys.stderr)
+        # 提示用"另一种语言"写，选错的人才看得懂
+        py = "python" if os.name == "nt" else "python3"
+        if LANG == "en":
+            print("✓ Selected: English (remembered)", file=sys.stderr)
+            print(f"  选错了？想换成简体中文，请运行：{py} speedtest.py --lang zh", file=sys.stderr)
+        else:
+            print("✓ 已选择：简体中文（已记住）", file=sys.stderr)
+            print(f"  Wrong language? To switch to English, run: {py} speedtest.py --lang en", file=sys.stderr)
+        print("", file=sys.stderr)
 
     if args.resubmit:
         return resubmit(args.resubmit, args.submit_url, args.stats_url)

@@ -73,7 +73,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 
 </details>
 
-首次运行会先询问界面语言（`1` 简体中文 / `2` English，直接回车 = 系统语言），选择会被记住，之后可用 `--lang zh` / `--lang en` 切换。
+首次运行会先询问界面语言（`1` 简体中文 / `2` English，直接回车 = 系统语言），选择会被记住。选错了也没关系，选完后屏幕上会用另一种语言提示怎么改：macOS / Linux 在一键命令末尾加参数，如 `curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.sh | bash -s -- --lang en`；Windows 先设环境变量，如 `$env:LLM_SPEEDTEST_LANG="en"; irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex`。改一次就会记住。
 
 随后进入终端引导，适合本机或 SSH 终端：自动识别本机硬件、扫描端口与模型（如服务设置了 API Key 会直接引导输入）→ 自动跑 `1k / 32k / 64k / 128k / 256k` 测速 → 查看成绩单与明文 JSON → 选填署名/调优备注 → 确认上传并生成专属上榜战绩卡片与天梯直达链接。
 
