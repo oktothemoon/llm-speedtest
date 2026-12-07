@@ -3050,3 +3050,49 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(speedtest.load_saved_lang(), "zh")
         with opener.open(f"{base}/?lang=en", timeout=5) as r:
             self.assertIn("Start benchmark", r.read().decode("utf-8"))
+
+
+class RadianceEngineTests(unittest.TestCase):
+    """Radiance (StillDeadcode/radiance, AMD GPUs): /version says engine radiance, /v1/models says owned_by radiance,
+    /server_info carries engine.quant and engine.speculation, and /props imitates llama-server."""
+
+    def _routes(self, name, speculation, owned_by="radiance"):
+        return {
+            "GET /v1/models": (200, {"object": "list", "data": [{"id": name, "object": "model", "owned_by": owned_by}]}),
+            "GET /health": (200, {"status": "ok", "model": name, "in_flight": 0, "queue_cap": 64}),
+            "GET /version": (200, {"version": "2.6.0", "engine": "radiance", "abi_version": 48}),
+            "GET /server_info": (200, {
+                "server": {"model": name, "version": "2.6.0", "max_model_len": 262144},
+                "capabilities": {"chat": True},
+                "engine": {"arch": "qwen3_5", "quant": "IQ8R", "tensor_parallel": 2,
+                           "kv_groups": [{"name": "attn", "kind": "full"}], "speculation": speculation},
+            }),
+            # llama-server compatible /props: must not make the shape guess say llama.cpp
+            "GET /props": (200, {"default_generation_settings": {"n_ctx": 262144}, "total_slots": 1}),
+        }
+
+    def test_detected_with_version_quant_and_drafter(self):
+        name = "Qwen3.8-27B-IQ8R"
+        ep = _serve_routes(self, self._routes(name, {"enabled": True, "drafter": "MTP", "kind": "serial", "depth": 3}),
+                           model=name)
+        rep = speedtest.probe_server(ep, name)
+        self.assertEqual((rep.get("runtime"), rep.get("engine")), ("radiance", "radiance"))
+        self.assertEqual(rep.get("engine_version"), "2.6.0")
+        self.assertEqual(rep.get("quant"), "IQ8R")
+        self.assertEqual(rep.get("drafter"), "mtp")
+        self.assertEqual(speedtest.infer_engine_auto(ep, name), "radiance")
+
+    def test_speculation_disabled_is_off(self):
+        ep = _serve_routes(self, self._routes("local/a", {"enabled": False}), model="local/a")
+        self.assertEqual(speedtest.probe_server(ep, "local/a").get("drafter"), "off")
+
+    def test_version_endpoint_alone_is_enough(self):
+        ep = _serve_routes(self, self._routes("local/a", {"enabled": False}, owned_by="system"), model="local/a")
+        self.assertEqual(speedtest.probe_server(ep, "local/a").get("engine"), "radiance")
+
+    def test_text_and_process_name(self):
+        self.assertEqual(speedtest.infer_engine_from_text("radiance"), "radiance")
+        self.assertEqual(speedtest.infer_engine_from_text("radiance llama-server compat"), "radiance")
+        self.assertEqual(speedtest.parse_human_note("Radiance 引擎，两张 R9700").get("engine"), "radiance")
+        self.assertIsNone(speedtest.infer_engine_from_text("radiances"))
+        self.assertEqual(speedtest._rank_listening_process("radiance", True), 1)

@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.53"
+CLIENT_VERSION = "0.3.54"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -658,6 +658,9 @@ def infer_engine_from_text(text: str) -> Optional[str]:
         return "basalt"
     if re.search(r"\bstrata\b", low):
         return "strata"
+    # Radiance（AMD 专用引擎）也提供 llama-server 兼容接口，必须排在 llama.cpp 之前
+    if re.search(r"\bradiance\b", low):
+        return "radiance"
     if re.search(r"\b(?:llama\.?cpp|llamacpp|llama[-_]?server|ik[-_]?llama|ollama|lm\s*studio|koboldcpp)\b", low):
         return "llamacpp"
     if re.search(r"\bvllm\b", low):
@@ -997,7 +1000,7 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:9931/v1",   # llama-server newer default
     "http://127.0.0.1:11434/v1",  # Ollama
     "http://127.0.0.1:1234/v1",   # LM Studio
-    "http://127.0.0.1:8000/v1",   # vLLM / SGLang / Splash
+    "http://127.0.0.1:8000/v1",   # vLLM / SGLang / Splash / Radiance
     "http://127.0.0.1:8888/v1",   # Unsloth Studio / Desktop
     "http://127.0.0.1:30000/v1",  # SGLang default
     "http://127.0.0.1:8081/v1",   # alternate local port
@@ -2116,7 +2119,7 @@ def resolve_endpoint(raw: str, api_key: Optional[str] = None, explicit_model: Op
 
 _LLM_PROC_TIER1 = (
     "strata", "basalt", "llama", "ollama", "lmstudio", "lm-studio", "lms",
-    "vllm", "sglang", "mlx", "maya", "kobold", "tabby", "jan",
+    "vllm", "sglang", "mlx", "maya", "radiance", "kobold", "tabby", "jan",
     "gpt4all", "localai", "exllama", "ik_llama", "llamafile",
 )
 _LLM_PROC_TIER2 = (
@@ -2591,6 +2594,8 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "get": "/api/inference/status", "key": "is_gguf", "equals": True, "value": "unsloth"},
         {"field": "runtime", "get": "/api/inference/status", "key": "is_mlx", "equals": True, "value": "unsloth-mlx"},
         {"field": "runtime", "get": "/api/health", "has": ["studio_root_id", "service"], "value": "unsloth"},
+        # Radiance：/version 自报 engine，且它的 /props 模仿 llama-server，所以要排在 /props 之前
+        {"field": "runtime", "get": "/version", "key": "engine", "map": "engine_text"},
         {"field": "runtime", "get": "/props", "key": "build_info", "map": "engine_text"},
         {"field": "runtime", "get": "/api/v0/models", "key": "data.0.compatibility_type", "map": "lmstudio"},
         {"field": "runtime", "get": "/api/version", "has": ["version"], "value": "ollama"},
@@ -2602,7 +2607,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "engine_version", "get": "/metrics", "key": "engine.version"},
         {"field": "engine_version", "only": ["sglang"], "get": "/get_server_info", "key": "version"},
         {"field": "engine_version", "only": ["sglang"], "get": "/server_info", "key": "version"},
-        {"field": "engine_version", "only": ["vllm"], "get": "/version", "key": "version"},
+        {"field": "engine_version", "only": ["vllm", "radiance"], "get": "/version", "key": "version"},
         {"field": "engine_version", "only": ["ollama"], "get": "/api/version", "key": "version"},
         {"field": "engine_version", "only": ["unsloth"], "get": "/api/inference/status", "key": "llama_cpp_installed_tag",
          "map": "version_text"},
@@ -2619,6 +2624,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "quant", "only": ["maya"], "get": "/health", "key": "model_label", "map": "after_dot"},
         {"field": "quant", "only": ["sglang"], "get": "/get_server_info", "key": "quantization"},
         {"field": "quant", "only": ["sglang"], "get": "/server_info", "key": "quantization"},
+        {"field": "quant", "only": ["radiance"], "get": "/server_info", "key": "engine.quant"},
         {"field": "quant", "only": ["lmstudio", "lmstudio-mlx"], "get": "/api/v0/models", "key": "data.@model.quantization"},
         {"field": "quant", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
          "key": "details.quantization_level"},
@@ -2630,6 +2636,10 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
          "map": "drafter", "null": "off"},
         {"field": "drafter", "only": ["sglang"], "get": "/server_info", "key": "speculative_algorithm",
          "map": "drafter", "null": "off"},
+        {"field": "drafter", "only": ["radiance"], "get": "/server_info", "key": "engine.speculation.drafter",
+         "map": "drafter"},
+        {"field": "drafter", "only": ["radiance"], "get": "/server_info", "key": "engine.speculation.enabled",
+         "map": "drafter"},
         {"field": "drafter", "only": ["ollama"], "value": "off"},
         # ---- model_hint：帮助匹配天梯图模型的名字（只在内存里用）
         {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
@@ -2642,7 +2652,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
 # runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio / Unsloth 沿用一直以来归入 llamacpp 的约定）
 _RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx",
                       "unsloth": "llamacpp", "unsloth-mlx": "mlx"}
-_KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx", "splash")
+_KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx", "splash", "radiance")
 
 _PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
 _PROBE_RULES_SOURCE = "builtin"
@@ -3985,7 +3995,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--model", help=T("指定要测试的模型名（默认取 /v1/models 返回的第一个模型）", "Model name to test (default: the first model from /v1/models)"))
     p.add_argument("--model-id", help=T("标准模型 ID（例如 qwen38-flash-next、qwen38-27b）", "Leaderboard model ID (e.g. qwen38-flash-next, qwen38-27b)"))
     p.add_argument("--quant", help=T("量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）", "Quantization (e.g. 'GSQ-RCO IQ3_S', 'Q4_K_M', 'FP8')"))
-    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / maya）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / maya)"))
+    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya)"))
     p.add_argument("--engine-version", help=T("推理引擎版本号（例如 0.2.15）", "Engine version (e.g. 0.2.15)"))
     p.add_argument("--backend", help=T("计算后端（cuda / rocm / vulkan / metal）", "Compute backend (cuda / rocm / vulkan / metal)"))
     p.add_argument("--kv-cache", help=T("KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）", "KV cache precision (f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4)"))

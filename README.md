@@ -29,7 +29,7 @@
 >
 > 🧭 **还没装模型？** 不用跑命令，先打开 [本地大模型配置选择器（itbanana.com/llm-hardware）](https://itbanana.com/llm-hardware)，选好显卡和内存，就能看到预估速度和同款硬件的实测成绩。
 
-支持所有本机运行中的 OpenAI 兼容接口（`llama.cpp`、`Strata`、`Basalt`、`vLLM`、`SGLang`、`Ollama`、`LM Studio`、`Unsloth Desktop`、`MLX`、`Splash`、`Project Maya` 等）。
+支持所有本机运行中的 OpenAI 兼容接口（`llama.cpp`、`Strata`、`Basalt`、`vLLM`、`SGLang`、`Ollama`、`LM Studio`、`Unsloth Desktop`、`MLX`、`Splash`、`Radiance`、`Project Maya` 等）。
 
 > **仅限本机实测**：为保证硬件规格 100% 真实可信，本工具仅允许在运行大模型的本机测速（`127.0.0.1` / `localhost` / 本机网卡 IP）。如果模型跑在远端 Linux 服务器上，请先 SSH 登录后直接在该服务器上运行。
 

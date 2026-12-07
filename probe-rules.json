@@ -63,6 +63,12 @@
     },
     {
       "field": "runtime",
+      "get": "/version",
+      "key": "engine",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
       "get": "/props",
       "key": "build_info",
       "map": "engine_text"
@@ -125,7 +131,8 @@
     {
       "field": "engine_version",
       "only": [
-        "vllm"
+        "vllm",
+        "radiance"
       ],
       "get": "/version",
       "key": "version"
@@ -231,6 +238,14 @@
     {
       "field": "quant",
       "only": [
+        "radiance"
+      ],
+      "get": "/server_info",
+      "key": "engine.quant"
+    },
+    {
+      "field": "quant",
+      "only": [
         "lmstudio",
         "lmstudio-mlx"
       ],
@@ -288,6 +303,24 @@
       "key": "speculative_algorithm",
       "map": "drafter",
       "null": "off"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "radiance"
+      ],
+      "get": "/server_info",
+      "key": "engine.speculation.drafter",
+      "map": "drafter"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "radiance"
+      ],
+      "get": "/server_info",
+      "key": "engine.speculation.enabled",
+      "map": "drafter"
     },
     {
       "field": "drafter",
