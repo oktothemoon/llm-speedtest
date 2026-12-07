@@ -3096,3 +3096,18 @@ class RadianceEngineTests(unittest.TestCase):
         self.assertEqual(speedtest.parse_human_note("Radiance 引擎，两张 R9700").get("engine"), "radiance")
         self.assertIsNone(speedtest.infer_engine_from_text("radiances"))
         self.assertEqual(speedtest._rank_listening_process("radiance", True), 1)
+
+    def test_radiance_quant_names(self):
+        cases = {
+            "iq4r-v4": "IQ4R-V4", "iq4r-s-v4": "IQ4R-S-V4", "IQ8R": "IQ8R", "iq8r-rtn": "IQ8R-RTN",
+            "iq8r-dflash": "IQ8R", "IQ6R-L": "IQ6R-L", "iqr-v4": "IQR-V4", "exl3-v3": "EXL3-V3",
+            "w4nl64a8h": "W4NL64A8H", "w4nl64-i8": "W4NL64-I8", "w4nl64-i8-hc8m": "W4NL64-I8", "W4A8": "W4A8",
+            "Qwen4-35B-A3B-IQ4R-V4": "IQ4R-V4", "Qwen3.8-27B-IQ8R": "IQ8R",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(speedtest.infer_quant(raw), want, raw)
+        for raw in ("iq8rx", "xiq4r", "exl3i"):
+            self.assertIsNone(speedtest.infer_quant(raw), raw)
+        # 引擎自报的小写名统一成大写，天梯图上不会因大小写分成两组
+        self.assertEqual(speedtest.merge_quant(None, "w4nl64-i8"), "W4NL64-I8")
+        self.assertEqual(speedtest.merge_quant("IQ4R-V4", "iq4r-v4"), "IQ4R-V4")

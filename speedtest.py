@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.54"
+CLIENT_VERSION = "0.3.55"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1433,11 +1433,15 @@ def infer_quant(raw: str) -> Optional[str]:
     s = re.sub(r"modelopt[\s_-]*(?:nv)?fp4", "NVFP4", s, flags=re.IGNORECASE)
     has_gsq = bool(re.search(r"gsq[\s_-]*rco|ista[\s_-]*daslab", s, re.IGNORECASE))
     m = re.search(
-        r"(UD-(?:IQ[1-4]_[A-Z]+|Q[2-8]_K_[A-Z]+)"
+        # Radiance 自家格式：IQ4R-V4 / IQ4R-S-V4 / IQ8R-RTN / IQ6R-L、IQR-V4、W4NL64-I8 / W4NL64A8H、EXL3-V3
+        # （配方后缀如 -hc8m、-dflash 不算量化名）
+        r"(?<![A-Za-z0-9])(IQ[1-8]R(?:-[SML])?(?:-(?:V\d|RTN))?|IQR-V\d"
+        r"|W[4-8]NL\d*(?:A8H?|-I8(?:LM)?)?|EXL3(?:-V\d)?)(?![A-Za-z0-9])"
+        r"|(UD-(?:IQ[1-4]_[A-Z]+|Q[2-8]_K_[A-Z]+)"
         r"|IQ[1-4]_(?:XXS|XS|S|M|NL|KS|K)"
         r"|Q[2-8]_K(?:_(?:XL|S|M|L))?"
         r"|Q[2-8]_[01]"
-        r"|(?:MXFP4|NVFP4)(?:[-_]DQ\d+)?|W4A16|W8A8|FP8|BF16|AWQ|GPTQ"
+        r"|(?:MXFP4|NVFP4)(?:[-_]DQ\d+)?|W4A16|W4A8|W8A8|FP8|BF16|AWQ|GPTQ"
         r"|[2-8]-?bit)",
         s,
         re.IGNORECASE,
@@ -1447,7 +1451,7 @@ def infer_quant(raw: str) -> Optional[str]:
         m = re.search(r"(?<![A-Za-z0-9])((?:UD-)?Q[2-8])(?![A-Za-z0-9]|[._-](?:\d|K(?![A-Za-z])))", s, re.IGNORECASE)
     if not m:
         return None
-    val = m.group(1).strip()
+    val = next(g for g in m.groups() if g).strip()
     norm = val.lower() if val.lower().endswith("bit") else val.upper()
     # NVFP4-DQ8 / MXFP4_DQ8 等变体统一写成连字符，和纯 FP4 区分开
     norm = re.sub(r"^((?:MX|NV)FP4)_(DQ\d+)$", r"\1-\2", norm)
