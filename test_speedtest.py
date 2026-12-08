@@ -3118,3 +3118,24 @@ class RadianceEngineTests(unittest.TestCase):
         self.assertEqual(speedtest.map_model_id("qwen3.6moe35b-iq4r-v4"), "qwen36-35b-a3b")
         self.assertIsNone(speedtest.map_model_id("qwen4moe35b-a4b"))   # 激活参数量对不上
         self.assertIsNone(speedtest.map_model_id("qwen4exp-w4nl64-i8"))  # 没写参数量，不猜
+
+
+class DraftDisplayTests(unittest.TestCase):
+    """Acceptance is labelled by the drafter actually running, plus tokens per step (comparable across drafters)."""
+
+    def test_step_tokens(self):
+        # 256 tokens, 185 accepted -> 71 steps -> 3.61 tokens a step (DFlash2 at depth 7, ~37% acceptance)
+        self.assertEqual(speedtest.draft_step_tokens(256, 185), 3.61)
+        self.assertIsNone(speedtest.draft_step_tokens(0, 0))
+        self.assertIsNone(speedtest.draft_step_tokens(10, 10))
+
+    def test_label_follows_drafter(self):
+        with mock.patch.object(speedtest, "LANG", "zh"):
+            r = {"draft_n": 500, "draft_accepted": 185, "draft_gen": 256}
+            self.assertEqual(speedtest.draft_text(r, "dflash2"), " | DFlash2 接受率 37%（每步 3.6 tok）")
+            self.assertEqual(speedtest.draft_text(r, "mtp"), " | MTP 接受率 37%（每步 3.6 tok）")
+            self.assertEqual(speedtest.draft_text({"draft_n": 10, "draft_accepted": 5}, None), " | 投机解码接受率 50%")
+
+    def test_radiance_timings_flow_into_result(self):
+        stats = speedtest._draft_stats({"draft_n": 500, "draft_n_accepted": 185, "predicted_n": 256})
+        self.assertEqual(stats, {"draft_n": 500, "draft_accepted": 185, "draft_gen": 256})

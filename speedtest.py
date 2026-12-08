@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.56"
+CLIENT_VERSION = "0.3.57"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -3535,11 +3535,33 @@ def _draft_stats(timings: Dict[str, Any]) -> Dict[str, Any]:
     try:
         n = int(timings.get("draft_n") or 0)
         acc = int(timings.get("draft_n_accepted") or 0)
+        gen = int(timings.get("predicted_n") or 0)
     except (TypeError, ValueError):
         return {}
     if n <= 0:
         return {}
-    return {"draft_n": n, "draft_accepted": max(0, min(acc, n))}
+    out = {"draft_n": n, "draft_accepted": max(0, min(acc, n))}
+    if gen > 0:
+        out["draft_gen"] = gen
+    return out
+
+
+def draft_step_tokens(gen: int, accepted: int) -> Optional[float]:
+    """Tokens produced per decode step with speculative decoding: each step emits one verified token plus the
+    drafts it accepted, so steps = generated - accepted. Unlike the acceptance rate, this does not depend on how
+    many tokens a drafter guesses per step (DFlash2 guesses ~7, MTP usually 1-4), so it compares across drafters."""
+    steps = gen - accepted
+    if gen <= 0 or accepted < 0 or steps <= 0:
+        return None
+    return round(gen / steps, 2)
+
+
+def drafter_display(drafter: Optional[str]) -> str:
+    """Name to show for the drafter in front of 'acceptance'; generic when unknown."""
+    d = normalize_drafter(drafter)
+    if not d or d == "off":
+        return T("投机解码", "Draft")
+    return " + ".join(DRAFTER_NAMES.get(p, p) for p in d.split("+"))
 
 
 # 默认开启 MTP、且 MTP 开关对成绩影响极大的引擎：必须记录 MTP 状态，天梯图才能分开排
@@ -3615,10 +3637,13 @@ def build_detected_from(args: Any) -> Optional[Dict[str, str]]:
     return out or None
 
 
+DRAFTER_NAMES = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark", "dfly2": "DFly2", "eagle": "EAGLE",
+                 "lookup": "Lookup", "draft": "Draft model", "medusa": "Medusa", "lilicorr": "LiliCorr"}
+
+
 def describe_mtp(args: Any) -> str:
     """Human-readable MTP / drafter state for the summary lines."""
-    names = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark", "dfly2": "DFly2", "eagle": "EAGLE",
-             "lookup": "Lookup", "draft": T("草稿模型", "draft model"), "medusa": "Medusa"}
+    names = dict(DRAFTER_NAMES, draft=T("草稿模型", "draft model"))
     d = getattr(args, "drafter", None)
     if getattr(args, "mtp", None) == "false" or d == "off":
         return T("关闭", "off")
@@ -3754,6 +3779,7 @@ def benchmark_context(
     log: Optional[LogFn] = None,
     timeout: Optional[float] = None,
     ttft_overhead_s: float = 0.0,
+    drafter: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], float]:
     """Run one context tier (median of N runs). Shared by the CLI and the local WebUI."""
     emit = log or _stderr_log
@@ -3791,7 +3817,7 @@ def benchmark_context(
                 f"   Run {i + 1}/{tier_runs}: generation {tg_txt} tok/s | "
                 f"prompt {r['pp_tps']} tok/s | TTFT {r['ttft_ms']} ms (input {r['prompt_tokens']} / generated {r['gen_tokens']} tok, {src_lbl})",
             )
-            + (T(f" | MTP 接受率 {r['draft_accepted'] / r['draft_n']:.0%}", f" | MTP acceptance {r['draft_accepted'] / r['draft_n']:.0%}") if r.get("draft_n") else "")
+            + (draft_text(r, drafter) if r.get("draft_n") else "")
             + (T(" | 计时无效", " | invalid timing") if sample_timing_problem(r) else "")
         )
 
@@ -3814,7 +3840,24 @@ def benchmark_context(
     draft_n = sum(int(s.get("draft_n") or 0) for s in samples)
     if draft_n > 0:
         res["draft_accept_rate"] = round(sum(int(s.get("draft_accepted") or 0) for s in samples) / draft_n, 3)
+        with_gen = [s for s in samples if s.get("draft_n") and s.get("draft_gen")]
+        if with_gen:
+            spt = draft_step_tokens(sum(int(s["draft_gen"]) for s in with_gen),
+                                    sum(int(s.get("draft_accepted") or 0) for s in with_gen))
+            if spt:
+                res["draft_step_tokens"] = spt
     return res, cpt
+
+
+def draft_text(r: Dict[str, Any], drafter: Optional[str] = None) -> str:
+    """' | DFlash2 接受率 37%（每步 3.6 tok）' for one run's draft stats."""
+    name = drafter_display(drafter)
+    rate = r["draft_accepted"] / r["draft_n"]
+    spt = draft_step_tokens(int(r.get("draft_gen") or 0), int(r.get("draft_accepted") or 0))
+    return T(
+        f" | {name}{' ' if name[-1:].isascii() else ''}接受率 {rate:.0%}" + (f"（每步 {spt:.1f} tok）" if spt else ""),
+        f" | {name} acceptance {rate:.0%}" + (f" ({spt:.1f} tok/step)" if spt else ""),
+    )
 
 
 # 单个请求的超时上限：再慢的机器也不让一轮等超过 2 小时
@@ -3847,6 +3890,7 @@ def run_benchmark_tiers(
     ctx_limit: Optional[int] = None,
     warmup: bool = True,
     log: Optional[LogFn] = None,
+    drafter: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Warm up, then benchmark each context tier in order. Shared by the CLI and the local WebUI.
 
@@ -3854,6 +3898,12 @@ def run_benchmark_tiers(
     server's context/VRAM limit); a failure on the very first tier is raised to the caller.
     """
     emit = log or _stderr_log
+    if not drafter:
+        # 显示「DFlash2 接受率」而不是笼统的「MTP 接受率」：一次猜 7 个和猜 2 个的接受率不能直接比
+        try:
+            drafter = probe_server(endpoint, model_name, api_key=api_key).get("drafter")
+        except Exception:
+            drafter = None
     if server_busy(endpoint, api_key=api_key):
         emit(T(
             "! 推理服务当前正在处理其他请求（例如有人正在聊天或有后台任务），测出的速度会偏低；"
@@ -3907,6 +3957,7 @@ def run_benchmark_tiers(
                 log=log,
                 timeout=req_timeout,
                 ttft_overhead_s=overhead,
+                drafter=drafter,
             )
             results.append(res)
             done.append((lbl, target, req_timeout))
@@ -3945,7 +3996,7 @@ def run_benchmark_tiers(
             again, _ = benchmark_context(
                 endpoint, model_name, target, gen_tokens, 1,
                 api_key=api_key, chars_per_token=cpt, tier_label=lbl, log=log,
-                timeout=req_timeout, ttft_overhead_s=overhead,
+                timeout=req_timeout, ttft_overhead_s=overhead, drafter=drafter,
             )
         except KeyboardInterrupt:
             raise
@@ -5307,6 +5358,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         api_key=args.api_key,
         ctx_limit=effective_ctx_limit,
         warmup=not args.no_warmup,
+        drafter=getattr(args, "drafter", None) if getattr(args, "mtp", None) != "false" else None,
     )
 
     if not results:
