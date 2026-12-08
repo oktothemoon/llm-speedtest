@@ -1123,6 +1123,12 @@ $('btn-upload').onclick = async () => {{
       extraLine = boardNotice + (extraLine ? ' ' + extraLine : '');
     }}
 
+    // 测了代码档：一句话说写代码快几倍、排名按文字档计
+    if (res.code_note) {{
+      const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }}[c]));
+      extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{esc(res.code_note)}}`;
+    }}
+
     // 低于个人最佳且最佳可能是旧题目测的：说明是测法变了，不是机器变慢
     if (res.prompt_note) {{
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }}[c]));
@@ -1527,6 +1533,7 @@ def create_ui_server(
                     "board_notice": st_module.board_notice(
                         model_id, resp.get("ranking") if isinstance(resp, dict) else None
                     ),
+                    "code_note": st_module.code_tier_note(payload),
                     "prompt_note": st_module.prompt_change_note(
                         payload, resp.get("ranking") if isinstance(resp, dict) else None
                     ),

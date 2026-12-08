@@ -1161,6 +1161,20 @@ class TestLocalListeningDiscovery(unittest.TestCase):
         same = dict(below, personal_best_prompt_id=speedtest.PROMPT_ID)
         self.assertIsNone(speedtest.prompt_change_note(on, same))
 
+    def test_code_tier_note_explains_code_vs_text(self):
+        text = {"ctx_prompt": 1024, "tg_tps": 184.16}
+        code = {"workload": "code", "tg_tps": 430.25, "draft_step_tokens": 4.1}
+        note = speedtest.code_tier_note({"software": {"mtp": True}, "results": [text, code]})
+        self.assertIn("2.3 倍", note)
+        self.assertIn("投机解码", note)
+        self.assertIn("排名按文字档计", note)
+        # 没开投机解码、两档接近：不说「快得多」，说明原因
+        flat = speedtest.code_tier_note({"software": {"mtp": False},
+                                         "results": [text, dict(code, tg_tps=186.0)]})
+        self.assertIn("差不多", flat)
+        # 没测代码档就不说
+        self.assertIsNone(speedtest.code_tier_note({"results": [text]}))
+
     def test_missing_corpus_is_downloaded_gzipped_and_saved(self):
         import gzip
         import tempfile

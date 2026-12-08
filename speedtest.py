@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.60"
+CLIENT_VERSION = "0.3.61"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5242,6 +5242,35 @@ def prompt_change_note(payload: Dict[str, Any], ranking: Any) -> Optional[str]:
              "If your personal best was measured with v0.3.58 or earlier: " + why_en)
 
 
+def code_tier_note(payload: Dict[str, Any]) -> Optional[str]:
+    """One sentence on the code tier next to the text tiers: how much faster it is, and that ranks are by text."""
+    results = [r for r in (payload or {}).get("results") or [] if isinstance(r, dict)]
+    code = next((r for r in results if r.get("workload") == "code"), None)
+    text = next((r for r in results if r.get("workload") != "code"), None)
+    if not code or not text:
+        return None
+    try:
+        c_tg, t_tg = float(code.get("tg_tps") or 0), float(text.get("tg_tps") or 0)
+    except (TypeError, ValueError):
+        return None
+    if c_tg <= 0 or t_tg <= 0:
+        return None
+    t_lbl = result_label(text)
+    ratio = c_tg / t_tg
+    if ratio >= 1.1:
+        return T(
+            f"写代码时 {c_tg:g} tok/s，是文字 {t_lbl} 的 {ratio:.1f} 倍（投机解码猜代码更准）。"
+            "排名按文字档计；用 agent 干活文字代码都有，体感介于两者之间。",
+            f"Writing code ran at {c_tg:g} tok/s, {ratio:.1f}x text {t_lbl} (speculative decoding guesses code better). "
+            "Ranks are by the text tiers; agent work mixes both, so it feels somewhere in between.",
+        )
+    return T(
+        f"写代码时 {c_tg:g} tok/s，和文字 {t_lbl} 差不多（不开投机解码时写什么都差不多快）。排名按文字档计。",
+        f"Writing code ran at {c_tg:g} tok/s, about the same as text {t_lbl} (without speculative decoding, "
+        "content barely matters). Ranks are by the text tiers.",
+    )
+
+
 def print_upload_ceremony(
     payload: Dict[str, Any],
     resp: Dict[str, Any],
@@ -5339,6 +5368,9 @@ def print_upload_ceremony(
                 f"     [{lbl:>5}] 生成 {tg}  |  读题 {r.get('pp_tps') or '-'} tok/s  |  首字 {r.get('ttft_ms') or '-'} ms",
                 f"     [{lbl:>5}] generation {tg}  |  prompt {r.get('pp_tps') or '-'} tok/s  |  TTFT {r.get('ttft_ms') or '-'} ms",
             ))
+    code_note = code_tier_note(payload)
+    if code_note:
+        info_lines.append(f"  ◆ {code_note}")
     if payload.get("note"):
         info_lines.append(f"  ◆ {T('备注：', 'Note: ')}{payload['note']}")
 
