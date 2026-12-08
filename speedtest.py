@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.61"
+CLIENT_VERSION = "0.3.62"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5216,10 +5216,39 @@ def personal_best_info(ranking: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def has_local_old_prompt_upload(payload: Dict[str, Any]) -> bool:
+    """True if this machine's saved uploads include a text-tier result of the same hardware and model
+    measured with another prompt (before v0.3.59 results carried no prompt_id)."""
+    hw = ((payload or {}).get("hardware") or {}).get("hw_id")
+    model = ((payload or {}).get("model") or {}).get("model_id")
+    try:
+        names = [f for f in os.listdir(get_results_dir()) if f.endswith(".uploaded.json")]
+    except OSError:
+        return False
+    for name in names:
+        try:
+            with open(os.path.join(get_results_dir(), name), "r", encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(old, dict):
+            continue
+        old_hw = (old.get("hardware") or {}).get("hw_id") if isinstance(old.get("hardware"), dict) else None
+        old_model = (old.get("model") or {}).get("model_id") if isinstance(old.get("model"), dict) else None
+        # 旧文件缺字段时按同配置算：宁可多提示一次，也不漏掉
+        if (hw and old_hw and old_hw != hw) or (model and old_model and old_model != model):
+            continue
+        for r in old.get("results") or []:
+            if isinstance(r, dict) and r.get("workload") != "code" and r.get("prompt_id") != PROMPT_ID:
+                return True
+    return False
+
+
 def prompt_change_note(payload: Dict[str, Any], ranking: Any) -> Optional[str]:
     """When this run is below a personal best that may come from the old text prompt, say why.
 
-    Backends that send personal_best_prompt_id get a definite answer; older ones get a conditional one.
+    Backends that send personal_best_prompt_id get a definite answer. Without it, the note is shown only when
+    this machine's saved uploads show the same hardware and model was measured with the old prompt.
     Nothing is said when speculative decoding is known to be off: the prompt change barely moves those numbers.
     """
     if not isinstance(ranking, dict):
@@ -5238,8 +5267,11 @@ def prompt_change_note(payload: Dict[str, Any], ranking: Any) -> Optional[str]:
         if ranking.get("personal_best_prompt_id") == PROMPT_ID:
             return None
         return T("你的个人最佳是用旧题目测的：" + why_zh, "Your personal best was measured with the old prompt. " + why_en)
-    return T("如果你的个人最佳是用 v0.3.58 及更早版本测的：" + why_zh,
-             "If your personal best was measured with v0.3.58 or earlier: " + why_en)
+    if not has_local_old_prompt_upload(payload):
+        return None  # 本机没有用旧题目测过这个配置：个人最佳就是新题目测的，不用解释
+    return T("你在本机用 v0.3.58 及更早版本测过这个模型，个人最佳可能来自旧题目：" + why_zh,
+             "You measured this model on this machine with v0.3.58 or earlier, so your personal best may come "
+             "from the old prompt. " + why_en)
 
 
 def code_tier_note(payload: Dict[str, Any]) -> Optional[str]:

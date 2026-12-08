@@ -1145,10 +1145,34 @@ class TestLocalListeningDiscovery(unittest.TestCase):
             self.assertEqual(len(logs), 2)
 
     def test_prompt_change_note_explains_drop_below_old_personal_best(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"LLM_SPEEDTEST_CLIENT_ID_FILE": os.path.join(d, "client_id")}):
+            self._check_prompt_change_note(d)
+
+    def _check_prompt_change_note(self, d):
         below = {"is_personal_best": False, "vs_personal_best": -35.9, "personal_best_tg": 214.2}
-        on = {"software": {"mtp": True}}
-        unknown = {"software": {"mtp": None}}
-        self.assertIn("如果你的个人最佳是用 v0.3.58", speedtest.prompt_change_note(on, below))
+        cfg = {"hardware": {"hw_id": "r9700"}, "model": {"model_id": "qwen4-35b-a3b"}}
+        on = dict(cfg, software={"mtp": True})
+        unknown = dict(cfg, software={"mtp": None})
+        results = os.path.join(d, "results")
+        os.makedirs(results)
+
+        def save(name, data):
+            with open(os.path.join(results, name), "w", encoding="utf-8") as f:
+                json.dump(data, f)
+
+        # 本机没用旧题目测过：个人最佳就是新题目测的，不提示
+        self.assertIsNone(speedtest.prompt_change_note(on, below))
+        save("a.uploaded.json", dict(cfg, results=[{"ctx_prompt": 1024, "prompt_id": speedtest.PROMPT_ID}]))
+        save("b.uploaded.json", {"hardware": {"hw_id": "other"}, "model": cfg["model"],
+                                 "results": [{"ctx_prompt": 1024}]})  # 别的显卡的旧成绩不算
+        save("c.json", dict(cfg, results=[{"ctx_prompt": 1024}]))  # 没上传成功的不算
+        self.assertIsNone(speedtest.prompt_change_note(on, below))
+        # 本机用旧题目测过同配置
+        save("d.uploaded.json", dict(cfg, results=[{"ctx_prompt": 1024}]))
+        self.assertIn("个人最佳可能来自旧题目", speedtest.prompt_change_note(on, below))
         self.assertIsNotNone(speedtest.prompt_change_note(unknown, below))
         # 明确没开投机解码：换题目基本不影响速度，不拿它当理由
         self.assertIsNone(speedtest.prompt_change_note({"software": {"mtp": False}}, below))
