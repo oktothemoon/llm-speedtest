@@ -67,6 +67,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("Basalt（Strata 的 50 系分叉）", "Basalt (Strata fork for RTX 50)"),
     ("Splash（Apple 芯片）", "Splash (Apple silicon)"),
     ("Radiance（AMD 显卡）", "Radiance (AMD GPUs)"),
+    ("Avalon（llama.cpp 分叉，MoE 专家放内存）", "Avalon (llama.cpp fork, MoE experts in RAM)"),
     ("KV Cache 精度（选填，长上下文关键参数）", "KV cache precision (optional, key for long contexts)"),
     ("F16 / FP16（默认不量化）", "F16 / FP16 (default, not quantized)"),
     ("内存规格（系统无法自动读取，选填）", "Memory (cannot be auto-detected, optional)"),
@@ -494,6 +495,7 @@ def _render_html(token: str, default_submit_url: str) -> str:
           <option value="splash">Splash（Apple 芯片）</option>
           <option value="radiance">Radiance（AMD 显卡）</option>
           <option value="maya">Project Maya</option>
+          <option value="avalon">Avalon（llama.cpp 分叉，MoE 专家放内存）</option>
         </select>
       </div>
       <div>

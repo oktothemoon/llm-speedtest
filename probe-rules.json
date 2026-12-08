@@ -75,6 +75,18 @@
     },
     {
       "field": "runtime",
+      "text": "/metrics",
+      "contains": "avalon:",
+      "value": "avalon"
+    },
+    {
+      "field": "runtime",
+      "text": "/props",
+      "regex": "(?i)\"model_path\"\\s*:\\s*\"[^\"]*?(?<![a-z0-9])(avalon)(?![a-z0-9])",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
       "get": "/api/v0/models",
       "key": "data.0.compatibility_type",
       "map": "lmstudio"

@@ -3189,6 +3189,60 @@ class LanguageTests(unittest.TestCase):
             self.assertIn("Start benchmark", r.read().decode("utf-8"))
 
 
+class AvalonEngineTests(unittest.TestCase):
+    """Avalon (freriadoc/Avalon, a llama.cpp fork): the process is still llama-server and build_info is upstream's
+    b<n>-<commit>; it shows itself only by avalon: metrics (with --metrics) or the -Avalon- in its model files."""
+
+    MODEL_PATH = "/home/u/models/Qwen3.8-Flash-Next-Avalon-GGUF/Qwen3.8-Flash-Next-Avalon-IQ3KS-00001-of-00033.gguf"
+
+    def _routes(self, model_path, metrics=None):
+        routes = {
+            "GET /props": (200, {"default_generation_settings": {"n_ctx": 262144}, "total_slots": 1,
+                                 "model_path": model_path, "build_info": "b8123-bd30fae"}),
+            "GET /health": (200, {"status": "ok"}),
+        }
+        if metrics is not None:
+            routes["GET /metrics"] = (200, metrics)
+        else:
+            routes["GET /metrics"] = (501, {"error": {"message": "Start it with `--metrics`"}})
+        return routes
+
+    def test_model_path_in_props(self):
+        ep = _serve_routes(self, self._routes(self.MODEL_PATH), model="local")
+        rep = speedtest.probe_server(ep, "local")
+        self.assertEqual((rep.get("runtime"), rep.get("engine")), ("avalon", "avalon"))
+        self.assertEqual(rep.get("engine_version"), "b8123")
+        with mock.patch.object(speedtest, "_detect_local_process_engine", return_value="llamacpp"):
+            self.assertEqual(speedtest.infer_engine_auto(ep, "local"), "avalon")
+
+    def test_metrics_prefix(self):
+        ep = _serve_routes(self, self._routes("/m/Qwen4-35B-A3B-Q4_K_M.gguf",
+                                              metrics="# TYPE avalon:moe_cache_hits counter\navalon:moe_cache_hits 5\n"),
+                           model="local")
+        self.assertEqual(speedtest.probe_server(ep, "local").get("engine"), "avalon")
+
+    def test_plain_llamacpp_stays_llamacpp(self):
+        ep = _serve_routes(self, self._routes("/m/Qwen4-35B-A3B-Q4_K_M.gguf"), model="local")
+        self.assertIsNone(speedtest.probe_server(ep, "local").get("engine"))
+        with mock.patch.object(speedtest, "_detect_local_process_engine", return_value="llamacpp"):
+            self.assertEqual(speedtest.infer_engine_auto(ep, "local"), "llamacpp")
+
+    def test_model_name_text_and_note(self):
+        with mock.patch.object(speedtest, "probe_server", return_value={}), \
+                mock.patch.object(speedtest, "_detect_local_process_engine", return_value="llamacpp"):
+            self.assertEqual(speedtest.infer_engine_auto("http://127.0.0.1:1/v1",
+                                                         "Qwen4-35B-A3B-Avalon-IQ4K-00001-of-00003.gguf"), "avalon")
+        self.assertEqual(speedtest.infer_engine_from_text("avalon llama-server"), "avalon")
+        self.assertIsNone(speedtest.infer_engine_from_text("avalonia"))
+        self.assertEqual(speedtest.parse_human_note("Avalon 引擎，7900 XT").get("engine"), "avalon")
+        self.assertIn("avalon", speedtest.MTP_SENSITIVE_ENGINES)
+
+    def test_glued_quant_names(self):
+        self.assertEqual(speedtest.infer_quant("Qwen3.8-Flash-Next-Avalon-IQ3KS-00001-of-00033.gguf"), "IQ3_KS")
+        self.assertEqual(speedtest.infer_quant("Qwen4-35B-A3B-Avalon-IQ4K-00001-of-00003.gguf"), "IQ4_K")
+        self.assertEqual(speedtest.infer_quant("Qwen4-35B-A3B-IQ4_XS.gguf"), "IQ4_XS")
+
+
 class RadianceEngineTests(unittest.TestCase):
     """Radiance (StillDeadcode/radiance, AMD GPUs): /version says engine radiance, /v1/models says owned_by radiance,
     /server_info carries engine.quant and engine.speculation, and /props imitates llama-server."""

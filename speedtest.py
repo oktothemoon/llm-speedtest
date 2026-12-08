@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.62"
+CLIENT_VERSION = "0.3.63"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -665,6 +665,9 @@ def infer_engine_from_text(text: str) -> Optional[str]:
     # Radiance（AMD 专用引擎）也提供 llama-server 兼容接口，必须排在 llama.cpp 之前
     if re.search(r"\bradiance\b", low):
         return "radiance"
+    # Avalon（freriadoc/Avalon）是 llama.cpp 的分叉，进程名仍是 llama-server，必须排在 llama.cpp 之前
+    if re.search(r"\bavalon\b", low):
+        return "avalon"
     if re.search(r"\b(?:llama\.?cpp|llamacpp|llama[-_]?server|ik[-_]?llama|ollama|lm\s*studio|koboldcpp)\b", low):
         return "llamacpp"
     if re.search(r"\bvllm\b", low):
@@ -749,6 +752,9 @@ def _detect_http_engine(endpoint: str, api_key: Optional[str] = None, shape_gues
                         # Basalt 的权重是单个 .basalt 文件；GSQ-RCO 量化 Strata 和 Basalt 都支持，不能直接判成 Strata
                         if any(re.search(r"\.basalt\b", v, re.IGNORECASE) for v in model_strs):
                             return "basalt"
+                        # Avalon 官方模型文件名都带 -Avalon-（自家 IQ3_KS / IQ4_K 量化，主线 llama.cpp 加载不了）
+                        if any(_AVALON_MODEL_RE.search(v) for v in model_strs):
+                            return "avalon"
                         if any(re.search(r"gsq[\s_-]*rco|ista[\s_-]*daslab", v, re.IGNORECASE) for v in model_strs):
                             return "strata"
                         # 只凭 /props 的结构猜 llama.cpp 是弱信号（Strata/Basalt 也提供同结构的 /props）
@@ -759,11 +765,16 @@ def _detect_http_engine(endpoint: str, api_key: Optional[str] = None, shape_gues
     return None
 
 
+_AVALON_MODEL_RE = re.compile(r"(?<![a-z0-9])avalon(?![a-z0-9])", re.IGNORECASE)
+
+
 def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
     """Best-effort engine detection from model name, local process name, HTTP headers, or port."""
     low_model = (model_name or "").lower()
     if re.search(r"\.basalt\b|\bbasalt\b", low_model):
         return "basalt"
+    if _AVALON_MODEL_RE.search(low_model):
+        return "avalon"
     try:
         port = urllib.parse.urlparse(endpoint).port
     except Exception:
@@ -774,6 +785,11 @@ def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = N
         if self_eng:
             return self_eng
         proc_eng = _detect_local_process_engine(port)
+        if proc_eng == "llamacpp":
+            # 进程名 llama-server 也可能是 llama.cpp 的分叉（如 Avalon）：/props 里有更具体的线索就以它为准
+            http_eng = _detect_http_engine(endpoint, api_key=api_key, shape_guess=False)
+            if http_eng:
+                return http_eng
         if proc_eng:
             return proc_eng
         http_eng = _detect_http_engine(endpoint, api_key=api_key, shape_guess=False)
@@ -1505,6 +1521,8 @@ def infer_quant(raw: str) -> Optional[str]:
     # vLLM / SGLang 把 NVFP4 报成 modelopt_fp4 / modelopt_nvfp4
     s = re.sub(r"modelopt[\s_-]*(?:nv)?fp4", "NVFP4", s, flags=re.IGNORECASE)
     has_gsq = bool(re.search(r"gsq[\s_-]*rco|ista[\s_-]*daslab", s, re.IGNORECASE))
+    # Avalon 的文件名把 IQ3_KS / IQ4_K 写成连在一起的 IQ3KS / IQ4K
+    s = re.sub(r"(?<![A-Za-z0-9])IQ([1-4])(KS|K)(?![A-Za-z0-9])", r"IQ\1_\2", s, flags=re.IGNORECASE)
     m = re.search(
         # Radiance 自家格式：IQ4R-V4 / IQ4R-S-V4 / IQ8R-RTN / IQ6R-L、IQR-V4、W4NL64-I8 / W4NL64A8H、EXL3-V3
         # （配方后缀如 -hc8m、-dflash 不算量化名）
@@ -2196,7 +2214,7 @@ def resolve_endpoint(raw: str, api_key: Optional[str] = None, explicit_model: Op
 
 _LLM_PROC_TIER1 = (
     "strata", "basalt", "llama", "ollama", "lmstudio", "lm-studio", "lms",
-    "vllm", "sglang", "mlx", "maya", "radiance", "kobold", "tabby", "jan",
+    "vllm", "sglang", "mlx", "maya", "radiance", "avalon", "kobold", "tabby", "jan",
     "gpt4all", "localai", "exllama", "ik_llama", "llamafile",
 )
 _LLM_PROC_TIER2 = (
@@ -2674,6 +2692,11 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         # Radiance：/version 自报 engine，且它的 /props 模仿 llama-server，所以要排在 /props 之前
         {"field": "runtime", "get": "/version", "key": "engine", "map": "engine_text"},
         {"field": "runtime", "get": "/props", "key": "build_info", "map": "engine_text"},
+        # Avalon（llama.cpp 的分叉）的 build_info 和上游一样，只能靠 /metrics 的 avalon: 指标（要开 --metrics）
+        # 或 /props 里官方模型文件名带的 -Avalon- 认出来
+        {"field": "runtime", "text": "/metrics", "contains": "avalon:", "value": "avalon"},
+        {"field": "runtime", "text": "/props", "regex": "(?i)\"model_path\"\\s*:\\s*\"[^\"]*?(?<![a-z0-9])(avalon)(?![a-z0-9])",
+         "map": "engine_text"},
         {"field": "runtime", "get": "/api/v0/models", "key": "data.0.compatibility_type", "map": "lmstudio"},
         {"field": "runtime", "get": "/api/version", "has": ["version"], "value": "ollama"},
         {"field": "runtime", "text": "/metrics", "contains": "vllm:", "value": "vllm"},
@@ -2729,7 +2752,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
 # runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio / Unsloth 沿用一直以来归入 llamacpp 的约定）
 _RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx",
                       "unsloth": "llamacpp", "unsloth-mlx": "mlx"}
-_KNOWN_ENGINES = ("strata", "basalt", "maya", "llamacpp", "vllm", "sglang", "mlx", "splash", "radiance")
+_KNOWN_ENGINES = ("strata", "basalt", "maya", "avalon", "llamacpp", "vllm", "sglang", "mlx", "splash", "radiance")
 
 _PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
 _PROBE_RULES_SOURCE = "builtin"
@@ -3805,7 +3828,7 @@ def drafter_display(drafter: Optional[str]) -> str:
 
 
 # 默认开启 MTP、且 MTP 开关对成绩影响极大的引擎：必须记录 MTP 状态，天梯图才能分开排
-MTP_SENSITIVE_ENGINES = ("strata", "basalt", "maya")
+MTP_SENSITIVE_ENGINES = ("strata", "basalt", "maya", "avalon")
 
 
 def _detected_from(args: Any) -> Dict[str, str]:
@@ -4390,7 +4413,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--model", help=T("指定要测试的模型名（默认取 /v1/models 返回的第一个模型）", "Model name to test (default: the first model from /v1/models)"))
     p.add_argument("--model-id", help=T("标准模型 ID（例如 qwen38-flash-next、qwen38-27b）", "Leaderboard model ID (e.g. qwen38-flash-next, qwen38-27b)"))
     p.add_argument("--quant", help=T("量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）", "Quantization (e.g. 'GSQ-RCO IQ3_S', 'Q4_K_M', 'FP8')"))
-    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya)"))
+    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon)"))
     p.add_argument("--engine-version", help=T("推理引擎版本号（例如 0.2.15）", "Engine version (e.g. 0.2.15)"))
     p.add_argument("--backend", help=T("计算后端（cuda / rocm / vulkan / metal）", "Compute backend (cuda / rocm / vulkan / metal)"))
     p.add_argument("--kv-cache", help=T("KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）", "KV cache precision (f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4)"))
