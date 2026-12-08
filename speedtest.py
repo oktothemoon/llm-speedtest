@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.59"
+CLIENT_VERSION = "0.3.60"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -3408,6 +3408,37 @@ def load_corpus(log: Optional[LogFn] = None) -> str:
     return text
 
 
+def _prompt_notice_path() -> str:
+    # 和 client_id 放在同一个配置目录；文件里只有题目版本号
+    return os.path.join(os.path.dirname(get_client_id_path()), "prompt_notice_seen")
+
+
+def show_prompt_change_notice(emit: Callable[..., None]) -> None:
+    """Explain the new text prompt once per machine (per PROMPT_ID), so a lower speculative-decoding speed is not a surprise."""
+    path = _prompt_notice_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            if f.read().strip() == PROMPT_ID:
+                return
+    except OSError:
+        pass
+    emit(T(
+        "▸ 测法更新：从 v0.3.59 起，文字档题目改用真实的小说文本（以前是同一段话反复拼接），更贴近日常使用。"
+        "开启投机解码（MTP / 草稿模型）时，生成速度会比旧版测得的低一截，这是测法更接近真实使用了，不是机器变慢；"
+        "不开投机解码时基本不受影响。",
+        "▸ Method update: since v0.3.59 the text tiers use real novel text (it used to be one paragraph repeated), "
+        "which is closer to everyday use. With speculative decoding (MTP / draft model) on, generation will be "
+        "noticeably slower than older versions measured: the test is more realistic now, your machine did not get slower. "
+        "Without speculative decoding the numbers barely change.",
+    ), "36")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(PROMPT_ID + "\n")
+    except OSError:
+        pass  # 写不了就下次再提示一遍，不影响测速
+
+
 def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = DEFAULT_CHARS_PER_TOKEN) -> str:
     # Unique nonce at the beginning prevents KV prefix-cache reuse between runs.
     header = f"[Bench run {nonce}] Read the excerpt below and then answer the question after it.\n\n"
@@ -4155,6 +4186,7 @@ def run_benchmark_tiers(
     emit = log or _stderr_log
     # 先备好文字档题目：缺文件时在这里下载并提示，失败也在开测前报错，而不是混在预热里看起来像模型加载慢
     load_corpus(log=emit)
+    show_prompt_change_notice(emit)
     if not drafter:
         # 显示「DFlash2 接受率」而不是笼统的「MTP 接受率」：一次猜 7 个和猜 2 个的接受率不能直接比
         try:
@@ -5184,6 +5216,32 @@ def personal_best_info(ranking: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def prompt_change_note(payload: Dict[str, Any], ranking: Any) -> Optional[str]:
+    """When this run is below a personal best that may come from the old text prompt, say why.
+
+    Backends that send personal_best_prompt_id get a definite answer; older ones get a conditional one.
+    Nothing is said when speculative decoding is known to be off: the prompt change barely moves those numbers.
+    """
+    if not isinstance(ranking, dict):
+        return None
+    pb = personal_best_info(ranking)
+    if pb["is_pb"] or pb["below"] <= 0.05:
+        return None
+    if ((payload or {}).get("software") or {}).get("mtp") is False:
+        return None
+    why_zh = ("从 v0.3.59 起文字档题目改用真实小说文本，更贴近日常使用；开启投机解码（MTP / 草稿模型）时生成速度会比旧题目低一截。"
+              "这是测法变了，不是机器变慢，新旧题目的成绩不宜直接比较。")
+    why_en = ("Since v0.3.59 the text tiers use real novel text, closer to everyday use; with speculative decoding "
+              "(MTP / draft model) on, generation is noticeably slower than with the old prompt. The test changed, "
+              "your machine did not get slower; results from the two prompts are not directly comparable.")
+    if "personal_best_prompt_id" in ranking:
+        if ranking.get("personal_best_prompt_id") == PROMPT_ID:
+            return None
+        return T("你的个人最佳是用旧题目测的：" + why_zh, "Your personal best was measured with the old prompt. " + why_en)
+    return T("如果你的个人最佳是用 v0.3.58 及更早版本测的：" + why_zh,
+             "If your personal best was measured with v0.3.58 or earlier: " + why_en)
+
+
 def print_upload_ceremony(
     payload: Dict[str, Any],
     resp: Dict[str, Any],
@@ -5350,6 +5408,10 @@ def print_upload_ceremony(
                 f"  ★ 同模型速度排名：第 {_c(str(same_model_rank), '1;36')} / {same_model_total} 名",
                 f"  ★ Rank for this model: #{_c(str(same_model_rank), '1;36')} of {same_model_total}",
             ))
+
+    prompt_note = prompt_change_note(payload, ranking)
+    if prompt_note:
+        ranking_lines.append(f"  ◆ {prompt_note}")
 
     community_lines: List[str] = [f"  ! {line}" for line in review]
     if not_on_board:

@@ -16,6 +16,10 @@ from unittest import mock
 os.environ["LLM_SPEEDTEST_PROBE_RULES"] = "builtin"
 # 测试默认按中文界面断言文案；英文界面另有专门的测试
 os.environ["LLM_SPEEDTEST_LANG"] = "zh"
+# 测试不写真实的配置目录（client_id、测法更新提示的已读标记都放在这里）
+import tempfile as _tempfile
+_TEST_CONFIG_DIR = _tempfile.mkdtemp(prefix="llm-speedtest-test-")
+os.environ.setdefault("LLM_SPEEDTEST_CLIENT_ID_FILE", os.path.join(_TEST_CONFIG_DIR, "client_id"))
 
 import speedtest
 
@@ -1123,6 +1127,39 @@ class TestLocalListeningDiscovery(unittest.TestCase):
         data = speedtest.load_corpus().encode("utf-8")
         self.assertIsNotNone(speedtest._decode_corpus(data.replace(b"\n", b"\r\n")))
         self.assertIsNone(speedtest._decode_corpus(data[:-10]))
+
+    def test_prompt_change_notice_shows_once_per_prompt_id(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"LLM_SPEEDTEST_CLIENT_ID_FILE": os.path.join(d, "client_id")}):
+            logs: List[str] = []
+            emit = lambda m, c=None: logs.append(m)
+            speedtest.show_prompt_change_notice(emit)
+            speedtest.show_prompt_change_notice(emit)
+            self.assertEqual(len(logs), 1)
+            self.assertIn("测法更新", logs[0])
+            with open(os.path.join(d, "prompt_notice_seen"), "w", encoding="utf-8") as f:
+                f.write("older-prompt\n")  # 以后再换题目时会重新提示
+            speedtest.show_prompt_change_notice(emit)
+            self.assertEqual(len(logs), 2)
+
+    def test_prompt_change_note_explains_drop_below_old_personal_best(self):
+        below = {"is_personal_best": False, "vs_personal_best": -35.9, "personal_best_tg": 214.2}
+        on = {"software": {"mtp": True}}
+        unknown = {"software": {"mtp": None}}
+        self.assertIn("如果你的个人最佳是用 v0.3.58", speedtest.prompt_change_note(on, below))
+        self.assertIsNotNone(speedtest.prompt_change_note(unknown, below))
+        # 明确没开投机解码：换题目基本不影响速度，不拿它当理由
+        self.assertIsNone(speedtest.prompt_change_note({"software": {"mtp": False}}, below))
+        # 刷新了个人最佳、或差距可以忽略：不提示
+        self.assertIsNone(speedtest.prompt_change_note(on, dict(below, is_personal_best=True)))
+        self.assertIsNone(speedtest.prompt_change_note(on, dict(below, vs_personal_best=-0.01)))
+        # 新后端告诉我们个人最佳用的题目
+        old_best = dict(below, personal_best_prompt_id=None)
+        self.assertIn("你的个人最佳是用旧题目测的", speedtest.prompt_change_note(on, old_best))
+        same = dict(below, personal_best_prompt_id=speedtest.PROMPT_ID)
+        self.assertIsNone(speedtest.prompt_change_note(on, same))
 
     def test_missing_corpus_is_downloaded_gzipped_and_saved(self):
         import gzip

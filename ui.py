@@ -1123,6 +1123,12 @@ $('btn-upload').onclick = async () => {{
       extraLine = boardNotice + (extraLine ? ' ' + extraLine : '');
     }}
 
+    // 低于个人最佳且最佳可能是旧题目测的：说明是测法变了，不是机器变慢
+    if (res.prompt_note) {{
+      const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }}[c]));
+      extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{esc(res.prompt_note)}}`;
+    }}
+
     const reviewNotes = Array.isArray(res.review_notes) ? res.review_notes : [];
     if (reviewNotes.length) {{
       const hasFlagged = (resp.results || []).some((r) => r && r.status === 'flagged');
@@ -1520,6 +1526,9 @@ def create_ui_server(
                     "review_notes": st_module.review_notice(resp) if isinstance(resp, dict) else [],
                     "board_notice": st_module.board_notice(
                         model_id, resp.get("ranking") if isinstance(resp, dict) else None
+                    ),
+                    "prompt_note": st_module.prompt_change_note(
+                        payload, resp.get("ranking") if isinstance(resp, dict) else None
                     ),
                 })
             else:
