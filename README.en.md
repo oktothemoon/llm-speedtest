@@ -89,6 +89,7 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 | `--endpoint URL` | Local OpenAI-compatible URL or port (e.g. `8080` or `http://127.0.0.1:8080/v1`); auto-scans if omitted |
 | `--api-key KEY` | API key for the local server (optional, never uploaded; in interactive mode a 401 also triggers a prompt) |
 | `--ctx 1k,32k,64k,128k,256k` | Input context sizes to test, comma-separated, `k` suffix supported (default: all; sizes beyond the server limit are skipped) |
+| `--no-code` | Skip the code tier. After the text tiers a fixed coding task runs by default (thinking off, up to 512 tokens a run): with speculative decoding such as MTP / DFlash2, code is much faster, so this tier has its own board on the leaderboard and is never mixed with the text tiers |
 | `--gen-tokens 256` | Max generated tokens per run (default `256`, same for every context size) |
 | `--runs 3` | Runs per short-context size, median is reported (default `3`; sizes ≥64k always run once) |
 | `--engine` / `--quant` / `--kv-cache` / `--mtp` / `--drafter` | Inference engine, quantization, KV cache precision (`f16`/`bf16`/`fp8`/`int8`/`q8_0`/`q4_0`), whether MTP is enabled, and which drafter runs (`mtp`/`dflash2`/`dspark`/`eagle`/`lookup`/`off`). When left out, the server's own report is used first |

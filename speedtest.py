@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.57"
+CLIENT_VERSION = "0.3.58"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -50,6 +50,8 @@ MAX_PLAUSIBLE_PP_TPS = 500000.0
 BURST_DECODE_S = 0.002
 # 记录不接受 ignore_eos 参数的本机服务（首次 400/422 后自动去掉该参数重试，后续请求不再携带）
 _NO_IGNORE_EOS_ENDPOINTS: set = set()
+# 不认关闭思考参数（chat_template_kwargs / Ollama think）且因此报错的服务
+_NO_THINK_PARAM_ENDPOINTS: set = set()
 # endpoint -> Ollama 原生 API 根地址（None 表示不是 Ollama 或原生接口不可用）
 _OLLAMA_NATIVE_ROOTS: Dict[str, Optional[str]] = {}
 
@@ -1017,6 +1019,64 @@ FILLER_PARAGRAPH = (
     "Mixture-of-Experts architectures reduce active parameters per token while "
     "requiring sufficient VRAM or high-bandwidth system memory to hold expert weights. "
 )
+
+
+# 代码档：固定的一道编程题（约 1k token 的需求说明，不含任何现成代码，避免靠照抄上下文的草稿器被抬高），
+# 关闭思考、温度 0、每轮最多 CODE_GEN_TOKENS。开了推测解码时代码好预测、更快，所以单独成榜，不和文字档混排。
+CODE_GEN_TOKENS = 512
+CODE_SPEC = """\
+Specification: module `jobq` -- a small in-process job queue with retries, rate limiting and a result cache.
+
+1. Priority. An IntEnum named Priority with members LOW = 0, NORMAL = 1, HIGH = 2 and CRITICAL = 3. Higher values
+run first. Jobs with the same priority run in the order they were submitted (FIFO), which the queue must guarantee
+by keeping a monotonically increasing sequence number next to each entry.
+
+2. Job. A frozen dataclass named Job with the fields: job_id (str), name (str), payload (dict[str, object]),
+priority (Priority, default NORMAL), max_attempts (int, default 3), timeout_s (float, default 30.0) and
+created_at (float, set by the queue from a monotonic clock when the job is submitted). Validate in __post_init__
+that max_attempts is between 1 and 10 and that timeout_s is positive; raise ValueError with a clear message otherwise.
+
+3. JobResult. A dataclass named JobResult with the fields: job_id (str), ok (bool), value (object | None),
+error (str | None), attempts (int) and duration_s (float). Add a classmethod success(job_id, value, attempts,
+duration_s) and a classmethod failure(job_id, error, attempts, duration_s) that build the two kinds of result.
+
+4. RetryPolicy. A dataclass with base_delay_s (float, default 0.5), factor (float, default 2.0), max_delay_s
+(float, default 30.0) and jitter (float between 0 and 1, default 0.1). Method delay_for(attempt: int,
+rng: random.Random) -> float returns min(max_delay_s, base_delay_s * factor ** (attempt - 1)) multiplied by a
+random value in [1 - jitter, 1 + jitter]. Attempt numbers start at 1; raise ValueError for attempt < 1.
+
+5. TokenBucket. A rate limiter with a capacity (int) and a refill rate in tokens per second (float). It takes a
+clock callable (default time.monotonic) so tests can control time. Method try_acquire(n: int = 1) -> bool removes
+n tokens if they are available and returns True, otherwise returns False and removes nothing. Method
+wait_time(n: int = 1) -> float returns how many seconds until n tokens will be available (0.0 if they already are).
+Refilling happens lazily inside both methods, based on the time elapsed since the last refill, and never exceeds
+the capacity.
+
+6. LRUCache. A generic least-recently-used cache, LRUCache[K, V], built on collections.OrderedDict, with a maximum
+size and an optional time-to-live in seconds. Methods: get(key) -> V | None (moves the key to the most recent
+position; expired entries count as missing and are removed), put(key, value), __len__, and a stats() method that
+returns a dict with the keys hits, misses, evictions and expirations.
+
+7. JobQueue. The main class. Its constructor takes handlers: dict[str, Callable[[dict[str, object]], object]],
+a RetryPolicy, a TokenBucket, an LRUCache[str, JobResult] and an optional random seed. Methods:
+- submit(name, payload, priority=Priority.NORMAL, max_attempts=3) -> str creates a Job with a new uuid4 hex id,
+  pushes it onto a heapq keyed by (-priority, sequence) and returns the id. Unknown handler names raise KeyError.
+- run_next() -> JobResult | None pops the highest-priority job, waits for the rate limiter, calls the handler and
+  retries failures according to the RetryPolicy, sleeping through an injectable sleep function. The result is
+  stored in the cache under the job id and also returned. An empty queue returns None.
+- run_all() -> list[JobResult] keeps calling run_next() until the queue is empty.
+- result(job_id) -> JobResult | None reads from the cache.
+- pending() -> int returns the number of queued jobs.
+Use the logging module (logger = logging.getLogger(__name__)) for one info line per finished job and one warning
+line per retry. Never swallow KeyboardInterrupt.
+
+8. Tests. After the module, write pytest tests that cover: FIFO order within a priority, priority order across
+priorities, the retry delays (with a seeded random.Random), a handler that fails twice and then succeeds, a handler
+that always fails, the token bucket with a fake clock, LRU eviction order, TTL expiry with a fake clock, and the
+validation errors in Job.
+
+Write clean, idiomatic Python 3.11 with full type hints and short docstrings.
+"""
 
 
 def run_cmd(cmd: List[str], timeout: float = 5.0) -> str:
@@ -3275,6 +3335,24 @@ def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = 5.6) -
     return header + body
 
 
+def build_code_prompt(nonce: str) -> str:
+    """The fixed code-tier task. The nonce up front defeats prefix caching between runs, as for the text tiers."""
+    return (
+        f"[Bench run {nonce}] Implement the Python module described in the specification below. "
+        f"Reply with code only: one Python code block containing the complete module, followed by a second "
+        f"code block with the pytest tests. Do not explain anything before or after the code.\n\n"
+        + CODE_SPEC
+    )
+
+
+_CODE_MARK_RE = re.compile(r"^\s*(?:def |class |import |from \w+ import |@dataclass|```python)", re.MULTILINE)
+
+
+def looks_like_code(text: str) -> bool:
+    """True when a reply is mostly Python code (several def / class / import lines), not prose."""
+    return len(_CODE_MARK_RE.findall(text or "")) >= 3
+
+
 def ollama_native_root(endpoint: str, api_key: Optional[str] = None) -> Optional[str]:
     """Return the Ollama native API root (e.g. http://127.0.0.1:11434) when the endpoint is Ollama, else None.
 
@@ -3307,6 +3385,7 @@ def _run_ollama_native_completion(
     gen_tokens: int,
     api_key: Optional[str] = None,
     timeout: float = 300.0,
+    no_think: bool = False,
 ) -> Dict[str, Any]:
     """Stream one request through Ollama's native /api/chat and convert its engine timings."""
     body: Dict[str, Any] = {
@@ -3315,6 +3394,8 @@ def _run_ollama_native_completion(
         "stream": True,
         "options": {"temperature": 0, "num_predict": gen_tokens},
     }
+    if no_think and root not in _NO_THINK_PARAM_ENDPOINTS:
+        body["think"] = False
     headers = {"Content-Type": "application/json", "Accept": "application/x-ndjson", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -3323,7 +3404,18 @@ def _run_ollama_native_completion(
     t_first: Optional[float] = None
     t_end: Optional[float] = None
     final: Dict[str, Any] = {}
-    with _urlopen(req, timeout=timeout) as resp:
+    content_parts: List[str] = []
+    think_chars = 0
+    try:
+        resp_cm = _urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        # 不支持思考开关的模型（Ollama 报 "does not support thinking"）：去掉 think 再试
+        if "think" in body and e.code in (400, 422, 500):
+            _NO_THINK_PARAM_ENDPOINTS.add(root)
+            return _run_ollama_native_completion(root, model_name, prompt, gen_tokens, api_key=api_key,
+                                                 timeout=timeout, no_think=no_think)
+        raise
+    with resp_cm as resp:
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="ignore").strip()
             if not line:
@@ -3338,6 +3430,10 @@ def _run_ollama_native_completion(
                 raise RuntimeError(f"Ollama error: {obj.get('error')}")
             msg = obj.get("message") or {}
             piece = (msg.get("content") or "") + (msg.get("thinking") or "") if isinstance(msg, dict) else ""
+            if isinstance(msg, dict):
+                think_chars += len(msg.get("thinking") or "")
+                if msg.get("content") and sum(len(x) for x in content_parts) < 8000:
+                    content_parts.append(msg["content"])
             if piece:
                 now = time.perf_counter()
                 if t_first is None:
@@ -3380,6 +3476,8 @@ def _run_ollama_native_completion(
         "source": source,
         "tokens_estimated": eval_n <= 0,
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
+        "think_chars": think_chars,
+        "content_head": "".join(content_parts)[:8000],
     }
 
 
@@ -3391,12 +3489,13 @@ def run_single_completion(
     api_key: Optional[str] = None,
     timeout: float = 300.0,
     ttft_overhead_s: float = 0.0,
+    no_think: bool = False,
 ) -> Dict[str, Any]:
     ollama_root = ollama_native_root(endpoint, api_key=api_key)
     if ollama_root:
         try:
             return _run_ollama_native_completion(
-                ollama_root, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout
+                ollama_root, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout, no_think=no_think
             )
         except urllib.error.HTTPError as e:
             if e.code not in (404, 405, 501):
@@ -3419,6 +3518,10 @@ def run_single_completion(
     use_ignore_eos = ep_key not in _NO_IGNORE_EOS_ENDPOINTS
     if use_ignore_eos:
         body["ignore_eos"] = True
+    # 代码档关闭思考：vLLM / SGLang / llama.cpp / Radiance 等认 chat_template_kwargs.enable_thinking；不认且报错的服务去掉重试
+    use_no_think = no_think and ep_key not in _NO_THINK_PARAM_ENDPOINTS
+    if use_no_think:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -3429,16 +3532,25 @@ def run_single_completion(
     t_end: Optional[float] = None
     chunk_tokens = 0
     out_chars = 0
+    think_chars = 0
+    content_parts: List[str] = []
     usage: Dict[str, Any] = {}
     timings: Dict[str, Any] = {}
 
     try:
         resp_cm = _urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
+        if use_no_think and e.code in (400, 422):
+            _NO_THINK_PARAM_ENDPOINTS.add(ep_key)
+            return run_single_completion(
+                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think,
+            )
         if use_ignore_eos and e.code in (400, 422):
             _NO_IGNORE_EOS_ENDPOINTS.add(ep_key)
             return run_single_completion(
-                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout, ttft_overhead_s=ttft_overhead_s
+                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think,
             )
         raise
 
@@ -3464,6 +3576,11 @@ def run_single_completion(
             if choices and isinstance(choices[0], dict):
                 delta = choices[0].get("delta") or {}
                 piece = delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning")
+                think_piece = delta.get("reasoning_content") or delta.get("reasoning")
+                if think_piece and not delta.get("content"):
+                    think_chars += len(think_piece)
+                elif delta.get("content") and sum(len(x) for x in content_parts) < 8000:
+                    content_parts.append(delta["content"])
                 if piece:
                     now = time.perf_counter()
                     if t_first is None:
@@ -3526,6 +3643,8 @@ def run_single_completion(
         "source": source,
         "tokens_estimated": tokens_estimated and source != "timings",
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
+        "think_chars": think_chars,
+        "content_head": "".join(content_parts)[:8000],
         **_draft_stats(timings),
     }
 
@@ -3780,31 +3899,44 @@ def benchmark_context(
     timeout: Optional[float] = None,
     ttft_overhead_s: float = 0.0,
     drafter: Optional[str] = None,
+    workload: str = "prose",
 ) -> Tuple[Dict[str, Any], float]:
-    """Run one context tier (median of N runs). Shared by the CLI and the local WebUI."""
+    """Run one context tier (median of N runs). Shared by the CLI and the local WebUI.
+
+    workload="code" runs the fixed coding task instead (thinking off, ctx_prompt ignored) and marks the result."""
     emit = log or _stderr_log
+    is_code = workload == "code"
     samples: List[Dict[str, Any]] = []
-    tier_runs = effective_runs_for_ctx(ctx_prompt, runs)
+    tier_runs = max(1, runs) if is_code else effective_runs_for_ctx(ctx_prompt, runs)
     req_timeout = timeout or timeout_for_ctx(ctx_prompt)
-    ctx_lbl = tier_label or format_ctx_label(ctx_prompt)
+    ctx_lbl = tier_label or (T("代码", "code") if is_code else format_ctx_label(ctx_prompt))
     cpt = chars_per_token
-    emit(T(
-        f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
-        f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
-    ), "1;36")
+    if is_code:
+        emit(T(
+            f"\n>> 开始测速 [代码]（固定编程题，关闭思考，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮；"
+            f"单独成榜，不和文字档比）：",
+            f"\n>> Benchmarking [code] (fixed coding task, thinking off, up to {gen_tokens} tok per run, "
+            f"{_runs_en(tier_runs)}; ranked separately from the text tiers):",
+        ), "1;36")
+    else:
+        emit(T(
+            f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
+            f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
+        ), "1;36")
     for i in range(tier_runs):
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000}"
-        prompt = build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
+        prompt = build_code_prompt(nonce) if is_code else build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
         slow_hint = T("（长上下文读题较慢，请耐心等待）", " (long contexts take a while to read, please wait)") if ctx_prompt >= 16384 else ""
         spin = _Spinner(T(f"第 {i + 1}/{tier_runs} 轮测速中{slow_hint}", f"Run {i + 1}/{tier_runs} in progress{slow_hint}"), enabled=log is None)
         if slow_hint and not spin.enabled:
             emit(T(f"   第 {i + 1}/{tier_runs} 轮进行中{slow_hint}...", f"   Run {i + 1}/{tier_runs} in progress{slow_hint}..."))
         with spin:
             r = run_single_completion(
-                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout, ttft_overhead_s=ttft_overhead_s
+                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout,
+                ttft_overhead_s=ttft_overhead_s, no_think=is_code,
             )
         samples.append(r)
-        if r["prompt_tokens"] >= 200:
+        if r["prompt_tokens"] >= 200 and not is_code:
             measured_cpt = len(prompt) / float(r["prompt_tokens"])
             if 3.0 <= measured_cpt <= 8.0:
                 cpt = measured_cpt
@@ -3838,6 +3970,11 @@ def benchmark_context(
     if prob:
         res["timing_invalid"] = prob
     draft_n = sum(int(s.get("draft_n") or 0) for s in samples)
+    if is_code:
+        res["workload"] = "code"
+        problem = code_sample_problem(samples)
+        if problem:
+            res["code_invalid"] = problem
     if draft_n > 0:
         res["draft_accept_rate"] = round(sum(int(s.get("draft_accepted") or 0) for s in samples) / draft_n, 3)
         with_gen = [s for s in samples if s.get("draft_n") and s.get("draft_gen")]
@@ -3847,6 +3984,28 @@ def benchmark_context(
             if spt:
                 res["draft_step_tokens"] = spt
     return res, cpt
+
+
+def result_label(r: Dict[str, Any]) -> str:
+    """Tier label of an uploaded result: 1k / 32k ... or 代码 / code."""
+    if r.get("workload") == "code":
+        return T("代码", "code")
+    return format_ctx_label(int(r.get("ctx_prompt") or 0))
+
+
+def code_sample_problem(samples: List[Dict[str, Any]]) -> Optional[str]:
+    """Why a code-tier run cannot go on the code board, or None.
+
+    thinking: the model still wrote reasoning (the engine ignored the switch), so the speed is of prose, not code.
+    not_code: the reply does not look like Python code."""
+    for smp in samples:
+        think = int(smp.get("think_chars") or 0)
+        head = str(smp.get("content_head") or "")
+        if think > 200 and think > len(head) * 0.2:
+            return "thinking"
+        if not looks_like_code(head):
+            return "not_code"
+    return None
 
 
 def draft_text(r: Dict[str, Any], drafter: Optional[str] = None) -> str:
@@ -3891,8 +4050,12 @@ def run_benchmark_tiers(
     warmup: bool = True,
     log: Optional[LogFn] = None,
     drafter: Optional[str] = None,
+    code: bool = True,
 ) -> List[Dict[str, Any]]:
     """Warm up, then benchmark each context tier in order. Shared by the CLI and the local WebUI.
+
+    With code=True a fixed coding task (thinking off) runs last and is returned as an extra result with
+    workload="code"; the leaderboard ranks it on its own board.
 
     A failing tier after at least one success keeps the finished tiers and stops (usually the
     server's context/VRAM limit); a failure on the very first tier is raised to the caller.
@@ -4011,7 +4174,56 @@ def run_benchmark_tiers(
         else:
             emit(T(f"   [{lbl}] 重测结果 {again['tg_tps']} tok/s，保留原成绩 {cur['tg_tps']} tok/s",
                    f"   [{lbl}] re-run gave {again['tg_tps']} tok/s; keeping the original {cur['tg_tps']} tok/s"))
-    return drop_invalid_tiers(results, [d[0] for d in done], emit)
+    good = drop_invalid_tiers(results, [d[0] for d in done], emit)
+    if code and good:
+        code_res = run_code_tier(endpoint, model_name, good, api_key=api_key, log=log,
+                                 ttft_overhead_s=overhead, drafter=drafter)
+        if code_res:
+            good.append(code_res)
+    return good
+
+
+def run_code_tier(
+    endpoint: str,
+    model_name: str,
+    prose_results: List[Dict[str, Any]],
+    api_key: Optional[str] = None,
+    log: Optional[LogFn] = None,
+    ttft_overhead_s: float = 0.0,
+    drafter: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The code tier, after the text tiers. Never fails the run: problems only skip this tier."""
+    emit = log or _stderr_log
+    first = prose_results[0] if prose_results else {}
+    # 慢机器（1k 档不到 20 tok/s）只跑 1 轮，免得多等几分钟
+    runs = 1 if float(first.get("tg_tps") or 0) < 20 else 2
+    try:
+        res, _ = benchmark_context(
+            endpoint, model_name, 1024, CODE_GEN_TOKENS, runs, api_key=api_key, log=log,
+            timeout=timeout_for_ctx(4096), ttft_overhead_s=ttft_overhead_s, drafter=drafter, workload="code",
+        )
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:
+        emit(T(f"! [代码] 测速未完成（{e}），不影响上面的文字档成绩。",
+               f"! [code] did not finish ({e}); the text tiers above are unaffected."), "33")
+        return None
+    if res.get("timing_invalid"):
+        emit(T(f"! [代码] 计时无效（{timing_problem_text(res['timing_invalid'])}），这一项不上传。",
+               f"! [code] invalid timing ({timing_problem_text(res['timing_invalid'])}); not uploaded."), "33")
+        return None
+    problem = res.pop("code_invalid", None)
+    if problem == "thinking":
+        emit(T("! [代码] 推理服务没有关闭思考，生成的仍是思考文字，测到的不是写代码的速度，这一项不上传。"
+               "可在引擎设置里关闭思考（reasoning / thinking）后重测。",
+               "! [code] The server kept thinking, so this measured reasoning text, not code; not uploaded. "
+               "Turn thinking off in the engine's settings and run again."), "33")
+        return None
+    if problem == "not_code":
+        emit(T("! [代码] 模型的回复看起来不是 Python 代码，这一项不上传。",
+               "! [code] The reply does not look like Python code; not uploaded."), "33")
+        return None
+    return res
 
 
 class TimingInvalidError(RuntimeError):
@@ -4077,6 +4289,9 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--gen-tokens", type=int, default=256, help=T("每轮生成 token 上限（默认 256，各上下文档位统一）", "Max tokens generated per run (default 256, same for every context tier)"))
     p.add_argument("--runs", type=int, default=3, help=T("短上下文每档测速轮数，取中位数（默认 3；≥64k 自动 1 轮）", "Runs per short-context tier, median taken (default 3; ≥64k always 1 run)"))
     p.add_argument("--no-warmup", action="store_true", help=T("跳过预热请求", "Skip the warm-up request"))
+    p.add_argument("--no-code", action="store_true", help=T(
+        "跳过代码档（文字档测完后默认加测一道固定编程题，关闭思考，单独成榜）",
+        "Skip the code tier (by default a fixed coding task runs after the text tiers, thinking off, ranked separately)"))
 
     # Optional leaderboard identity & tuning note (voluntary public fields; anonymous if omitted)
     p.add_argument("--name", "--nickname", dest="nickname", help=T("选填：天梯图公开署名（≤20字，不含网址，留空匿名）", "Optional: public display name on the leaderboard (≤20 chars, no URLs; empty = anonymous)"))
@@ -4700,7 +4915,7 @@ def print_summary(payload: Dict[str, Any]) -> None:
         lines.append(f"  ◆ {' | '.join(meta_parts)}")
     for r in payload["results"]:
         src_lbl = source_label(r["source"])
-        lbl = format_ctx_label(r["ctx_prompt"])
+        lbl = result_label(r)
         tg_txt = _c(str(r['tg_tps']) + ' tok/s', '1;33')
         lines.append(T(
             f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → 生成 {tg_txt} | "
@@ -4966,7 +5181,7 @@ def print_upload_ceremony(
         info_lines.append(T(f"  ▸ 多档实测成绩（共 {len(results)} 档） · 署名：{author}",
                             f"  ▸ Results for {len(results)} context tiers · name: {author}"))
         for r in results:
-            lbl = format_ctx_label(r.get("ctx_prompt") or 0)
+            lbl = result_label(r)
             tg = _c(str(r.get('tg_tps', '-')) + ' tok/s', '1;32')
             info_lines.append(T(
                 f"     [{lbl:>5}] 生成 {tg}  |  读题 {r.get('pp_tps') or '-'} tok/s  |  首字 {r.get('ttft_ms') or '-'} ms",
@@ -5359,6 +5574,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ctx_limit=effective_ctx_limit,
         warmup=not args.no_warmup,
         drafter=getattr(args, "drafter", None) if getattr(args, "mtp", None) != "false" else None,
+        code=not getattr(args, "no_code", False),
     )
 
     if not results:

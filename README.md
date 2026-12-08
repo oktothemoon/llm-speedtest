@@ -88,6 +88,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 | `--endpoint URL` | 本机 OpenAI 兼容地址或端口号（如 `8080` 或 `http://127.0.0.1:8080/v1`，不填则自动扫描） |
 | `--api-key KEY` | 本机推理服务 API Key（选填，绝不上传；交互模式下遇到 401 也会自动提示输入） |
 | `--ctx 1k,32k,64k,128k,256k` | 要测试的输入上下文档位，逗号分隔、支持 `k` 缩写（默认全测，超限档位自动跳过） |
+| `--no-code` | 跳过代码档。文字各档测完后默认加测一道固定编程题（关闭思考，每轮最多 512 token）：开了 MTP / DFlash2 等推测解码时写代码明显更快，这一档在天梯图上单独成榜，不和文字档混排 |
 | `--gen-tokens 256` | 每轮生成 token 上限（默认 `256`，各上下文档位统一） |
 | `--runs 3` | 短上下文每档测速轮数，取中位数（默认 `3`；≥64k 自动 1 轮） |
 | `--engine` / `--quant` / `--kv-cache` / `--mtp` / `--drafter` | 推理引擎、量化版本、KV Cache 精度（`f16`/`bf16`/`fp8`/`int8`/`q8_0`/`q4_0`）、是否开启 MTP、实际使用的草稿器（`mtp`/`dflash2`/`dspark`/`eagle`/`lookup`/`off`）。都不填时会优先读推理服务自报的信息 |

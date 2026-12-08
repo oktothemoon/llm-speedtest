@@ -1620,7 +1620,7 @@ class TierRunnerTests(unittest.TestCase):
             res = speedtest.run_benchmark_tiers(
                 "http://127.0.0.1:1/v1", "m", [1024, 32768, 65536, 131072], 256, 3,
                 warmup=True, log=lambda m, c=None: lines.append(m),
-            )
+             code=False)
         self.assertEqual(warm.call_count, 1)
         self.assertEqual([r["ctx_prompt"] for r in res], [1024, 32768])
         self.assertEqual(len(calls), 3)  # stops after the 64k failure
@@ -1638,7 +1638,7 @@ class TierRunnerTests(unittest.TestCase):
 
         with mock.patch.object(speedtest, "benchmark_context", side_effect=fake_bc) as bc:
             res = speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 32768], 256, 3,
-                                                warmup=False, log=lambda m, c=None: lines.append(m))
+                                                warmup=False, log=lambda m, c=None: lines.append(m), code=False)
         self.assertEqual([r["ctx_prompt"] for r in res], [1024])
         self.assertEqual(bc.call_count, 2)  # 1k 比无效的 32k「慢」也不触发重测
         self.assertTrue(any("[32k] 计时无效" in ln for ln in lines))
@@ -1647,7 +1647,7 @@ class TierRunnerTests(unittest.TestCase):
         with mock.patch.object(speedtest, "benchmark_context", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024], 256, 3, warmup=False,
-                                              log=lambda m, c=None: None)
+                                              log=lambda m, c=None: None, code=False)
 
 
 class EdgeCaseTests(unittest.TestCase):
@@ -1769,7 +1769,7 @@ class EdgeCaseTests(unittest.TestCase):
         with mock.patch.object(speedtest, "server_busy", return_value=True), \
                 mock.patch.object(speedtest, "benchmark_context", return_value=({"ctx_prompt": 1024, "pp_tps": 1}, 5.6)):
             speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024], 64, 1, warmup=False,
-                                          log=lambda m, c=None: lines.append(m))
+                                          log=lambda m, c=None: lines.append(m), code=False)
         self.assertTrue(any("正在处理其他请求" in ln for ln in lines))
 
     def test_non_interactive_run_names_the_model_and_warns_about_others(self):
@@ -1870,13 +1870,13 @@ class PrefillEstimateTests(unittest.TestCase):
     def test_runner_measures_overhead_only_for_sse_engines(self):
         lines: List[str] = []
         ep = self._serve(overhead_s=0.1, prefill_tps=8000.0)
-        res = speedtest.run_benchmark_tiers(ep, "m", [1024], 16, 1, warmup=True, log=lambda m, c=None: lines.append(m))
+        res = speedtest.run_benchmark_tiers(ep, "m", [1024], 16, 1, warmup=True, log=lambda m, c=None: lines.append(m), code=False)
         self.assertTrue(any("固定开销约" in ln for ln in lines))
         self.assertGreater(res[0]["pp_tps"], 8000 * 0.75)
 
         lines2: List[str] = []
         ep2 = self._serve(with_timings=True)
-        speedtest.run_benchmark_tiers(ep2, "m", [1024], 16, 1, warmup=True, log=lambda m, c=None: lines2.append(m))
+        speedtest.run_benchmark_tiers(ep2, "m", [1024], 16, 1, warmup=True, log=lambda m, c=None: lines2.append(m), code=False)
         self.assertFalse(any("固定开销约" in ln for ln in lines2))
 
 
@@ -1999,7 +1999,7 @@ class RemeasureTests(unittest.TestCase):
                 mock.patch.object(speedtest, "server_busy", return_value=False), \
                 mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None):
             res = speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", ctxs, 256, 3, ctx_limit=300000,
-                                                warmup=False, log=lambda m, c=None: lines.append(m))
+                                                warmup=False, log=lambda m, c=None: lines.append(m), code=False)
         return res, calls, lines
 
     def test_r9700_case_64k_dip_is_remeasured_and_better_result_kept(self):
@@ -2036,7 +2036,7 @@ class RemeasureTests(unittest.TestCase):
                 mock.patch.object(speedtest, "server_busy", return_value=False), \
                 mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None):
             speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 262144], 256, 1, ctx_limit=300000,
-                                          warmup=False, log=lambda m, c=None: lines.append(m))
+                                          warmup=False, log=lambda m, c=None: lines.append(m), code=False)
         self.assertTrue(any("预计每轮约" in ln for ln in lines))
         self.assertFalse(any("最长等待" in ln for ln in lines))
 
@@ -3139,3 +3139,112 @@ class DraftDisplayTests(unittest.TestCase):
     def test_radiance_timings_flow_into_result(self):
         stats = speedtest._draft_stats({"draft_n": 500, "draft_n_accepted": 185, "predicted_n": 256})
         self.assertEqual(stats, {"draft_n": 500, "draft_accepted": 185, "draft_gen": 256})
+
+
+def _serve_chat(testcase, mode="code", reject_kwargs=False, seen=None):
+    """Fake chat server for the code tier. mode: code (writes Python) / prose / think (reasoning_content only)."""
+    code_lines = ["```python\n", "from dataclasses import dataclass\n", "import heapq\n", "\n",
+                  "@dataclass\n", "class Job:\n", "    job_id: str\n", "\n", "def run() -> None:\n", "    pass\n"]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            raw = json.dumps({"data": [{"id": "m"}]}).encode()
+            self.send_response(200 if self.path.endswith("/models") else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0") or 0)) or b"{}")
+            if seen is not None:
+                seen.append(body)
+            if reject_kwargs and "chat_template_kwargs" in body:
+                raw = b'{"error":"unknown field chat_template_kwargs"}'
+                self.send_response(400)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            n = int(body.get("max_tokens") or 16)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for i in range(n):
+                if mode == "think":
+                    delta = {"reasoning_content": "Let me think about the queue design. "}
+                elif mode == "prose":
+                    delta = {"content": "Memory bandwidth matters. "}
+                else:
+                    delta = {"content": code_lines[i % len(code_lines)]}
+                self.wfile.write(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode())
+            timings = {"prompt_n": 1000, "prompt_ms": 100.0, "prompt_per_second": 10000.0, "predicted_n": n,
+                       "predicted_ms": 1000.0, "predicted_per_second": 300.0,
+                       "draft_n": 700, "draft_n_accepted": 380}
+            self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'length'}], 'timings': timings})}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    testcase.addCleanup(srv.shutdown)
+    testcase.addCleanup(srv.server_close)
+    speedtest._PROBE_RESULT_CACHE.clear()
+    return f"http://127.0.0.1:{srv.server_address[1]}/v1"
+
+
+class CodeTierTests(unittest.TestCase):
+    """A fixed coding task (thinking off) runs after the text tiers and is uploaded as workload=code."""
+
+    def setUp(self):
+        speedtest._NO_THINK_PARAM_ENDPOINTS.clear()
+        speedtest._NO_IGNORE_EOS_ENDPOINTS.clear()
+
+    def test_prompt_is_about_1k_tokens_and_has_no_code_to_copy(self):
+        p = speedtest.build_code_prompt("n1")
+        self.assertTrue(3500 <= len(p) <= 5500, len(p))
+        self.assertFalse(speedtest.looks_like_code(p))
+        self.assertNotIn("```", p)
+
+    def test_looks_like_code(self):
+        self.assertTrue(speedtest.looks_like_code("```python\nimport heapq\n\nclass Q:\n    pass\n\ndef f():\n    pass\n"))
+        self.assertFalse(speedtest.looks_like_code("Memory bandwidth matters for decode speed. " * 20))
+
+    def test_code_tier_runs_last_with_thinking_off(self):
+        seen: list = []
+        ep = _serve_chat(self, "code", seen=seen)
+        res = speedtest.run_benchmark_tiers(ep, "m", [1024], 64, 1, warmup=False, log=lambda m, c=None: None)
+        self.assertEqual([r.get("workload") for r in res], [None, "code"])
+        code = res[-1]
+        self.assertEqual(code["gen_tokens"], speedtest.CODE_GEN_TOKENS)
+        self.assertEqual(code["draft_accept_rate"], round(380 / 700, 3))
+        self.assertNotIn("content_head", code)
+        code_reqs = [b for b in seen if b.get("chat_template_kwargs")]
+        self.assertTrue(code_reqs and all(b["chat_template_kwargs"] == {"enable_thinking": False} for b in code_reqs))
+        self.assertTrue(all("chat_template_kwargs" not in b for b in seen if b.get("max_tokens") == 64))
+
+    def test_server_rejecting_the_switch_is_retried_without_it(self):
+        ep = _serve_chat(self, "code", reject_kwargs=True)
+        res = speedtest.run_benchmark_tiers(ep, "m", [1024], 64, 1, warmup=False, log=lambda m, c=None: None)
+        self.assertEqual(res[-1].get("workload"), "code")
+
+    def test_still_thinking_or_prose_is_not_uploaded(self):
+        for mode in ("think", "prose"):
+            lines: list = []
+            ep = _serve_chat(self, mode)
+            res = speedtest.run_benchmark_tiers(ep, "m", [1024], 64, 1, warmup=False, log=lambda m, c=None: lines.append(m))
+            self.assertEqual([r.get("workload") for r in res], [None], mode)
+            self.assertTrue(any("[代码]" in x or "[code]" in x for x in lines), mode)
+
+    def test_no_code_flag(self):
+        ep = _serve_chat(self, "code")
+        res = speedtest.run_benchmark_tiers(ep, "m", [1024], 64, 1, warmup=False, log=lambda m, c=None: None, code=False)
+        self.assertEqual(len(res), 1)
+        self.assertTrue(speedtest.parse_args(["--no-code"]).no_code)
+
+    def test_result_label(self):
+        with mock.patch.object(speedtest, "LANG", "zh"):
+            self.assertEqual(speedtest.result_label({"workload": "code", "ctx_prompt": 1000}), "代码")
+            self.assertEqual(speedtest.result_label({"ctx_prompt": 32768}), "32k")

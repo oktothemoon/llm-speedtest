@@ -137,6 +137,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     (">读题速度 (${fmtCtx(r.ctx_prompt)} · tok/s)<", ">Prompt processing (${fmtCtx(r.ctx_prompt)} · tok/s)<"),
     (">首字延迟 (${fmtSrc(r.source)})<", ">Time to first token (${fmtSrc(r.source)})<"),
     ("${x.runs} 轮（${fmtSrc(x.source)}）", "${x.runs} ${x.runs == 1 ? 'run' : 'runs'} (${fmtSrc(x.source)})"),
+    ("x.workload === 'code' ? '代码' :", "x.workload === 'code' ? 'Code' :"),
     ("<th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th>",
      "<th>Context</th><th>Generation (TG)</th><th>Prompt (PP)</th><th>TTFT</th><th>Samples</th>"),
     ("'已复制'", "'Copied'"),
@@ -967,7 +968,7 @@ function renderResult(p) {{
   if (p.results.length > 1) {{
     const rows = p.results.map((x) => `
       <tr>
-        <td><strong>${{fmtCtx(x.ctx_prompt)}}</strong> (${{x.ctx_prompt}})</td>
+        <td><strong>${{x.workload === 'code' ? '代码' : fmtCtx(x.ctx_prompt)}}</strong> (${{x.ctx_prompt}})</td>
         <td class="num">${{x.tg_tps}} tok/s</td>
         <td>${{x.pp_tps || '-'}} tok/s</td>
         <td>${{x.ttft_ms || '-'}} ms</td>
