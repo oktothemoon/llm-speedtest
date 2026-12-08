@@ -219,6 +219,9 @@ function Invoke-LlmSpeedtest {
             [string]$Dest
         )
         $tmp = "$Dest.tmp.$PID"
+        # Windows PowerShell 5.1 的 Invoke-WebRequest 边下边刷进度条，会把下载拖慢好几倍
+        $oldProgress = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
         try {
             $iwrParams = @{
                 Uri     = $Url
@@ -233,7 +236,10 @@ function Invoke-LlmSpeedtest {
                 Move-Item -Path $tmp -Destination $Dest -Force
                 return $true
             }
-        } catch {}
+        } catch {
+        } finally {
+            $ProgressPreference = $oldProgress
+        }
         if (Test-Path $tmp) {
             Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
         }
@@ -314,7 +320,8 @@ function Invoke-LlmSpeedtest {
 
     if (-not $syncedByGit) {
         Write-Info (Tr "正在下载最新测速脚本到 $InstallDir ..." "Downloading the latest script to $InstallDir ...")
-        # 只有 speedtest.py 是必需的；ui.py 是网页界面（仅 --ui 用到），从同一个源顺带下载，失败不影响测速
+        # speedtest.py 是必需的；ui.py（网页界面）和 prompt-corpus.txt（测速题目）从同一个源顺带下载，
+        # 失败不中断：题目文件缺失时 speedtest.py 会自己再下载一次
         $downloaded = $false
         foreach ($base in $BaseUrls) {
             $srcHost = ([Uri]$base).Host
@@ -326,6 +333,15 @@ function Invoke-LlmSpeedtest {
                 } else {
                     # 旧版 ui.py 可能和新 speedtest.py 不匹配，删掉比混用安全
                     Remove-Item -Path "$uiPath.new", $uiPath -Force -ErrorAction SilentlyContinue
+                }
+                # 题目文件内容固定（约 1 MB），已有就不再重复下载；内容不对时 speedtest.py 按 sha256 校验后自己重新下载
+                $corpusPath = Join-Path $InstallDir "prompt-corpus.txt"
+                if (-not ((Test-Path $corpusPath) -and ((Get-Item $corpusPath).Length -gt 0))) {
+                    if (Download-FileSafe -Url "$base/prompt-corpus.txt" -Dest "$corpusPath.new") {
+                        Move-Item -Path "$corpusPath.new" -Destination $corpusPath -Force
+                    } else {
+                        Remove-Item -Path "$corpusPath.new" -Force -ErrorAction SilentlyContinue
+                    }
                 }
                 $downloaded = $true
                 break

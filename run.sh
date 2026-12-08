@@ -319,8 +319,13 @@ download_file() {
   local ok_dl=0
 
   if command -v curl >/dev/null 2>&1; then
-    # connect-timeout 覆盖 TCP + TLS 握手，握手被静默丢包时 10 秒内放弃，不会一直卡住
-    if curl -fsSL --connect-timeout 10 --max-time 90 -o "$tmp" "$url"; then
+    # connect-timeout 覆盖 TCP + TLS 握手，握手被静默丢包时 10 秒内放弃，不会一直卡住；
+    # curl 带 zlib 时请求压缩传输（文本约省 60% 流量），极少数不带 zlib 的 curl 用不了 --compressed
+    local compress=()
+    case "$(curl -V 2>/dev/null || true)" in
+      *libz*) compress=(--compressed) ;;
+    esac
+    if curl -fsSL ${compress[@]+"${compress[@]}"} --connect-timeout 10 --max-time 90 -o "$tmp" "$url"; then
       ok_dl=1
     fi
   elif command -v wget >/dev/null 2>&1; then
@@ -366,7 +371,8 @@ sync_files() {
   fi
 
   info "$(t "正在下载最新测速脚本到 $INSTALL_DIR ..." "Downloading the latest script to $INSTALL_DIR ...")"
-  # 只有 speedtest.py 是必需的；ui.py 是网页界面（仅 --ui 用到），从同一个源顺带下载，失败不影响测速
+  # speedtest.py 是必需的；ui.py（网页界面）和 prompt-corpus.txt（测速题目）从同一个源顺带下载，
+  # 失败不中断：题目文件缺失时 speedtest.py 会自己再下载一次
   local base="" host="" downloaded=0
   for base in "${BASE_URLS[@]}"; do
     host="${base#https://}"; host="${host#http://}"; host="${host%%/*}"
@@ -378,6 +384,14 @@ sync_files() {
       else
         # 旧版 ui.py 可能和新 speedtest.py 不匹配，删掉比混用安全
         rm -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
+      fi
+      # 题目文件内容固定（约 1 MB），已有就不再重复下载；内容不对时 speedtest.py 按 sha256 校验后自己重新下载
+      if [ ! -s "$INSTALL_DIR/prompt-corpus.txt" ]; then
+        if download_file "$base/prompt-corpus.txt" "$INSTALL_DIR/prompt-corpus.txt.new" 2>/dev/null; then
+          mv -f "$INSTALL_DIR/prompt-corpus.txt.new" "$INSTALL_DIR/prompt-corpus.txt"
+        else
+          rm -f "$INSTALL_DIR/prompt-corpus.txt.new"
+        fi
       fi
       downloaded=1
       break

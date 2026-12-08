@@ -586,7 +586,7 @@ class EndToEndMockTests(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 if self.path == "/v1/chat/completions":
-                    prompt_len = max(1, round(len(body["messages"][0]["content"]) / 5.6))
+                    prompt_len = max(1, round(len(body["messages"][0]["content"]) / speedtest.DEFAULT_CHARS_PER_TOKEN))
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
@@ -1111,6 +1111,68 @@ class TestLocalListeningDiscovery(unittest.TestCase):
         # Non-local endpoints never get probed
         with mock.patch.object(speedtest, "http_json", side_effect=AssertionError("must not call")):
             self.assertIsNone(speedtest.detect_server_model_id("http://192.168.1.5:8080/v1", "iq3_s"))
+
+    def test_text_prompt_is_real_non_repeating_text(self):
+        p = speedtest.build_prompt(262144, "n")
+        self.assertTrue(p.startswith("[Bench run n]"))
+        self.assertIn("To Sherlock Holmes she is always", p)
+        self.assertEqual(p.count("To Sherlock Holmes she is always"), 1)  # 256k 档默认长度内不重复
+        self.assertAlmostEqual(len(p), 262144 * speedtest.DEFAULT_CHARS_PER_TOKEN, delta=2)
+
+    def test_corpus_hash_ignores_crlf_and_rejects_other_content(self):
+        data = speedtest.load_corpus().encode("utf-8")
+        self.assertIsNotNone(speedtest._decode_corpus(data.replace(b"\n", b"\r\n")))
+        self.assertIsNone(speedtest._decode_corpus(data[:-10]))
+
+    def test_missing_corpus_is_downloaded_gzipped_and_saved(self):
+        import gzip
+        import tempfile
+
+        good = speedtest.load_corpus().encode("utf-8")
+        hits: List[str] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                hits.append(self.path)
+                if self.path.startswith("/bad/"):
+                    body, enc = b"stale copy", None
+                else:
+                    self.server.saw_gzip = "gzip" in (self.headers.get("Accept-Encoding") or "")
+                    body, enc = gzip.compress(good), "gzip"
+                self.send_response(200)
+                if enc:
+                    self.send_header("Content-Encoding", enc)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        srv.saw_gzip = False
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        logs: List[str] = []
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, speedtest.CORPUS_FILE)
+            with open(path, "wb") as f:
+                f.write(b"outdated corpus")
+            try:
+                with mock.patch.object(speedtest, "_CORPUS_CACHE", None), \
+                        mock.patch.object(speedtest, "_corpus_path", return_value=path), \
+                        mock.patch.object(speedtest, "CORPUS_MIRRORS", (f"{base}/bad", f"{base}/good")):
+                    text = speedtest.load_corpus(log=lambda m, c=None: logs.append(m))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+            self.assertEqual(text.encode("utf-8"), good)
+            self.assertTrue(srv.saw_gzip)
+            self.assertEqual(hits, [f"/bad/{speedtest.CORPUS_FILE}", f"/good/{speedtest.CORPUS_FILE}"])
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), good)  # 存的是解压后的原文，下次直接读本地
+            self.assertEqual(sorted(os.listdir(d)), [speedtest.CORPUS_FILE])  # 不留临时文件
+        self.assertTrue(any("正在下载测速题目" in m for m in logs))
 
     def test_build_warmup_prompt(self):
         p = speedtest.build_warmup_prompt(131072)
@@ -1819,7 +1881,7 @@ class PrefillEstimateTests(unittest.TestCase):
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
-                prompt_tokens = max(1, round(len(body["messages"][0]["content"]) / 5.6))
+                prompt_tokens = max(1, round(len(body["messages"][0]["content"]) / speedtest.DEFAULT_CHARS_PER_TOKEN))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()

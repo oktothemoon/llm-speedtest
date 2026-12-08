@@ -14,6 +14,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import csv
+import gzip
+import hashlib
 import json
 import os
 import platform
@@ -31,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.58"
+CLIENT_VERSION = "0.3.59"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1013,12 +1015,21 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:5000/v1",   # alternate local port
 ]
 
-FILLER_PARAGRAPH = (
-    "In local large language model inference, token generation is typically "
-    "memory-bandwidth bound during decode and compute bound during prefill. "
-    "Mixture-of-Experts architectures reduce active parameters per token while "
-    "requiring sufficient VRAM or high-bandwidth system memory to hold expert weights. "
+# 文字档题目的语料：《福尔摩斯冒险史》+《回忆录》正文（公版，取自 Project Gutenberg，已去页眉页脚），
+# 做法同 llama-benchy。真实且不重复的文本，推测解码的接受率不会被反复拼接的填充段抬高。
+# 内容固定、按 sha256 校验，保证每个人的题目一致；换语料时必须同时改 PROMPT_ID。
+PROMPT_ID = "holmes-v1"
+CORPUS_FILE = "prompt-corpus.txt"
+CORPUS_SHA256 = "752c3083203a47d65c1ceb204728c153f6ce0c51b1f423167cb74d70470e0ebe"
+CORPUS_MIRRORS = (
+    "https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main",
+    "https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
+    "https://fastly.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
+    "https://gcore.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
 )
+# 这份语料大约每 token 4 个字符；首轮之后按服务端返回的 token 数校准
+DEFAULT_CHARS_PER_TOKEN = 4.0
+_CORPUS_CACHE: Optional[str] = None
 
 
 # 代码档：固定的一道编程题（约 1k token 的需求说明，不含任何现成代码，避免靠照抄上下文的草稿器被抬高），
@@ -3319,20 +3330,99 @@ def build_warmup_prompt(ctx_limit: Optional[int] = None) -> str:
     return build_prompt(target, "warmup")
 
 
-def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = 5.6) -> str:
+def _decode_corpus(data: bytes) -> Optional[str]:
+    """The corpus text if the bytes are the expected file (Windows CRLF checkouts allowed), else None."""
+    data = data.replace(b"\r\n", b"\n")
+    if hashlib.sha256(data).hexdigest() != CORPUS_SHA256:
+        return None
+    return data.decode("utf-8")
+
+
+def _corpus_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), CORPUS_FILE)
+
+
+def _fetch_corpus(url: str, deadline_s: float = 90.0) -> bytes:
+    """Download one mirror's copy with gzip transfer and an overall deadline (socket timeouts alone allow a slow trickle)."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"})
+    start = time.monotonic()
+    chunks: List[bytes] = []
+    # 10 秒：连接/握手被静默丢包（国内连 GitHub raw 常见）时尽快换下一个源
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        gz = (resp.headers.get("Content-Encoding") or "").lower() == "gzip"
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if time.monotonic() - start > deadline_s:
+                raise TimeoutError(f"download took longer than {deadline_s:.0f}s")
+    data = b"".join(chunks)
+    return gzip.decompress(data) if gz else data
+
+
+def load_corpus(log: Optional[LogFn] = None) -> str:
+    """Read prompt-corpus.txt next to this script, downloading it when missing or outdated."""
+    global _CORPUS_CACHE
+    if _CORPUS_CACHE is not None:
+        return _CORPUS_CACHE
+    path = _corpus_path()
+    text: Optional[str] = None
+    try:
+        with open(path, "rb") as f:
+            text = _decode_corpus(f.read())
+    except OSError:
+        pass
+    if text is None:
+        (log or _stderr_log)(T(
+            f"▸ 正在下载测速题目 {CORPUS_FILE}（约 1 MB，只需下载一次）...",
+            f"▸ Downloading the benchmark text {CORPUS_FILE} (about 1 MB, one time only)...",
+        ))
+        for base in CORPUS_MIRRORS:
+            try:
+                data = _fetch_corpus(f"{base}/{CORPUS_FILE}")
+            except Exception:
+                continue
+            text = _decode_corpus(data)
+            if text is None:
+                continue
+            tmp = f"{path}.tmp.{os.getpid()}"
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, path)
+            except OSError:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass  # 目录不可写：本次直接用内存里的内容
+            break
+    if text is None:
+        raise RuntimeError(T(
+            f"缺少测速题目文件 {CORPUS_FILE} 且自动下载失败。请从 https://github.com/oktothemoon/llm-speedtest "
+            f"下载它，放到 speedtest.py 同一目录。",
+            f"The benchmark text {CORPUS_FILE} is missing and could not be downloaded. Get it from "
+            f"https://github.com/oktothemoon/llm-speedtest and put it next to speedtest.py.",
+        ))
+    _CORPUS_CACHE = text
+    return text
+
+
+def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = DEFAULT_CHARS_PER_TOKEN) -> str:
     # Unique nonce at the beginning prevents KV prefix-cache reuse between runs.
-    header = (
-        f"[Bench run {nonce}] Read the reference passage below, then write a clear, "
-        f"detailed technical explanation of how memory bandwidth affects local LLM inference "
-        f"without stopping early.\n\n"
+    header = f"[Bench run {nonce}] Read the excerpt below and then answer the question after it.\n\n"
+    question = (
+        "\n\nQuestion: In your own words, without quoting the excerpt, write a detailed analysis of the people "
+        "in it, what they want and how they reason."
     )
-    cpt = max(3.0, min(8.0, float(chars_per_token or 5.6)))
-    target_chars = max(0, int(round(target_tokens * cpt)) - len(header))
+    cpt = max(3.0, min(8.0, float(chars_per_token or DEFAULT_CHARS_PER_TOKEN)))
+    target_chars = max(0, int(round(target_tokens * cpt)) - len(header) - len(question))
     if target_chars <= 0:
-        return header
-    reps = (target_chars // len(FILLER_PARAGRAPH)) + 1
-    body = (FILLER_PARAGRAPH * reps)[:target_chars]
-    return header + body
+        return header + question.lstrip()
+    corpus = load_corpus()
+    # 超过语料长度（超长档位或分词器的 token 偏长）时从头接着用
+    body = (corpus * (target_chars // len(corpus) + 1))[:target_chars]
+    return header + body + question
 
 
 def build_code_prompt(nonce: str) -> str:
@@ -3893,7 +3983,7 @@ def benchmark_context(
     gen_tokens: int,
     runs: int,
     api_key: Optional[str] = None,
-    chars_per_token: float = 5.6,
+    chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
     tier_label: Optional[str] = None,
     log: Optional[LogFn] = None,
     timeout: Optional[float] = None,
@@ -3975,6 +4065,8 @@ def benchmark_context(
         problem = code_sample_problem(samples)
         if problem:
             res["code_invalid"] = problem
+    else:
+        res["prompt_id"] = PROMPT_ID  # 题目版本：换过题目的文字档成绩不能直接比
     if draft_n > 0:
         res["draft_accept_rate"] = round(sum(int(s.get("draft_accepted") or 0) for s in samples) / draft_n, 3)
         with_gen = [s for s in samples if s.get("draft_n") and s.get("draft_gen")]
@@ -4061,6 +4153,8 @@ def run_benchmark_tiers(
     server's context/VRAM limit); a failure on the very first tier is raised to the caller.
     """
     emit = log or _stderr_log
+    # 先备好文字档题目：缺文件时在这里下载并提示，失败也在开测前报错，而不是混在预热里看起来像模型加载慢
+    load_corpus(log=emit)
     if not drafter:
         # 显示「DFlash2 接受率」而不是笼统的「MTP 接受率」：一次猜 7 个和猜 2 个的接受率不能直接比
         try:
@@ -4097,7 +4191,7 @@ def run_benchmark_tiers(
 
     results: List[Dict[str, Any]] = []
     done: List[Tuple[str, int, float]] = []  # (档位标签, 实际输入目标, 超时)，与 results 一一对应，供异常重测使用
-    cpt = 5.6
+    cpt = DEFAULT_CHARS_PER_TOKEN
     for c in ctx_list:
         lbl = format_ctx_label(c)
         target = effective_ctx_target(c, gen_tokens, ctx_limit)

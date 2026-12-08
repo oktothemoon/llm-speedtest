@@ -109,7 +109,7 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 - **Local random anonymous `client_id`**: on first run a purely random UUID is generated and stored locally (`~/.config/llm-speedtest/client_id`; it contains nothing about your machine or identity) so your results can be linked when you later upgrade your GPU/RAM or retune. Add `--anonymous` or delete the file to avoid attaching it.
 - **Plain text before upload**: both the UI and the terminal show the exact JSON that will be sent, and by default nothing is uploaded until you confirm.
 - **No raw IP stored server-side**: the server only uses a salted one-way hash for hourly rate limiting and de-duplication.
-- **Zero third-party dependencies**: all code lives in two pure-Python standard-library files, `speedtest.py` and `ui.py`. If in doubt, hand them to your AI to review before running.
+- **Zero third-party dependencies**: all code lives in two pure-Python standard-library files, `speedtest.py` and `ui.py` (plus the benchmark text `prompt-corpus.txt`, taken from public-domain Sherlock Holmes stories). If in doubt, hand them to your AI to review before running.
 
 ---
 

@@ -108,7 +108,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 - **本地随机匿名 `client_id`**：首次运行时会在本地生成并保存一个纯随机 UUID（`~/.config/llm-speedtest/client_id`，不含任何机器或个人隐私），方便你日后升级显卡/内存或调优后再测速时关联历史成绩；如需完全不附带可加 `--anonymous` 或删除本地文件。
 - **上传前明文可见**：界面和终端都会完整展示即将发送的 JSON，默认需你手动确认才会上传。
 - **服务端不保存原始 IP**：接收端仅使用加盐单向哈希做每小时限流与同机去重。
-- **零第三方依赖**：全部代码只有 `speedtest.py` 和 `ui.py` 两个纯 Python 标准库文件，不放心可以直接丢给你的 AI 检查源码后再运行。
+- **零第三方依赖**：全部代码只有 `speedtest.py` 和 `ui.py` 两个纯 Python 标准库文件（另有测速题目文本 `prompt-corpus.txt`，取自公版的福尔摩斯小说），不放心可以直接丢给你的 AI 检查源码后再运行。
 
 ---
 
