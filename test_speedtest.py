@@ -3111,3 +3111,10 @@ class RadianceEngineTests(unittest.TestCase):
         # 引擎自报的小写名统一成大写，天梯图上不会因大小写分成两组
         self.assertEqual(speedtest.merge_quant(None, "w4nl64-i8"), "W4NL64-I8")
         self.assertEqual(speedtest.merge_quant("IQ4R-V4", "iq4r-v4"), "IQ4R-V4")
+
+    def test_radiance_glued_moe_model_names(self):
+        self.assertEqual(speedtest.map_model_id("qwen4moe35b-w4nl64-i8-hc8m"), "qwen4-35b-a3b")
+        self.assertEqual(speedtest.map_model_id("qwen4moe35b"), "qwen4-35b-a3b")
+        self.assertEqual(speedtest.map_model_id("qwen3.6moe35b-iq4r-v4"), "qwen36-35b-a3b")
+        self.assertIsNone(speedtest.map_model_id("qwen4moe35b-a4b"))   # 激活参数量对不上
+        self.assertIsNone(speedtest.map_model_id("qwen4exp-w4nl64-i8"))  # 没写参数量，不猜

@@ -31,7 +31,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.55"
+CLIENT_VERSION = "0.3.56"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1363,6 +1363,8 @@ _MODEL_ID_RULES: List[Tuple[str, str, str, Optional[str], Tuple[str, ...]]] = [
 def parse_model_name(raw: str) -> Optional[Tuple[str, str, Optional[str], str]]:
     """(family, version, total size in B, lowercased text after the family) or None for an unknown family."""
     s = (raw or "").lower().replace("\\", "/")
+    # Radiance 的配方名把 MoE 和参数量连着写（qwen4moe35b），拆开才能读出 35b
+    s = re.sub(r"moe(?=\d)", "moe-", s)
     best = None
     for family, rx in _MODEL_FAMILY_RES:
         m = rx.search(s)
