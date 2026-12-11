@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.63"
+CLIENT_VERSION = "0.3.64"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -527,7 +527,8 @@ def clean_public_text(val: Optional[str], max_chars: int) -> Optional[str]:
 
 UNIFIED_IDS = {
     "m5ultra", "m5ultra64", "m5max40", "m5max32", "m5pro", "m6", "m5",
-    "m3ultra", "m4max", "m4pro", "m4", "m2ultra", "m2max", "aimax395", "dgxspark",
+    "m3ultra", "m4max", "m4max32", "m4pro", "m4", "m3max40", "m3max30", "m3pro", "m3",
+    "m2ultra", "m2max", "m2pro", "m2", "m1ultra", "m1max", "m1pro", "m1", "aimax395", "dgxspark",
 }
 
 HW_ID_LABELS = {
@@ -549,8 +550,11 @@ HW_ID_LABELS = {
     "m5ultra": "Apple M5 Ultra (80-core GPU)", "m5ultra64": "Apple M5 Ultra (64-core GPU)",
     "m5max40": "Apple M5 Max (40-core GPU)", "m5max32": "Apple M5 Max (32-core GPU)",
     "m5pro": "Apple M5 Pro", "m6": "Apple M6", "m5": "Apple M5",
-    "m3ultra": "Apple M3 Ultra", "m4max": "Apple M4 Max", "m4pro": "Apple M4 Pro", "m4": "Apple M4",
-    "m2ultra": "Apple M2 Ultra", "m2max": "Apple M2 Max",
+    "m3ultra": "Apple M3 Ultra", "m4max": "Apple M4 Max (40-core GPU)", "m4max32": "Apple M4 Max (32-core GPU)",
+    "m4pro": "Apple M4 Pro", "m4": "Apple M4",
+    "m3max40": "Apple M3 Max (40-core GPU)", "m3max30": "Apple M3 Max (30-core GPU)", "m3pro": "Apple M3 Pro", "m3": "Apple M3",
+    "m2ultra": "Apple M2 Ultra", "m2max": "Apple M2 Max", "m2pro": "Apple M2 Pro", "m2": "Apple M2",
+    "m1ultra": "Apple M1 Ultra", "m1max": "Apple M1 Max", "m1pro": "Apple M1 Pro", "m1": "Apple M1",
     "aimax395": "AMD Ryzen AI Max+ 395", "dgxspark": "NVIDIA DGX Spark",
     # 与站点硬件库 catalog/gpus.json 同步补齐
     "rtx4080": "RTX 4080",
@@ -1327,17 +1331,35 @@ def map_apple_id(chip: str, gpu_cores: Optional[int]) -> Optional[str]:
     if re.search(r"\bm5\b", s):
         return "m5"
     if "m4 max" in s:
-        return "m4max"
+        return "m4max32" if (0 < c <= 34) else "m4max"
     if "m4 pro" in s:
         return "m4pro"
     if re.search(r"\bm4\b", s):
         return "m4"
     if "m3 ultra" in s:
         return "m3ultra"
+    if "m3 max" in s:
+        return "m3max30" if (0 < c <= 34) else "m3max40"
+    if "m3 pro" in s:
+        return "m3pro"
+    if re.search(r"\bm3\b", s):
+        return "m3"
     if "m2 ultra" in s:
         return "m2ultra"
     if "m2 max" in s:
         return "m2max"
+    if "m2 pro" in s:
+        return "m2pro"
+    if re.search(r"\bm2\b", s):
+        return "m2"
+    if "m1 ultra" in s:
+        return "m1ultra"
+    if "m1 max" in s:
+        return "m1max"
+    if "m1 pro" in s:
+        return "m1pro"
+    if re.search(r"\bm1\b", s):
+        return "m1"
     return None
 
 
