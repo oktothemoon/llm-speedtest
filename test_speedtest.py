@@ -3189,6 +3189,72 @@ class LanguageTests(unittest.TestCase):
             self.assertIn("Start benchmark", r.read().decode("utf-8"))
 
 
+class ForkAndCudaEngineTests(unittest.TestCase):
+    """NInfer, Seppia, Halocline and Xolotl, with routes shaped like their server sources (2026-12)."""
+
+    GSQ = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S"
+
+    def _check(self, routes, engine, version=None, model=None):
+        model = model or self.GSQ
+        ep = _serve_routes(self, routes, model=model)
+        rep = speedtest.probe_server(ep, model)
+        self.assertEqual((rep.get("engine"), rep.get("engine_version")), (engine, version))
+        # the GSQ-RCO model name must not turn it into Strata
+        self.assertEqual(speedtest.infer_engine_auto(ep, model), engine)
+        return rep
+
+    def _props(self, build_info, **gen):
+        return (200, {"default_generation_settings": {"n_ctx": 262144, **gen}, "total_slots": 1,
+                      "model_path": f"/m/{self.GSQ}.gguf", "build_info": build_info})
+
+    def test_xolotl_is_not_strata(self):
+        health = {"status": "ok", "service": "strata", "service_name": "Xolotl"}
+        rep = self._check({"GET /health": (200, health), "GET /props": self._props("Xolotl 0.1.44"),
+                           "GET /metrics": (200, {"engine": {"version": "0.1.44", "kv": "int8", "drafting": "mtp"}})},
+                          "xolotl", "0.1.44")
+        self.assertEqual((rep["kv"], rep["drafter"]), ("int8", "mtp"))
+        # service_name missing: /props still says who it is
+        self._check({"GET /health": (200, {"service": "strata"}), "GET /props": self._props("Xolotl 0.1.44")},
+                    "xolotl", "0.1.44")
+        # /props needs a key, /health does not
+        self._check({"GET /health": (200, health)}, "xolotl")
+
+    def test_halocline(self):
+        self._check({"GET /health": (200, {"status": "ok", "service": "halo"}), "GET /props": self._props("halo 0.3.1"),
+                     "GET /metrics": (200, {"engine": {"version": "0.3.1", "kv": "int8"}})}, "halocline", "0.3.1")
+        self._check({"GET /health": (200, {"status": "ok", "service": "halocline-console"})}, "halocline")
+
+    def test_ninfer(self):
+        def routes(spec):
+            return {"GET /health": (200, {"status": "ok", "version": "0.9.0+abc1234"}),
+                    "GET /props": self._props("ninfer 0.9.0+abc1234 (gcc 14)", speculative=spec)}
+        self.assertEqual(self._check(routes(False), "ninfer", "0.9.0")["drafter"], "off")
+        # on, but not which drafter: left to the draft stats
+        self.assertNotIn("drafter", self._check(routes(True), "ninfer", "0.9.0"))
+
+    def test_seppia(self):
+        for kind, want in (("dflash2", "dflash2"), ("none", "off"), ("suffix", "lookup")):
+            rep = self._check({
+                "GET /health": (200, {"status": "ok", "model": self.GSQ, "waiting": 0, "running": 0}),
+                "GET /v1/models": (200, {"data": [{"id": self.GSQ, "owned_by": "seppia"}]}),
+                "GET /v1/stats": (200, {"kv": {"format": "fp8"}, "drafter": {"kind": kind}}),
+            }, "seppia")
+            self.assertEqual((rep["kv"], rep["drafter"]), ("fp8", want))
+
+    def test_text_process_and_file_names(self):
+        infer = speedtest.infer_engine_from_text
+        for text, want in (("ninfer-serve", "ninfer"), ("seppia.exe", "seppia"), ("halocline", "halocline"),
+                           ("halo 0.3.1", "halocline"), ("Xolotl (Strata fork)", "xolotl")):
+            self.assertEqual(infer(text), want)
+        # Strix Halo is hardware, not an engine
+        self.assertIsNone(infer("AMD Strix Halo 128G"))
+        self.assertEqual(speedtest.parse_human_note("Strix Halo 128G llama.cpp").get("engine"), "llamacpp")
+        with mock.patch.object(speedtest, "probe_server", return_value={}), \
+                mock.patch.object(speedtest, "_detect_local_process_engine", return_value=None):
+            for name, want in (("Bonsai-GSQ-RCO.ninfer", "ninfer"), ("Qwen3.8-27B-UD-Q4_K_XL-vision.halo", "halocline")):
+                self.assertEqual(speedtest.infer_engine_auto("http://127.0.0.1:1/v1", name), want)
+
+
 class AvalonEngineTests(unittest.TestCase):
     """Avalon (freriadoc/Avalon, a llama.cpp fork): the process is still llama-server and build_info is upstream's
     b<n>-<commit>; it shows itself only by avalon: metrics (with --metrics) or the -Avalon- in its model files."""

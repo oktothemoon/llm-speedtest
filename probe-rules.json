@@ -4,6 +4,24 @@
     {
       "field": "runtime",
       "get": "/health",
+      "key": "service_name",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "get": "/v1/status",
+      "key": "service_name",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "text": "/props",
+      "regex": "\"build_info\"\\s*:\\s*\"(Xolotl)\\b",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "get": "/health",
       "key": "service",
       "map": "engine_text"
     },
@@ -204,6 +222,14 @@
     {
       "field": "kv",
       "only": [
+        "seppia"
+      ],
+      "get": "/v1/stats",
+      "key": "kv.format"
+    },
+    {
+      "field": "kv",
+      "only": [
         "unsloth-mlx"
       ],
       "get": "/api/inference/status",
@@ -333,6 +359,25 @@
       "get": "/server_info",
       "key": "engine.speculation.enabled",
       "map": "drafter"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "seppia"
+      ],
+      "get": "/v1/stats",
+      "key": "drafter.kind",
+      "map": "drafter"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "ninfer"
+      ],
+      "get": "/props",
+      "key": "default_generation_settings.speculative",
+      "equals": false,
+      "value": "off"
     },
     {
       "field": "drafter",
