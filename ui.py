@@ -72,6 +72,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("Seppia（NVIDIA 显卡）", "Seppia (NVIDIA GPUs)"),
     ("Halocline（RTX 40 系）", "Halocline (RTX 40 series)"),
     ("Xolotl（Strata 分叉）", "Xolotl (Strata fork)"),
+    ("qwen4_fast（Qwen4-35B-A3B 专用）", "qwen4_fast (Qwen4-35B-A3B only)"),
     ("KV Cache 精度（选填，长上下文关键参数）", "KV cache precision (optional, key for long contexts)"),
     ("F16 / FP16（默认不量化）", "F16 / FP16 (default, not quantized)"),
     ("内存规格（系统无法自动读取，选填）", "Memory (cannot be auto-detected, optional)"),
@@ -504,6 +505,7 @@ def _render_html(token: str, default_submit_url: str) -> str:
           <option value="seppia">Seppia（NVIDIA 显卡）</option>
           <option value="halocline">Halocline（RTX 40 系）</option>
           <option value="xolotl">Xolotl（Strata 分叉）</option>
+          <option value="qwen4_fast">qwen4_fast（Qwen4-35B-A3B 专用）</option>
         </select>
       </div>
       <div>
@@ -864,7 +866,7 @@ $('btn-run').onclick = async () => {{
     return;
   }}
   const engVal = $('engine-select').value;
-  if (['strata', 'basalt', 'maya', 'avalon', 'ninfer', 'seppia', 'halocline', 'xolotl'].includes(engVal) && mtpVal === '') {{
+  if (['strata', 'basalt', 'maya', 'avalon', 'ninfer', 'seppia', 'halocline', 'xolotl', 'qwen4_fast'].includes(engVal) && mtpVal === '') {{
     alert(engVal + ' 默认开启 MTP，开关对生成速度影响很大，请先选择本次是否开启了 MTP');
     return;
   }}

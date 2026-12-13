@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.65"
+CLIENT_VERSION = "0.3.66"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -671,6 +671,9 @@ def infer_engine_from_text(text: str) -> Optional[str]:
         return "ninfer"
     if re.search(r"\bseppia\b", low):
         return "seppia"
+    # qwen4_fast 的可执行文件叫 qwen4_fast / qwen4_fast_iq / qwen4_fast_metal
+    if re.search(r"(?<![a-z0-9])qwen4[_-]fast(?:_(?:iq|metal))?(?![a-z0-9])", low):
+        return "qwen4_fast"
     # Basalt 是 Strata 的 Blackwell 专用分叉，名字/日志里可能同时出现 strata，必须先判断
     if re.search(r"\bbasalt\b", low):
         return "basalt"
@@ -2251,7 +2254,7 @@ def resolve_endpoint(raw: str, api_key: Optional[str] = None, explicit_model: Op
 _LLM_PROC_TIER1 = (
     "strata", "basalt", "llama", "ollama", "lmstudio", "lm-studio", "lms",
     "vllm", "sglang", "mlx", "maya", "radiance", "avalon", "kobold", "tabby", "jan",
-    "ninfer", "seppia", "halocline", "xolotl",
+    "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast",
     "gpt4all", "localai", "exllama", "ik_llama", "llamafile",
 )
 _LLM_PROC_TIER2 = (
@@ -2759,6 +2762,8 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "kv", "only": ["sglang"], "get": "/server_info", "key": "kv_cache_dtype"},
         {"field": "kv", "only": ["splash"], "get": "/status", "key": "identity.kv.format"},
         {"field": "kv", "only": ["seppia"], "get": "/v1/stats", "key": "kv.format"},
+        # qwen4_fast 把 KV 写在 backend 描述里，如 "iq3_xxs (kv=int8, max_seq=65536, ...)"；用 --engine-cmd 启动时只有 "custom (...)"
+        {"field": "kv", "only": ["qwen4_fast"], "text": "/health", "regex": "\"backend\"\\s*:\\s*\"[^\"]*\\bkv=(\\w+)"},
         {"field": "kv", "only": ["unsloth-mlx"], "get": "/api/inference/status", "key": "mlx_kv_quant"},
         {"field": "kv", "only": ["vllm"], "text": "/metrics", "regex": "cache_dtype=\"([^\"]+)\""},
         # ---- quant：引擎自己报的量化（文件名里的 GSQ-RCO / UD- 前缀会在后面合并回来）
@@ -2771,6 +2776,11 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "quant", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
          "key": "details.quantization_level"},
         {"field": "quant", "only": ["unsloth", "unsloth-mlx"], "get": "/api/inference/status", "key": "gguf_variant"},
+        # qwen4_fast 的 track 是权重档位；metal 档固定加载 iq3_xxs 权重。接口不说权重是不是 GSQ-RCO，所以不补前缀
+        {"field": "quant", "only": ["qwen4_fast"], "get": "/health", "key": "track", "equals": "iq3_xxs", "value": "IQ3_XXS"},
+        {"field": "quant", "only": ["qwen4_fast"], "get": "/health", "key": "track", "equals": "ud_iq4_xs", "value": "UD-IQ4_XS"},
+        {"field": "quant", "only": ["qwen4_fast"], "get": "/health", "key": "track", "equals": "nvfp4", "value": "NVFP4"},
+        {"field": "quant", "only": ["qwen4_fast"], "get": "/health", "key": "track", "equals": "metal", "value": "IQ3_XXS"},
         # ---- drafter：实际在跑的草稿器（MTP / DFlash2 / DSpark / EAGLE ...），off 表示没开
         {"field": "drafter", "get": "/metrics", "key": "engine.drafting", "map": "drafter"},
         {"field": "drafter", "get": "/metrics", "key": "engine.speculation", "map": "drafter"},
@@ -2787,6 +2797,8 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         # NInfer 的 /props 只说有没有开投机解码，不说是哪种草稿器：没开时记为 off，开了就看 timings 的草稿统计
         {"field": "drafter", "only": ["ninfer"], "get": "/props", "key": "default_generation_settings.speculative",
          "equals": False, "value": "off"},
+        # qwen4_fast 的 mode：hybrid（默认）/ dflash2 / nospec（不开投机解码）
+        {"field": "drafter", "only": ["qwen4_fast"], "get": "/health", "key": "mode", "map": "drafter"},
         {"field": "drafter", "only": ["ollama"], "value": "off"},
         # ---- model_hint：帮助匹配天梯图模型的名字（只在内存里用）
         {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
@@ -2800,7 +2812,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
 _RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx",
                       "unsloth": "llamacpp", "unsloth-mlx": "mlx"}
 _KNOWN_ENGINES = ("strata", "basalt", "maya", "avalon", "llamacpp", "vllm", "sglang", "mlx", "splash", "radiance",
-                  "ninfer", "seppia", "halocline", "xolotl")
+                  "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast")
 
 _PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
 _PROBE_RULES_SOURCE = "builtin"
@@ -2912,7 +2924,7 @@ def normalize_drafter(val: Any) -> Optional[str]:
                     seen.append(p)
         return "+".join(seen) if seen else "off"
     s = str(val).strip().lower()
-    if s in ("", "off", "none", "no", "false", "0", "disabled", "null"):
+    if s in ("", "off", "none", "no", "false", "0", "disabled", "null", "nospec"):
         return "off"
     aliases = {
         "mtp": "mtp", "nextn": "mtp", "deepseek_mtp": "mtp",
@@ -3375,6 +3387,16 @@ def detect_server_ctx_limit(endpoint: str, api_key: Optional[str] = None) -> Opt
                     v = meta.get(key)
                     if isinstance(v, int) and v > 0:
                         return int(v)
+    except Exception:
+        pass
+
+    # 4. qwen4_fast：没有 /props，上限在 /health 的 max_seq
+    try:
+        health = http_json(f"{root}/health", headers=headers, timeout=2.0)
+        if isinstance(health, dict) and health.get("service") == "qwen4_fast":
+            v = health.get("max_seq")
+            if isinstance(v, int) and v > 0:
+                return int(v)
     except Exception:
         pass
     return None
@@ -3876,7 +3898,8 @@ def drafter_display(drafter: Optional[str]) -> str:
 
 
 # 默认开启或常用 MTP 等投机解码、且开关对成绩影响极大的引擎：必须记录 MTP 状态，天梯图才能分开排
-MTP_SENSITIVE_ENGINES = ("strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl")
+MTP_SENSITIVE_ENGINES = ("strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl",
+                         "qwen4_fast")
 
 
 def _detected_from(args: Any) -> Dict[str, str]:
@@ -4462,7 +4485,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--model", help=T("指定要测试的模型名（默认取 /v1/models 返回的第一个模型）", "Model name to test (default: the first model from /v1/models)"))
     p.add_argument("--model-id", help=T("标准模型 ID（例如 qwen38-flash-next、qwen38-27b）", "Leaderboard model ID (e.g. qwen38-flash-next, qwen38-27b)"))
     p.add_argument("--quant", help=T("量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）", "Quantization (e.g. 'GSQ-RCO IQ3_S', 'Q4_K_M', 'FP8')"))
-    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon / ninfer / seppia / halocline / xolotl）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon / ninfer / seppia / halocline / xolotl)"))
+    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon / ninfer / seppia / halocline / xolotl / qwen4_fast）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon / ninfer / seppia / halocline / xolotl / qwen4_fast)"))
     p.add_argument("--engine-version", help=T("推理引擎版本号（例如 0.2.15）", "Engine version (e.g. 0.2.15)"))
     p.add_argument("--backend", help=T("计算后端（cuda / rocm / vulkan / metal）", "Compute backend (cuda / rocm / vulkan / metal)"))
     p.add_argument("--kv-cache", help=T("KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）", "KV cache precision (f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4)"))

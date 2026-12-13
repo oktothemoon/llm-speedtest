@@ -230,6 +230,14 @@
     {
       "field": "kv",
       "only": [
+        "qwen4_fast"
+      ],
+      "text": "/health",
+      "regex": "\"backend\"\\s*:\\s*\"[^\"]*\\bkv=(\\w+)"
+    },
+    {
+      "field": "kv",
+      "only": [
         "unsloth-mlx"
       ],
       "get": "/api/inference/status",
@@ -311,6 +319,46 @@
       "key": "gguf_variant"
     },
     {
+      "field": "quant",
+      "only": [
+        "qwen4_fast"
+      ],
+      "get": "/health",
+      "key": "track",
+      "equals": "iq3_xxs",
+      "value": "IQ3_XXS"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "qwen4_fast"
+      ],
+      "get": "/health",
+      "key": "track",
+      "equals": "ud_iq4_xs",
+      "value": "UD-IQ4_XS"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "qwen4_fast"
+      ],
+      "get": "/health",
+      "key": "track",
+      "equals": "nvfp4",
+      "value": "NVFP4"
+    },
+    {
+      "field": "quant",
+      "only": [
+        "qwen4_fast"
+      ],
+      "get": "/health",
+      "key": "track",
+      "equals": "metal",
+      "value": "IQ3_XXS"
+    },
+    {
       "field": "drafter",
       "get": "/metrics",
       "key": "engine.drafting",
@@ -378,6 +426,15 @@
       "key": "default_generation_settings.speculative",
       "equals": false,
       "value": "off"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "qwen4_fast"
+      ],
+      "get": "/health",
+      "key": "mode",
+      "map": "drafter"
     },
     {
       "field": "drafter",

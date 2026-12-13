@@ -3255,6 +3255,51 @@ class ForkAndCudaEngineTests(unittest.TestCase):
                 self.assertEqual(speedtest.infer_engine_auto("http://127.0.0.1:1/v1", name), want)
 
 
+class Qwen4FastEngineTests(unittest.TestCase):
+    """qwen4_fast (skygunner/qwen4_fast), with routes shaped like its tools/serve.py (2026-12): no /props or /metrics."""
+
+    MODEL = "qwen4-35b-a3b"
+
+    def _serve(self, **health):
+        body = {"status": "ok", "service": "qwen4_fast", "model": self.MODEL, "max_seq": 131072, "track": "iq3_xxs",
+                "backend": "custom (./qwen4_fast_iq)", "mode": "hybrid", **health}
+        return _serve_routes(self, {
+            "GET /health": (200, body),
+            "GET /v1/models": (200, {"data": [{"id": self.MODEL, "owned_by": "qwen4_fast"},
+                                              {"id": "Qwen4-35B-A3B", "owned_by": "qwen4_fast"}]}),
+        }, model=self.MODEL)
+
+    def test_custom_engine_cmd(self):
+        ep = self._serve()
+        rep = speedtest.probe_server(ep, self.MODEL)
+        self.assertEqual((rep["engine"], rep["quant"], rep["drafter"]), ("qwen4_fast", "IQ3_XXS", "hybrid"))
+        self.assertNotIn("kv", rep)   # not reported in this start mode: ask, do not guess
+        self.assertEqual(speedtest.infer_engine_auto(ep, self.MODEL), "qwen4_fast")
+        self.assertEqual(speedtest.detect_server_quant(ep, self.MODEL), "IQ3_XXS")
+        self.assertEqual(speedtest.detect_server_ctx_limit(ep), 131072)
+        args = argparse.Namespace(engine=None, engine_version=None, kv_cache=None, quant=None, drafter=None,
+                                  mtp=None, api_key=None)
+        speedtest.apply_self_report(args, ep, self.MODEL)
+        self.assertEqual((args.engine, args.quant, args.mtp), ("qwen4_fast", "IQ3_XXS", "true"))
+
+    def test_tracks_kv_and_modes(self):
+        for track, backend, mode, want in (
+            ("ud_iq4_xs", "ud_iq4_xs (kv=int8, max_seq=65536, gpu=RTX 3090)", "dflash2", ("UD-IQ4_XS", "int8", "dflash2")),
+            ("nvfp4", "nvfp4 (--fp6, kv=fp8, max_seq=262144, gpu=RTX 5090)", "nospec", ("NVFP4", "fp8", "off")),
+            ("metal", "metal iq3_xxs (kv=bf16, max_seq=65536, chip=M4 Max 64 GB)", "hybrid", ("IQ3_XXS", "bf16", "hybrid")),
+        ):
+            ep = self._serve(track=track, backend=backend, mode=mode)
+            rep = speedtest.probe_server(ep, self.MODEL)
+            self.assertEqual((speedtest.detect_server_quant(ep, self.MODEL), rep["kv"], rep["drafter"]), want)
+
+    def test_names(self):
+        for text in ("qwen4_fast", "qwen4_fast_iq", "qwen4_fast_metal.exe", "qwen4-fast"):
+            self.assertEqual(speedtest.infer_engine_from_text(text), "qwen4_fast")
+        # model names are not the engine
+        for text in ("Qwen4-35B-A3B", "qwen4-flash", "Qwen4-Faster"):
+            self.assertIsNone(speedtest.infer_engine_from_text(text))
+
+
 class AvalonEngineTests(unittest.TestCase):
     """Avalon (freriadoc/Avalon, a llama.cpp fork): the process is still llama-server and build_info is upstream's
     b<n>-<commit>; it shows itself only by avalon: metrics (with --metrics) or the -Avalon- in its model files."""
