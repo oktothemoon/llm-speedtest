@@ -7,6 +7,7 @@ import http.server
 import io
 import json
 import os
+import sys
 import threading
 import time
 import unittest
@@ -3859,6 +3860,79 @@ class EngineVersionTests(unittest.TestCase):
         routes = {"GET /api/version": (200, {"version": "0.12.0"}), "POST /api/chat": (200, reply),
                   "POST /v1/chat/completions": self._chat("fp_ollama")}
         self.assertEqual(self._sw(routes), ("llamacpp", "0.12.0", "server"))
+
+
+class InstalledVersionTests(unittest.TestCase):
+    """Splash and qwen4_fast have no version in their HTTP API: it comes from their install records on this machine."""
+
+    def setUp(self):
+        tmp = _tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = os.path.realpath(tmp.name)
+
+    def _write(self, *parts, text=""):
+        path = os.path.join(self.tmp, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def _splash(self, version, *root):
+        self._write(*root, "release.json", text=json.dumps({"version": version}))
+        self._write(*root, "install", "launcher.py")
+        return self._write(*root, "engine", "splash-engine")
+
+    def _report(self, ep, engine=None):
+        args = argparse.Namespace(engine=engine, engine_version=None, kv_cache=None, quant="x", drafter=None, mtp=None,
+                                  api_key=None)
+        speedtest.apply_self_report(args, ep, "m")
+        return args.engine, args.engine_version, (speedtest.build_detected_from(args) or {}).get("engine_version")
+
+    def test_clean_version(self):
+        for text in ("1.8.1", "v0.3.0", "261214-f35ab9b-e2"):
+            self.assertEqual(speedtest._clean_version(text), text)
+        for bad in ("local-source", "", None, 3, "1.0 /Users/me", "1" * 60):
+            self.assertIsNone(speedtest._clean_version(bad))
+
+    def test_splash_install_layouts(self):
+        for root in (("Cellar", "splash", "1.8.1", "libexec"), ("Splash.app", "Contents", "Resources", "splash")):
+            engine = self._splash("1.8.1", *root)
+            self.assertEqual(speedtest.splash_version_from_files(["/usr/lib/dyld", engine, engine]), "1.8.1")
+        other = self._splash("1.7.8", "old")
+        self.assertIsNone(speedtest.splash_version_from_files([engine, other]))   # two installs: no guess
+        # a source checkout has no release.json, and another program's release.json is not Splash's
+        self._write("src", "install", "launcher.py")
+        self._write("app", "release.json", text='{"version": "9.9"}')
+        self.assertIsNone(speedtest.splash_version_from_files(
+            [os.path.join(self.tmp, "src", "engine", "x"), os.path.join(self.tmp, "app", "python", "x")]))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Splash runs on macOS only")
+    def test_splash_from_the_listening_process(self):
+        # like Homebrew: started through the opt/ symlink, installed in Cellar/<version>
+        self._splash("1.8.1", "Cellar", "splash", "1.8.1", "libexec")
+        os.makedirs(os.path.join(self.tmp, "opt"))
+        os.symlink(os.path.join(self.tmp, "Cellar", "splash", "1.8.1"), os.path.join(self.tmp, "opt", "splash"))
+        held = open(os.path.join(self.tmp, "opt", "splash", "libexec", "engine", "splash-engine"), encoding="utf-8")
+        self.addCleanup(held.close)
+        ep = _serve_routes(self, {"GET /v1/models": (200, {"data": [{"id": "m", "owned_by": "splash"}]})})
+        self.assertEqual(self._report(ep), ("splash", "1.8.1", "server"))
+
+    def _qwen(self, tag, backend="iq3_xxs (kv=int8, max_seq=65536, gpu=RTX 4070)", **kw):
+        self._write(".qwen4_fast", "state.json", text=json.dumps({"binary_release_tag": tag, "models_dir": "/home/me/m"}))
+        ep = _serve_routes(self, {"GET /health": (200, {"status": "ok", "service": "qwen4_fast", "backend": backend})})
+        with mock.patch.object(speedtest.os.path, "expanduser", return_value=self.tmp):
+            return self._report(ep, **kw)
+
+    def test_qwen4_fast_release_tag(self):
+        self.assertEqual(self._qwen("261214-f35ab9b-e2"), ("qwen4_fast", "261214-f35ab9b-e2", "guess"))
+        self.assertEqual(self._qwen("local-source"), ("qwen4_fast", None, None))
+        self.assertEqual(self._qwen("261214-f35ab9b", backend="custom (./mine)"), ("qwen4_fast", None, None))
+        self.assertEqual(self._qwen("261214-f35ab9b", engine="strata")[1], None)
+
+    def test_missing_or_broken_record(self):
+        self.assertEqual(speedtest._read_json_file(os.path.join(self.tmp, "none.json")), {})
+        self.assertEqual(speedtest._read_json_file(self._write("bad.json", text="{oops")), {})
+        self.assertEqual(speedtest._read_json_file(self._write("list.json", text="[1]")), {})
 
 
 class ReviewFixTests(unittest.TestCase):

@@ -34,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.70"
+CLIENT_VERSION = "0.3.71"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -3488,6 +3488,65 @@ def detect_process_quant(port: Optional[int], model_name: str = "") -> Optional[
         return None
 
 
+def _clean_version(val: Any) -> Optional[str]:
+    """A release version or tag such as 1.8.1 / v0.3.0 / 261214-f35ab9b-e2; None for anything else."""
+    s = val.strip() if isinstance(val, str) else ""
+    return s if re.fullmatch(r"v?\d[0-9A-Za-z._-]{0,38}", s) else None
+
+
+def _read_json_file(path: str) -> Dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.loads(f.read(256 * 1024))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def splash_version_from_files(open_files: List[str]) -> Optional[str]:
+    """Splash's version from the release.json of the install that the running server's files belong to
+    (Homebrew, install.sh and Splash.app all ship it; "splash --version" reads the same file)."""
+    roots: List[str] = []
+    for path in open_files:
+        for m in re.finditer(r"/(?:python|engine)/", path):
+            root = path[:m.start()]
+            if root and root not in roots:
+                roots.append(root)
+    found = {_clean_version(_read_json_file(os.path.join(r, "release.json")).get("version"))
+             for r in roots if os.path.isfile(os.path.join(r, "install", "launcher.py"))}
+    found.discard(None)
+    return found.pop() if len(found) == 1 else None
+
+
+def detect_installed_version(endpoint: str, engine: Optional[str]) -> Tuple[Optional[str], str]:
+    """(version, source) for engines whose HTTP API has no version field but whose install records one on this machine.
+
+    Read in memory only; nothing but the version string is kept. Splash: the install the listening process runs from.
+    qwen4_fast: the release tag its installer wrote; it stops the server before updating, but the record is still about
+    the install and not the process, hence "guess". A custom --engine-cmd may run any binary, so it is left unknown."""
+    if not endpoint or not is_local_endpoint(endpoint):
+        return None, ""
+    try:
+        if engine == "splash" and normalize_os() == "macos":
+            port = _port_of(endpoint)
+            pids = [int(x) for x in run_cmd(["lsof", "-nP", "-t", f"-iTCP:{int(port)}", "-sTCP:LISTEN"],
+                                            timeout=2.0).split()]
+            if not pids:
+                return None, ""
+            out = run_cmd(["lsof", "-nP", "-p", ",".join(map(str, pids)), "-Fn"], timeout=4.0)
+            return splash_version_from_files([ln[1:] for ln in out.splitlines() if ln.startswith("n/")]), "server:release.json"
+        if engine == "qwen4_fast":
+            root = re.sub(r"/v1$", "", endpoint.rstrip("/"), flags=re.IGNORECASE)
+            health = http_json(f"{root}/health", timeout=1.5)
+            if health.get("service") != "qwen4_fast" or str(health.get("backend") or "custom").startswith("custom"):
+                return None, ""
+            state = _read_json_file(os.path.join(os.path.expanduser("~"), ".qwen4_fast", "state.json"))
+            return _clean_version(state.get("binary_release_tag")), "guess:state.json"
+    except Exception:
+        pass
+    return None, ""
+
+
 def _detect_quant_from_names(
     endpoint: str, model_name: str, api_key: Optional[str] = None, engine: Optional[str] = None,
 ) -> Optional[str]:
@@ -4127,6 +4186,11 @@ def apply_self_report(args: Any, endpoint: str, model_name: str) -> Dict[str, An
         elif rep.get(field):
             setattr(args, attr, rep[field])
             det[field] = f"server:{src.get(field, '?')}"
+        elif field == "engine_version":
+            ver, where = detect_installed_version(endpoint, getattr(args, "engine", None))
+            if ver:
+                args.engine_version = ver
+                det[field] = where
     drafter = normalize_drafter(getattr(args, "drafter", None))
     if drafter:
         args.drafter = drafter
