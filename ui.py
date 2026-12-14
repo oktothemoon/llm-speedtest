@@ -1464,6 +1464,7 @@ def create_ui_server(
                 mtp=mtp,
             )
             st_module.apply_self_report(sw_args, endpoint, model)
+            st_module.fill_version_from_fingerprint(sw_args, endpoint)
             if sw_args.mtp is None and st_module.infer_mtp_from_results(results):
                 sw_args.mtp = "true"
                 st_module._detected_from(sw_args)["mtp"] = "timings"

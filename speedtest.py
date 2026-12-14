@@ -34,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.69"
+CLIENT_VERSION = "0.3.70"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -2975,7 +2975,9 @@ def _apply_probe_map(name: Optional[str], v: Any) -> Any:
     if name == "version_text":
         if s.lower().startswith("unsloth-studio"):
             return None   # Unsloth 改写过的 /props build_info 是应用自己的版本，不是 llama.cpp 的
-        m = re.search(r"\bv?(\d+\.\d+(?:\.\d+)*)\b", s) or re.search(r"\b(b\d{3,})\b", s)
+        # 浅克隆后自己编译的 llama.cpp 构建号只有 b1 之类，没有意义，要连提交号一起留（b1-abc1234）；b0-unknown 等于没报
+        m = (re.search(r"\bv?(\d+\.\d+(?:\.\d+)*)\b", s) or re.search(r"\b(b\d{3,})\b", s)
+             or re.search(r"\b(b\d{1,2}-[0-9a-f]{7,40})\b", s))
         return m.group(1) if m else None
     if name == "after_dot":
         tail = re.split(r"\s*[·•|]\s*", s)[-1].strip()
@@ -3874,6 +3876,10 @@ def _run_ollama_native_completion(
     }
 
 
+# 每个地址最近一次流式回复里的 system_fingerprint；llama.cpp 在这里写的就是 build_info（如 b6123-abcdef0）
+_SYSTEM_FINGERPRINTS: Dict[str, str] = {}
+
+
 def run_single_completion(
     endpoint: str,
     model_name: str,
@@ -3947,6 +3953,7 @@ def run_single_completion(
             )
         raise
 
+    _SYSTEM_FINGERPRINTS.pop(ep_key, None)   # 网页版开着时服务可能已换了版本，不留上一次的值
     with resp_cm as resp:
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="ignore").strip()
@@ -3964,6 +3971,8 @@ def run_single_completion(
                 timings = obj["timings"]
             if isinstance(obj.get("usage"), dict) and obj["usage"]:
                 usage = obj["usage"]
+            if isinstance(obj.get("system_fingerprint"), str):
+                _SYSTEM_FINGERPRINTS[ep_key] = obj["system_fingerprint"]
 
             choices = obj.get("choices") or []
             if choices and isinstance(choices[0], dict):
@@ -4133,6 +4142,20 @@ def apply_self_report(args: Any, endpoint: str, model_name: str) -> Dict[str, An
         args.mtp = "false" if args.drafter == "off" else "true"
         det["mtp"] = det.get("drafter", "server")
     return rep
+
+
+def fill_version_from_fingerprint(args: Any, endpoint: str) -> None:
+    """After testing: take llama.cpp's version from the replies when /props was not readable (e.g. behind a proxy).
+
+    Only for llama.cpp and Avalon (its fork), and only when the text looks like llama.cpp's "b<number>-<commit>":
+    other engines put unrelated things in system_fingerprint."""
+    if getattr(args, "engine_version", None) or (getattr(args, "engine", None) or "").lower() not in ("llamacpp", "avalon"):
+        return
+    fp = _SYSTEM_FINGERPRINTS.get((endpoint or "").rstrip("/"), "").strip()
+    ver = _apply_probe_map("version_text", fp) if re.fullmatch(r"b\d+-[0-9a-f]{7,40}", fp) else None
+    if ver:
+        args.engine_version = ver
+        _detected_from(args)["engine_version"] = "server:system_fingerprint"
 
 
 def build_detected_from(args: Any) -> Optional[Dict[str, str]]:
@@ -6165,6 +6188,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                    "✗ No context tier finished. Check the server's context limit settings."), "1;31"), file=sys.stderr)
         return 1
 
+    fill_version_from_fingerprint(args, endpoint)
     saw_drafts = infer_mtp_from_results(results)
     if saw_drafts and getattr(args, "drafter", None) == "off" and _detected_from(args).get("drafter", "").startswith("server:"):
         # 服务端说没开草稿器，实测却有草稿统计：以实测为准

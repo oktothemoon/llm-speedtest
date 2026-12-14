@@ -2,6 +2,7 @@
 """Unit & end-to-end mock server tests for llm-speedtest."""
 
 import argparse
+import contextlib
 import http.server
 import io
 import json
@@ -3784,6 +3785,80 @@ class CodeTierTests(unittest.TestCase):
         with mock.patch.object(speedtest, "LANG", "zh"):
             self.assertEqual(speedtest.result_label({"workload": "code", "ctx_prompt": 1000}), "代码")
             self.assertEqual(speedtest.result_label({"ctx_prompt": 32768}), "32k")
+
+
+class EngineVersionTests(unittest.TestCase):
+    """llama.cpp / Ollama / vLLM versions, from the server's reply all the way to the uploaded data."""
+
+    def _chat(self, fingerprint=None, n=80):
+        extra = {"system_fingerprint": fingerprint} if fingerprint is not None else {}
+        lines = [dict(choices=[{"delta": {"content": "tok "}}], **extra)] * n
+        lines.append(dict(choices=[{"delta": {}}], timings={
+            "prompt_n": 100, "prompt_per_second": 1000.0, "predicted_n": n, "predicted_per_second": 50.0}, **extra))
+        return 200, "".join(f"data: {json.dumps(x)}\n\n" for x in lines) + "data: [DONE]\n\n"
+
+    def _payload(self, routes, *argv, model="m"):
+        ep = _serve_routes(self, routes, model=model)
+        out = io.StringIO()
+        with mock.patch.object(speedtest, "detect_hardware", return_value={"kind": "gpu", "hw_raw": "RTX 4090", "gpu_count": 1}), \
+                mock.patch.object(speedtest, "_detect_local_process_engine", return_value=None), \
+                mock.patch.object(speedtest, "save_pending_payload", return_value=None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = speedtest.main(["--endpoint", ep, "--model", model, "--ctx", "1k", "--runs", "1", "--no-warmup",
+                                 "--no-code", "--anonymous", "--dry-run", *argv])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        return json.loads(text[text.index("{"):text.rindex("}") + 1])
+
+    def _sw(self, *a, **kw):
+        sw = self._payload(*a, **kw)["software"]
+        return sw["engine"], sw["engine_version"], (sw["detected_from"] or {}).get("engine_version")
+
+    def test_build_info_formats(self):
+        for text, want in (("b6123-abcdef0", "b6123"), ("b1-abc1234", "b1-abc1234"), ("b0-unknown", None),
+                           ("Strata 0.1.58", "0.1.58"), ("unsloth-studio/2026.12.1", None)):
+            self.assertEqual(speedtest._apply_probe_map("version_text", text), want, text)
+
+    def test_llamacpp_props(self):
+        props = {"build_info": "b1-abc1234", "default_generation_settings": {"n_ctx": 8192}, "total_slots": 1}
+        self.assertEqual(self._sw({"GET /props": (200, props), "POST /v1/chat/completions": self._chat("b9999-fffffff")}),
+                         ("llamacpp", "b1-abc1234", "server"))
+
+    def test_llamacpp_behind_a_proxy_uses_the_reply(self):
+        routes = {"GET /v1/models": (200, {"data": [{"id": "m", "owned_by": "llamacpp"}]}),
+                  "POST /v1/chat/completions": self._chat("b6123-abcdef0")}
+        self.assertEqual(self._sw(routes), ("llamacpp", "b6123", "server"))
+        self.assertEqual(self._sw(routes, "--engine-version", "mine"), ("llamacpp", "mine", "user"))
+
+    def test_fingerprint_of_other_engines_is_ignored(self):
+        for owner, fp in (("llamacpp", "fp_ollama"), ("llamacpp", "b0-unknown"), ("strata", "b6123-abcdef0")):
+            routes = {"GET /v1/models": (200, {"data": [{"id": "m", "owned_by": owner}]}),
+                      "POST /v1/chat/completions": self._chat(fp)}
+            self.assertEqual(self._sw(routes), (owner, None, None))
+
+    def test_fingerprint_follows_the_latest_reply(self):
+        routes = {"POST /v1/chat/completions": self._chat("b6123-abcdef0")}
+        ep = _serve_routes(self, routes)
+        for fp, want in (("b6123-abcdef0", "b6123"), ("b7000-abcdef0", "b7000"), (None, None)):
+            routes["POST /v1/chat/completions"] = self._chat(fp)
+            speedtest.run_single_completion(ep, "m", "hi", 80)
+            args = argparse.Namespace(engine="llamacpp", engine_version=None)
+            speedtest.fill_version_from_fingerprint(args, ep)
+            self.assertEqual(args.engine_version, want)
+
+    def test_vllm(self):
+        routes = {"GET /v1/models": (200, {"data": [{"id": "m", "owned_by": "vllm"}]}),
+                  "GET /version": (200, {"version": "0.11.2"}), "POST /v1/chat/completions": self._chat()}
+        self.assertEqual(self._sw(routes), ("vllm", "0.11.2", "server"))
+
+    def test_ollama(self):
+        reply = "\n".join(json.dumps(x) for x in (
+            {"message": {"content": "tok "}, "done": False}, {"message": {"content": "tok "}, "done": False},
+            {"message": {"content": ""}, "done": True, "prompt_eval_count": 100, "prompt_eval_duration": 10 ** 8,
+             "eval_count": 80, "eval_duration": 10 ** 9}))
+        routes = {"GET /api/version": (200, {"version": "0.12.0"}), "POST /api/chat": (200, reply),
+                  "POST /v1/chat/completions": self._chat("fp_ollama")}
+        self.assertEqual(self._sw(routes), ("llamacpp", "0.12.0", "server"))
 
 
 class ReviewFixTests(unittest.TestCase):
