@@ -1265,8 +1265,57 @@ class ShortQuantNameTests(unittest.TestCase):
             self.assertEqual(speedtest.infer_quant(name), want, name)
 
     def test_only_whole_words_count(self):
-        for name in ("Qwen3.8-27B", "IQ4", "faq6", "q65", "Q4-K-M", "Q6x", "TQ1_0", "v1.Q4.5"):
+        for name in ("Qwen3.8-27B", "IQ4", "faq6", "q65", "Q4-K-M", "Q6x", "v1.Q4.5"):
             self.assertIsNone(speedtest.infer_quant(name), name)
+
+    def test_one_bit_float_and_int_names(self):
+        for name, want in (("TQ1_0", "TQ1_0"), ("m-Q1_0.gguf", "Q1_0"), ("TQ2_0", "TQ2_0"), ("1bit", "1bit"),
+                           ("BitNet-1.58bit", "1.58bit"), ("Qwen4-35B-4bit", "4bit"), ("F16", "F16"),
+                           ("Qwen3-8B-fp16", "FP16"), ("BF16", "BF16"), ("m-INT8", "INT8"), ("int4", "INT4"),
+                           ("Qwen4-INT4-AWQ", "AWQ")):
+            self.assertEqual(speedtest.infer_quant(name), want, name)
+        for name in ("uint8", "f160", "18bit", "Qwen3.8bit"):
+            self.assertIsNone(speedtest.infer_quant(name), name)
+        for q in ("TQ1_0", "Q1_0", "1bit", "1.58bit"):
+            self.assertTrue(speedtest.is_one_bit_quant(speedtest.infer_quant(q)), q)
+
+    def test_bare_f16_in_a_note_is_not_the_weight_quant(self):
+        for note in ("f16", "64g ddr5 int8", "kv f16"):
+            self.assertNotIn("quant", speedtest.parse_human_note(note), note)
+        self.assertEqual(speedtest.parse_human_note("Q4_K_M kv f16")["quant"], "Q4_K_M")
+
+    def _pick(self, engine, *answers):
+        it, err = iter(answers), io.StringIO()
+        with mock.patch("builtins.input", lambda *_a: next(it)), mock.patch("sys.stderr", err):
+            got = speedtest.ask_quant(engine)
+        self.assertEqual(list(it), [], "asked fewer times than expected")
+        return got, err.getvalue()
+
+    def test_pick_by_number_or_name(self):
+        for eng in ("llamacpp", "strata", "maya", None):
+            choices = speedtest.quant_choices(eng)
+            for i, want in enumerate(choices, 1):
+                got, out = self._pick(eng, str(i))
+                self.assertEqual(got, want)
+                self.assertIn(f"{i}) {want}", out)
+        self.assertEqual(self._pick("strata", "ud-q4_k_xl")[0], "UD-Q4_K_XL")
+        self.assertEqual(self._pick("maya", "maya-m")[0], "Maya-M")
+
+    def test_pick_skips_on_enter_and_retries_bad_input(self):
+        self.assertIsNone(self._pick("llamacpp", "")[0])
+        self.assertEqual(self._pick("llamacpp", "99", "0", "1")[0], "Q4_K_M")
+        self.assertIsNone(self._pick("llamacpp", "abc", "")[0])
+        self.assertIsNone(self._pick("llamacpp", "a", "b", "c")[0])
+
+    def test_choices_are_names_the_tool_understands(self):
+        by_engine = speedtest.quant_choices_by_engine()
+        self.assertEqual(set(by_engine), {""} | set(speedtest._KNOWN_ENGINES))
+        for eng, choices in by_engine.items():
+            self.assertEqual(len(choices), len(set(choices)), eng)
+            for c in choices:
+                if not c.startswith("Maya-"):
+                    self.assertEqual(speedtest.infer_quant(c), c, eng)
+        self.assertEqual(speedtest.quant_choices("ollama"), speedtest.quant_choices("llamacpp"))
 
     def _wizard(self, name, answer):
         import argparse
@@ -1280,12 +1329,13 @@ class ShortQuantNameTests(unittest.TestCase):
              mock.patch("builtins.input", lambda p="": asked.append(p) or (answer if "量化" in p else "")), \
              mock.patch("sys.stderr", io.StringIO()):
             speedtest.run_interactive_wizard(args, hw, [name], "http://127.0.0.1:9")
-        return args, any("没认出量化" in a for a in asked)
+        return args, any("量化编号或名称" in a for a in asked)
 
     def test_wizard_asks_only_when_unknown_and_can_be_skipped(self):
         args, asked = self._wizard("local/mystery", "ud-q6_k_xl")
         self.assertEqual((args.quant, asked), ("UD-Q6_K_XL", True))
         self.assertEqual(speedtest.build_detected_from(args).get("quant"), "user")
+        self.assertEqual(self._wizard("local/mystery", "1")[0].quant, speedtest.quant_choices("splash")[0])
         self.assertEqual(self._wizard("local/mystery", "")[0].quant, None)
         self.assertEqual(self._wizard("local/mystery", "不知道")[0].quant, None)
         args, asked = self._wizard("local/Strata-Q6", "x")
@@ -3253,6 +3303,109 @@ class ForkAndCudaEngineTests(unittest.TestCase):
                 mock.patch.object(speedtest, "_detect_local_process_engine", return_value=None):
             for name, want in (("Bonsai-GSQ-RCO.ninfer", "ninfer"), ("Qwen3.8-27B-UD-Q4_K_XL-vision.halo", "halocline")):
                 self.assertEqual(speedtest.infer_engine_auto("http://127.0.0.1:1/v1", name), want)
+
+
+class ProcessQuantTests(unittest.TestCase):
+    """Quant from the server's command line / open weight files, for engines that do not report it."""
+
+    def test_nf4_names(self):
+        for name in ("Qwen4-35B-A3B-BNB-NF4", "model-nf4", "bnb-4bit-nf4", "bitsandbytes_nf4"):
+            self.assertEqual(speedtest.infer_quant(name), "NF4", name)
+        self.assertEqual(speedtest.infer_quant("Qwen4-NVFP4"), "NVFP4")
+        self.assertEqual(speedtest.infer_quant("qwen-bnb-4bit"), "4bit")
+        self.assertIsNone(speedtest.infer_quant("conf4"))
+
+    def test_command_lines(self):
+        q = speedtest.quant_from_process
+        for argv, want in (
+            (["srv", "-m", "/m/Qwen4-35B-A3B-UD-IQ3_S.gguf"], "UD-IQ3_S"),
+            (["srv", "--model=/m/GSQ-RCO-IQ3_XXS/model.gguf"], "GSQ-RCO IQ3_XXS"),
+            (["vllm", "serve", "Qwen/Qwen4-35B-A3B-FP8", "--port", "8000"], "FP8"),
+            (["python", "-m", "vllm.api", "--model", "/m/Qwen4", "--quantization", "awq"], "AWQ"),
+            (["srv", "--load", "C:\\\\models\\\\Qwen4-Q4_K_M.gguf"], "Q4_K_M"),
+            # the main model may have MTP in its name
+            (["srv", "-m", "/m/Qwen4-MTP-Q5_K_M.gguf"], "Q5_K_M"),
+            # drafter, projector and KV cache types are not the model's quant
+            (["srv", "-m", "/m/a-IQ3_S.gguf", "--model-draft", "/m/d-Q8_0.gguf", "-ctk", "q8_0"], "IQ3_S"),
+            (["srv", "-m", "/m/a.gguf", "--model-draft", "/m/d-Q8_0.gguf", "--cache-type-k", "q8_0"], None),
+            (["srv", "--x", "/m/dflash2_q4.q4iq", "--y", "/m/mmproj-Q8_0.gguf"], None),
+            # two possible answers: do not guess
+            (["srv", "/m/a-Q4_K_M.gguf", "/m/b-Q8_0.gguf"], None),
+            (["srv", "--port", "8080"], None),
+        ):
+            self.assertEqual(q([argv], []), want, argv)
+
+    def test_open_files_and_other_models(self):
+        q = speedtest.quant_from_process
+        hub = "/h/hub/models--Qwen--Qwen4-35B-A3B-FP8/snapshots/0a1b/model-00001-of-00009.safetensors"
+        self.assertEqual(q([["srv"]], [hub, "/usr/lib/libc.so", "/home/Q8_0/notes.txt"], "Qwen4-35B-A3B"), "FP8")
+        files = ["/m/Qwen3.8-27B-Q8_0.gguf", "/m/Qwen4-35B-A3B-IQ3_S.gguf"]
+        self.assertEqual(q([["srv"]], files, "Qwen4-35B-A3B"), "IQ3_S")
+        self.assertIsNone(q([["srv"]], files, ""))
+
+    def test_process_tree_and_cmdline_split(self):
+        rows = [(1, 0, "init"), (10, 1, "srv"), (11, 10, "worker"), (12, 11, "leaf"), (20, 1, "other")]
+        self.assertEqual([p for p, _ in speedtest._process_tree([10], rows)], [10, 11, 12])
+        self.assertEqual(speedtest._split_cmdline('"C:\\Program Files\\s.exe" -m "D:\\my models\\a-Q4_K_M.gguf"'),
+                         ["C:\\Program Files\\s.exe", "-m", "D:\\my models\\a-Q4_K_M.gguf"])
+
+    def test_windows_json(self):
+        out = json.dumps({"o": [10], "p": [
+            {"ProcessId": 10, "ParentProcessId": 1, "CommandLine": "python serve.py"},
+            {"ProcessId": 11, "ParentProcessId": 10, "CommandLine": '"C:\\e.exe" --weights "D:\\my models\\q-NVFP4.q4b"'},
+            {"ProcessId": 4, "ParentProcessId": 0, "CommandLine": None}]})
+        with mock.patch.object(speedtest, "normalize_os", return_value="windows"), \
+             mock.patch.object(speedtest, "run_cmd", return_value=out):
+            self.assertEqual(speedtest.detect_process_quant(8000), "NVFP4")
+        with mock.patch.object(speedtest, "normalize_os", return_value="windows"), \
+             mock.patch.object(speedtest, "run_cmd", return_value="not json"):
+            self.assertIsNone(speedtest.detect_process_quant(8000))
+
+    def test_only_a_fallback_and_only_local(self):
+        with mock.patch.object(speedtest, "detect_process_quant", return_value="Q8_0") as proc:
+            ep = _serve_routes(self, {}, model="Qwen4-35B-A3B")
+            self.assertEqual(speedtest.detect_server_quant(ep, "Qwen4-35B-A3B"), "Q8_0")
+            self.assertEqual(speedtest.detect_server_quant(ep, "Qwen4-35B-A3B-IQ3_S"), "IQ3_S")
+            self.assertEqual(proc.call_count, 1)
+            with mock.patch.object(speedtest, "probe_server", return_value={}):
+                self.assertIsNone(speedtest.detect_server_quant("http://192.0.2.1:8000/v1", "Qwen4-35B-A3B"))
+            self.assertEqual(proc.call_count, 1)
+
+    @unittest.skipIf(os.name == "nt", "uses ps / lsof / ss")
+    def test_real_process_with_a_worker(self):
+        """A server that names no model, whose child process was started with the weights."""
+        import socket
+        import subprocess
+        import sys
+        import tempfile
+        if not speedtest.run_cmd(["lsof", "-v"]) and not speedtest.run_cmd(["ss", "-V"]) and speedtest.normalize_os() == "linux":
+            self.skipTest("no ss")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        d = tempfile.mkdtemp()
+        weights = os.path.join(d, "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf")
+        with open(weights, "wb") as f:
+            f.write(b"x")
+        # argv: worker named on the command line; else: weights only held open
+        for by_arg in (True, False):
+            child = [sys.executable, "-c", "import time; time.sleep(60)"] + (["--model", weights] if by_arg else [])
+            code = ("import socket,subprocess,sys,os,time\n"
+                    f"f = None if {by_arg} else open(os.environ['W'], 'rb')\n"
+                    "s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+                    f"s.bind(('127.0.0.1', {port})); s.listen()\n"
+                    "c = subprocess.Popen(eval(os.environ['C']))\n"
+                    "print('up', flush=True)\n"
+                    "sys.stdin.read(); c.kill(); c.wait()\n")
+            p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 env={**os.environ, "W": weights, "C": repr(child)})
+            try:
+                p.stdout.readline()
+                self.assertEqual(speedtest.detect_process_quant(port, "Qwen4-35B-A3B"), "GSQ-RCO IQ3_XXS", by_arg)
+            finally:
+                p.stdin.close()
+                p.wait(timeout=10)
+                p.stdout.close()
 
 
 class Qwen4FastEngineTests(unittest.TestCase):

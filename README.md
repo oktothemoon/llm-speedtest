@@ -105,6 +105,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 ## 隐私说明（零个人信息，欢迎交给你的 AI 审计源码）
 
 - **绝不采集**：用户名、主机名、本地文件路径、命令行参数、API Key、MAC 地址、GPU UUID、硬件序列号、环境变量。
+- **只在本机看一眼、不上传**：接口和模型名都认不出量化时，会读取占用该端口的推理进程的启动命令和它打开的权重文件名，只从中取出量化名（如 `IQ3_XXS`），命令和路径本身不保存、不上传。
 - **本地随机匿名 `client_id`**：首次运行时会在本地生成并保存一个纯随机 UUID（`~/.config/llm-speedtest/client_id`，不含任何机器或个人隐私），方便你日后升级显卡/内存或调优后再测速时关联历史成绩；如需完全不附带可加 `--anonymous` 或删除本地文件。
 - **上传前明文可见**：界面和终端都会完整展示即将发送的 JSON，默认需你手动确认才会上传。
 - **服务端不保存原始 IP**：接收端仅使用加盐单向哈希做每小时限流与同机去重。
@@ -118,7 +119,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 - 每轮 prompt 开头带有不同的随机轮次标识，防止引擎命中 KV 前缀缓存导致读题速度虚高。
 - 优先读取引擎精确返回的 `timings`（`predicted_per_second` / `prompt_per_second`），同时独立记录客户端 SSE 流式测算的 `sse_tg_tps` 供服务端交叉校验。
 - Ollama 自动改走原生 `/api/chat` 接口，读取引擎内部计时（`prompt_eval_duration` / `eval_duration`），并通过 `/api/ps` 读取实际分配的上下文长度，超出的档位自动跳过（Ollama 的 OpenAI 兼容接口会静默截断超长输入）。
-- 引擎、版本、量化、KV Cache 精度和草稿器优先读取推理服务自报的信息（如 Strata / Maya 的 `/metrics`、`/health`，SGLang 的 `/get_server_info`，vLLM 的 `/metrics`，Splash 的 `/status`，Ollama 的 `/api/show`，LM Studio 的 `/api/v0/models`，Unsloth 的 `/api/inference/status`；Avalon 的进程名和 `build_info` 与 llama.cpp 相同，靠 `/props` 里模型文件名带的 `-Avalon-` 或开了 `--metrics` 后的 `avalon:` 指标认出；Xolotl 的 `service` 仍写 `strata`，以 `service_name` 为准；qwen4_fast 的引擎、量化、投机解码模式和上下文上限都读自 `/health`，用 `--engine-cmd` 自定义启动时读不到 KV 精度，需手动填写）。读哪个接口、哪个字段写在 [`probe-rules.json`](probe-rules.json) 里，脚本会尝试从天梯图服务端拉取最新版，引擎改了字段名无需更新脚本。上传数据中的 `detected_from` 标明每项是服务自报（`server`）、实测草稿统计（`timings`）、模型名推断（`name`）、弱信号猜测（`guess`）还是用户填写（`user`）。
+- 引擎、版本、量化、KV Cache 精度和草稿器优先读取推理服务自报的信息（如 Strata / Maya 的 `/metrics`、`/health`，SGLang 的 `/get_server_info`，vLLM 的 `/metrics`，Splash 的 `/status`，Ollama 的 `/api/show`，LM Studio 的 `/api/v0/models`，Unsloth 的 `/api/inference/status`；Avalon 的进程名和 `build_info` 与 llama.cpp 相同，靠 `/props` 里模型文件名带的 `-Avalon-` 或开了 `--metrics` 后的 `avalon:` 指标认出；Xolotl 的 `service` 仍写 `strata`，以 `service_name` 为准；qwen4_fast 的引擎、量化、投机解码模式和上下文上限都读自 `/health`，用 `--engine-cmd` 自定义启动时读不到 KV 精度，需手动填写）。接口和模型名都没有量化信息时，再从推理进程的启动命令和权重文件名里找（Docker 里的服务、其他用户的进程读不到；同时有两种量化、分不清时不猜），还认不出才会询问：终端按引擎列出常见量化，输入编号或名称即可，回车跳过；网页版在量化输入框里提供同样的下拉建议。读哪个接口、哪个字段写在 [`probe-rules.json`](probe-rules.json) 里，脚本会尝试从天梯图服务端拉取最新版，引擎改了字段名无需更新脚本。上传数据中的 `detected_from` 标明每项是服务自报（`server`）、实测草稿统计（`timings`）、模型名推断（`name`）、弱信号猜测（`guess`）还是用户填写（`user`）。
 - 服务端返回草稿统计（`draft_n` / `draft_n_accepted`）时自动记为开启投机解码，并记录每档的草稿接受率；Strata / Basalt / Maya / Avalon 默认开启 MTP，NInfer / Seppia / Halocline / Xolotl / qwen4_fast 也支持投机解码（qwen4_fast 的 Hybrid 是 DFlash2 + Prompt Lookup，不是 MTP），开关对成绩影响极大，服务端没报告时会先发一个很短的请求确认，仍无法确认才会询问。
 - 本机同时运行多个推理服务时，会列出来让你选择要测哪一个，并提醒其它服务会占用显存 / 内存、拉低成绩。
 - 多张不同型号显卡都加载了模型时（如 RTX 5090 + RTX 5060 Ti），成绩会附带 `gpu_mix` 标记为混搭配置，不按单卡排名。

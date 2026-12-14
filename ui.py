@@ -56,7 +56,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     (">重新检测<", ">Re-detect<"),
     ("已加载模型", "Loaded model"),
     ("量化版本（自动识别，可按需修改）", "Quantization (auto-detected, editable)"),
-    ("例如 GSQ-RCO IQ3_S / Q4_K_M / FP8", "e.g. GSQ-RCO IQ3_S / Q4_K_M / FP8"),
+    ("点击选择或直接输入，例如 Q4_K_M", "Click to pick or type, e.g. Q4_K_M"),
     ("天梯模型（自动识别，可按需修改）", "Leaderboard model (auto-detected, editable)"),
     ("2. 本机硬件与推理配置", "2. Local hardware and inference settings"),
     ("本机硬件已锁定", "Local hardware locked"),
@@ -131,6 +131,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("请先连接本机推理服务并选择模型", "Connect to a local inference server and pick a model first"),
     ("' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启'",
      "': speculative decoding (MTP, DFlash2, etc.) strongly affects generation speed. Please choose whether it is on for this run'"),
+    ("没认出量化版本。填一下，别人才知道这个速度是哪种量化跑出来的。\\n\\n点「确定」先不填、直接开始测速，点「取消」回去填写。",
+     "Could not detect the quantization. Fill it in so others know which quant this speed is for.\\n\\nOK = start without it, Cancel = go back and fill it in."),
     ("还没选天梯模型。选一下就能进天梯图和大家比一比。\\n\\n点「确定」先不选、直接开始测速，点「取消」回去选择。",
      "No leaderboard model picked yet. Pick one to compare with others on the leaderboard.\\n\\nOK = start without one, Cancel = go back and pick."),
     ("正在预热并执行测速，请稍候，进度会实时显示在这里...", "Warming up and benchmarking, please wait. Progress shows up here live..."),
@@ -454,7 +456,8 @@ def _render_html(token: str, default_submit_url: str) -> str:
       </div>
       <div>
         <label for="quant-input">量化版本（自动识别，可按需修改）</label>
-        <input id="quant-input" placeholder="例如 GSQ-RCO IQ3_S / Q4_K_M / FP8" />
+        <input id="quant-input" list="quant-options" autocomplete="off" placeholder="点击选择或直接输入，例如 Q4_K_M" />
+        <datalist id="quant-options"></datalist>
       </div>
     </div>
     <div class="row" style="margin-top:10px;">
@@ -775,6 +778,14 @@ function applyGuesses(res) {{
   if (res.guessed_mtp && mtpVal === '') setMtp(res.guessed_mtp);
 }}
 
+// 量化下拉建议随引擎变化；列表由脚本提供，和终端里的编号列表是同一份
+let quantChoices = {{}};
+function renderQuantOptions() {{
+  const list = quantChoices[$('engine-select').value] || quantChoices[''] || [];
+  $('quant-options').replaceChildren(...list.map((q) => new Option(q, q)));
+}}
+$('engine-select').onchange = renderQuantOptions;
+
 function setModels(models, guessedEngine, guessedQuant, detectedModelId) {{
   const sel = $('model-select');
   sel.innerHTML = '';
@@ -782,6 +793,7 @@ function setModels(models, guessedEngine, guessedQuant, detectedModelId) {{
     const o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o);
   }}
   if (guessedEngine && !$('engine-select').value) $('engine-select').value = guessedEngine;
+  renderQuantOptions();
   if (guessedQuant) $('quant-input').value = guessedQuant;
   applyDetectedModelId(detectedModelId, models && models[0]);
 }}
@@ -811,6 +823,8 @@ async function init() {{
   setDetecting(true, '正在识别本机硬件与推理服务...');
   try {{
     const data = await api('/api/init');
+    quantChoices = data.quant_choices || {{}};
+    renderQuantOptions();
     setLbModels(data.leaderboard_models);
     localHw = data.local_hw;
     renderLocalHw();
@@ -854,6 +868,7 @@ $('model-select').onchange = async () => {{
     applyDetectedModelId(res.model_id, m);
     if (res.quant) $('quant-input').value = res.quant;
     if (res.engine && !$('engine-select').value) $('engine-select').value = res.engine;
+    renderQuantOptions();
   }} catch {{}}
 }};
 
@@ -868,6 +883,12 @@ $('btn-run').onclick = async () => {{
   const engVal = $('engine-select').value;
   if (['strata', 'basalt', 'maya', 'avalon', 'ninfer', 'seppia', 'halocline', 'xolotl', 'qwen4_fast'].includes(engVal) && mtpVal === '') {{
     alert(engVal + ' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启');
+    return;
+  }}
+
+  if (!$('quant-input').value.trim()
+      && !confirm('没认出量化版本。填一下，别人才知道这个速度是哪种量化跑出来的。\\n\\n点「确定」先不填、直接开始测速，点「取消」回去填写。')) {{
+    $('quant-input').focus();
     return;
   }}
 
@@ -1454,6 +1475,7 @@ def create_ui_server(
                     "guessed_quant": st_module.detect_server_quant(ep or "", first_m, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
                     "detected_model_id": st_module.detect_server_model_id(ep or "", first_m) if first_m else None,
                     "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
+                    "quant_choices": st_module.quant_choices_by_engine(),
                 })
             elif path == "/api/status":
                 with lock:

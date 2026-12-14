@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.67"
+CLIENT_VERSION = "0.3.68"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -855,7 +855,8 @@ def parse_human_note(text: str) -> Dict[str, Any]:
         rest = kv_re.sub(" ", rest)
 
     q = infer_quant(rest)
-    if q:
+    # 备注里单独一个 f16 / int8 多半说的是 KV 精度，不当成权重量化
+    if q and not re.fullmatch(r"FP?16|INT[48]", q):
         out["quant"] = q
     elif re.search(r"\b(?:gsq[\s_-]*rco|gsq|ista[\s_-]*daslab)\b", low):
         out["quant_prefix"] = "GSQ-RCO"
@@ -1571,9 +1572,12 @@ def infer_quant(raw: str) -> Optional[str]:
         r"|(UD-(?:IQ[1-4]_[A-Z]+|Q[2-8]_K_[A-Z]+)"
         r"|IQ[1-4]_(?:XXS|XS|S|M|NL|KS|K)"
         r"|Q[2-8]_K(?:_(?:XL|S|M|L))?"
-        r"|Q[2-8]_[01]"
+        r"|T?Q[1-8]_[01]"
         r"|(?:MXFP4|NVFP4)(?:[-_]DQ\d+)?|W4A16|W4A8|W8A8|FP8|BF16|AWQ|GPTQ"
-        r"|[2-8]-?bit)",
+        # 1.58bit 不能只认出后面的「8bit」
+        r"|(?<![A-Za-z0-9.])1(?:\.58)?-?bit|(?<!\d)(?<!\d\.)[2-8]-?bit"
+        # bitsandbytes 的 4 bit 格式：BNB-NF4 / bnb-4bit-nf4 / NF4，统一记成 NF4
+        r"|(?:(?:BNB|bitsandbytes)[\s_-]*)?(?:4-?bit[\s_-]*)?(?<![A-Za-z0-9])NF4(?![A-Za-z0-9]))",
         s,
         re.IGNORECASE,
     )
@@ -1581,9 +1585,14 @@ def infer_quant(raw: str) -> Optional[str]:
         # 只写了 Q6 / UD-Q6 这类短名：原样记下，不猜成 Q6_K 等具体档位；必须是独立的词
         m = re.search(r"(?<![A-Za-z0-9])((?:UD-)?Q[2-8])(?![A-Za-z0-9]|[._-](?:\d|K(?![A-Za-z])))", s, re.IGNORECASE)
     if not m:
+        # 未量化 / 整数格式容易和附属信息混在一起，别的都没认出时才看，且必须是独立的词
+        m = re.search(r"(?<![A-Za-z0-9])(FP?16|INT[48])(?![A-Za-z0-9])", s, re.IGNORECASE)
+    if not m:
         return None
     val = next(g for g in m.groups() if g).strip()
     norm = val.lower() if val.lower().endswith("bit") else val.upper()
+    if re.search(r"(?<![A-Za-z0-9])NF4(?![A-Za-z0-9])", s, re.IGNORECASE) and (norm.endswith("NF4") or norm == "4bit"):
+        norm = "NF4"
     # NVFP4-DQ8 / MXFP4_DQ8 等变体统一写成连字符，和纯 FP4 区分开
     norm = re.sub(r"^((?:MX|NV)FP4)_(DQ\d+)$", r"\1-\2", norm)
     if has_gsq and not norm.startswith("GSQ-RCO"):
@@ -3305,7 +3314,165 @@ def detect_server_quant(
     Strata's official short names default to the GSQ-RCO build."""
     rep = probe_server(endpoint, model_name, api_key=api_key) if endpoint else {}
     name_q = _detect_quant_from_names(endpoint, model_name, api_key=api_key, engine=engine or rep.get("engine"))
-    return merge_quant(name_q, rep.get("quant"))
+    found = merge_quant(name_q, rep.get("quant"))
+    if not found and endpoint and is_local_endpoint(endpoint):
+        # 接口和模型名都没说：看占用这个端口的进程是用哪个权重文件启动的
+        found = detect_process_quant(_port_of(endpoint), model_name)
+    return found
+
+
+# 权重文件的扩展名；q4iq / q4b 是 qwen4_fast 自家格式
+_WEIGHT_EXT_RE = re.compile(r"\.(?:gguf|ggml|safetensors|basalt|ninfer|halo|q4iq|q4b|exl[23]|awq|gptq)$", re.IGNORECASE)
+# 指定主模型的启动参数；草稿模型、视觉投影、LoRA 等附属文件的量化不是主模型的量化
+_MAIN_MODEL_FLAGS = ("-m", "--model", "--model-path", "--model_path", "--model-name-or-path", "--weights", "--gguf")
+_AUX_FLAG_RE = re.compile(r"draft|dflash|mmproj|mtp|eagle|medusa|spec|lora|adapter|embed|rerank|vision|whisper|tts|vae|tokenizer",
+                          re.IGNORECASE)
+_AUX_FILE_RE = re.compile(r"(?<![a-z0-9])(?:draft(?:er)?|dflash\d?|dspark|mmproj|mtp|eagle\d?|medusa|lora|embed(?:ding)?s?|bge"
+                          r"|rerank(?:er)?|whisper|vae|tokenizer|imatrix)(?![a-z])", re.IGNORECASE)
+
+
+def _quant_from_weight_path(path: str, model_name: str = "", is_main: bool = False) -> Optional[str]:
+    """Quant from a weight file / model directory / repo id. Only the file name and the folder right above it are
+    looked at (for a Hugging Face cache path: the repo name). None for drafters and for another model's weights.
+    is_main: the path was given as the main model, so "MTP" etc. in its name does not make it a drafter."""
+    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p and p != "."]
+    if not parts:
+        return None
+    hub = [p[len("models--"):].split("--")[-1] for p in parts if p.startswith("models--")]
+    names = [parts[-1]] + (hub[-1:] if hub else parts[-2:-1])
+    if not is_main and _AUX_FILE_RE.search(parts[-1]):
+        return None
+    served = map_model_id(model_name or "")
+    for nm in names:
+        other = map_model_id(nm)
+        if served and other and other != served:
+            return None   # 同一个服务里加载的另一个模型
+    for nm in names:
+        q = infer_quant(nm)
+        if q:
+            return q
+    return None
+
+
+def quant_from_process(cmdlines: List[List[str]], open_files: List[str], model_name: str = "") -> Optional[str]:
+    """Main model's quant from the server's command line(s) and the weight files it has open.
+
+    Sources are tried from most to least specific; as soon as one of them has an answer it is used, but only if
+    it is unambiguous: two different quants (say, a second model in the same server) give None, never a guess."""
+    by_flag: List[str] = []
+    by_quant_flag: List[str] = []
+    by_file: List[str] = []
+    for argv in cmdlines:
+        prev, serve = "", False
+        for tok in argv:
+            flag, eq, val = tok.partition("=") if tok.startswith("-") else ("", "", tok)
+            if tok.startswith("-") and not eq:
+                prev = tok
+                continue
+            owner = flag or prev
+            prev = ""
+            after_serve, serve = serve, not owner and val == "serve"   # vllm serve <模型>
+            if owner and _AUX_FLAG_RE.search(owner):
+                continue
+            if owner in ("--quantization", "--quant"):
+                by_quant_flag.append(infer_quant(val) or "")
+            elif owner in _MAIN_MODEL_FLAGS or (not owner and after_serve):
+                by_flag.append(_quant_from_weight_path(val, model_name, is_main=True) or "")
+            elif _WEIGHT_EXT_RE.search(val):
+                by_file.append(_quant_from_weight_path(val, model_name) or "")
+    opened = [_quant_from_weight_path(p, model_name) or "" for p in open_files if _WEIGHT_EXT_RE.search(p)]
+    for found in (by_flag, by_quant_flag, by_file, opened):
+        uniq = {q for q in found if q}
+        if uniq:
+            return uniq.pop() if len(uniq) == 1 else None
+    return None
+
+
+def _split_cmdline(text: str) -> List[str]:
+    return [a if a else b for a, b in re.findall(r'"([^"]*)"|(\S+)', text or "")]
+
+
+def _process_tree(root_pids: List[int], rows: List[Tuple[int, int, str]]) -> List[Tuple[int, str]]:
+    """(pid, command line) of the given processes and all their descendants. rows: (pid, parent pid, command line)."""
+    wanted = set(root_pids)
+    grew = True
+    while grew:
+        more = {pid for pid, ppid, _ in rows if ppid in wanted and pid not in wanted}
+        wanted |= more
+        grew = bool(more)
+    return [(pid, cmd) for pid, _, cmd in rows if pid in wanted]
+
+
+def detect_process_quant(port: Optional[int], model_name: str = "") -> Optional[str]:
+    """Quant of the model loaded by the local process listening on this port (worker processes it started included).
+
+    Command lines and file paths are looked at in memory only: nothing but the resulting quant name (e.g. "IQ3_XXS")
+    is kept or uploaded. None when the process cannot be read (other user, Docker) or the answer is ambiguous."""
+    if not port:
+        return None
+    try:
+        os_name = normalize_os()
+        cmdlines: List[List[str]] = []
+        files: List[str] = []
+        if os_name == "windows":
+            raw = run_cmd([
+                "powershell", "-NoProfile", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                f"$o=@(Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue | "
+                "Select-Object -ExpandProperty OwningProcess -Unique); "
+                "$p=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine); "
+                "ConvertTo-Json -Compress -Depth 3 @{o=$o;p=$p}",
+            ], timeout=8.0)
+            data = json.loads(raw) if raw else {}
+            rows = [(int(p["ProcessId"]), int(p.get("ParentProcessId") or 0), p.get("CommandLine") or "")
+                    for p in data.get("p") or []]
+            cmdlines = [_split_cmdline(cmd) for _, cmd in _process_tree([int(x) for x in data.get("o") or []], rows)]
+            return quant_from_process(cmdlines, [], model_name)
+
+        if os_name == "linux":
+            pids = [int(x) for line in run_cmd(["ss", "-tlnp"], timeout=2.0).splitlines()
+                    if re.search(rf":{int(port)}\s", line) for x in re.findall(r"pid=(\d+)", line)]
+        else:
+            pids = [int(x) for x in run_cmd(["lsof", "-nP", "-t", f"-iTCP:{int(port)}", "-sTCP:LISTEN"],
+                                            timeout=2.0).split()]
+        if not pids:
+            return None
+        rows = []
+        for line in run_cmd(["ps", "-ww", "-axo", "pid=,ppid=,args="], timeout=3.0).splitlines():
+            m = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
+            if m:
+                rows.append((int(m.group(1)), int(m.group(2)), m.group(3)))
+        tree = _process_tree(pids, rows)
+        for pid, cmd in tree:
+            argv = _split_cmdline(cmd)
+            if os_name == "linux":
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:   # 参数以 NUL 分隔，路径带空格也不会断开
+                        argv = [a for a in f.read().decode("utf-8", errors="ignore").split("\0") if a] or argv
+                except OSError:
+                    pass
+            cmdlines.append(argv)
+        found = quant_from_process(cmdlines, [], model_name)
+        if found:
+            return found
+        if os_name == "linux":
+            for pid, _ in tree:
+                try:
+                    for fd in os.listdir(f"/proc/{pid}/fd"):
+                        try:
+                            files.append(os.readlink(f"/proc/{pid}/fd/{fd}"))
+                        except OSError:
+                            pass
+                    with open(f"/proc/{pid}/maps", "r", encoding="utf-8", errors="ignore") as f:
+                        files.extend({ln.split(None, 5)[5].strip() for ln in f if "/" in ln and len(ln.split(None, 5)) == 6})
+                except OSError:
+                    pass
+        elif tree:
+            out = run_cmd(["lsof", "-nP", "-p", ",".join(str(pid) for pid, _ in tree), "-Fn"], timeout=4.0)
+            files = [ln[1:] for ln in out.splitlines() if ln.startswith("n/")]
+        return quant_from_process(cmdlines, files, model_name)
+    except Exception:
+        return None
 
 
 def _detect_quant_from_names(
@@ -4658,6 +4825,69 @@ def _ask(prompt_text: str, default: str = "") -> str:
     return ans if ans else default
 
 
+# 识别不到量化时给用户选的常见量化，按引擎分组：终端编号列表和网页下拉共用。不在表里的仍可手动输入
+_GGUF_QUANT_CHOICES = ("Q4_K_M", "UD-Q4_K_XL", "IQ4_XS", "Q5_K_M", "Q6_K", "Q8_0", "UD-IQ3_XXS", "UD-Q2_K_XL", "F16")
+_GSQ_QUANT_CHOICES = ("GSQ-RCO IQ3_S", "GSQ-RCO IQ3_XXS", "GSQ-RCO IQ2_XS", "GSQ-RCO Q2_0")
+_SAFETENSORS_QUANT_CHOICES = ("FP8", "NVFP4", "MXFP4", "AWQ", "GPTQ", "NF4", "INT8", "BF16")
+_MLX_QUANT_CHOICES = ("4bit", "5bit", "6bit", "8bit", "BF16")
+_QUANT_CHOICES = {
+    "strata": _GSQ_QUANT_CHOICES,
+    "basalt": _GSQ_QUANT_CHOICES,
+    "xolotl": _GSQ_QUANT_CHOICES,
+    "llamacpp": _GGUF_QUANT_CHOICES,
+    "vllm": _SAFETENSORS_QUANT_CHOICES,
+    "sglang": _SAFETENSORS_QUANT_CHOICES,
+    "mlx": _MLX_QUANT_CHOICES,
+    "avalon": ("IQ3_KS", "IQ4_K"),
+    "radiance": ("IQ4R-V4", "IQ4R-S-V4", "IQ6R-L", "IQ8R", "W4NL64-I8", "EXL3-V3"),
+    "maya": ("Maya-XS", "Maya-S24", "Maya-M", "Maya-L"),
+    "qwen4_fast": ("IQ3_XXS", "UD-IQ4_XS", "NVFP4"),
+}
+# 引擎未知，或没有把握它用哪些量化
+_COMMON_QUANT_CHOICES = ("Q4_K_M", "UD-Q4_K_XL", "Q6_K", "Q8_0", "GSQ-RCO IQ3_S", "GSQ-RCO IQ3_XXS", "4bit", "8bit", "FP8",
+                         "NVFP4", "AWQ", "BF16")
+
+
+def quant_choices(engine: Optional[str]) -> List[str]:
+    """Common quants to offer for this engine when none was detected."""
+    eng = (engine or "").strip().lower()
+    return list(_QUANT_CHOICES.get(_RUNTIME_TO_ENGINE.get(eng, eng), _COMMON_QUANT_CHOICES))
+
+
+def quant_choices_by_engine() -> Dict[str, List[str]]:
+    """quant_choices for every engine; "" is the list for an unknown engine (used by the web page)."""
+    return {eng: quant_choices(eng) for eng in ("",) + _KNOWN_ENGINES}
+
+
+def ask_quant(engine: Optional[str]) -> Optional[str]:
+    """Let the user pick the quant by number or type its name. Enter skips: there is deliberately no default,
+    since a wrong quant on the leaderboard is worse than none."""
+    choices = quant_choices(engine)
+    print(_c(T("\n! 没认出量化版本。本次用的是哪一种？", "\n! Could not detect the quantization. Which one is it?"), "1;33"), file=sys.stderr)
+    width = max(len(c) for c in choices) + 3
+    for start in range(0, len(choices), 3):
+        row = "".join(f"  {i + 1:>2}) {choices[i]:<{width}}" for i in range(start, min(start + 3, len(choices))))
+        print(f" {row.rstrip()}", file=sys.stderr)
+    print(T("  不在列表里就直接输入名称；不确定就直接回车跳过。",
+            "  Not listed? Type its name. Not sure? Just press Enter to skip."), file=sys.stderr)
+    for _ in range(3):
+        ans = _ask(T("量化编号或名称（直接回车 = 跳过）", "Quant number or name (Enter = skip)"))
+        if not ans:
+            return None
+        if ans.isdecimal():
+            q = choices[int(ans) - 1] if 1 <= int(ans) <= len(choices) else None
+        else:
+            q = next((c for c in choices if c.lower() == ans.lower()), None) or infer_quant(ans)
+        if q:
+            print(f"  {_c('✓', '1;32')} {T('量化：', 'Quant: ')}{_c(q, '1')}", file=sys.stderr)
+            return q
+        print(_c(T(f"  没认出「{ans}」。请输入 1–{len(choices)} 的编号，或完整的量化名（例如 Q4_K_M）。",
+                   f"  Did not recognize \"{ans}\". Enter a number 1–{len(choices)} or a full quant name (e.g. Q4_K_M)."), "33"),
+              file=sys.stderr)
+    print(_c(T("  这项先留空。", "  Leaving it empty."), "33"), file=sys.stderr)
+    return None
+
+
 def _ask_int(prompt_text: str, default: Optional[int] = None) -> Optional[int]:
     ans = _ask(prompt_text, str(default) if default is not None else "")
     if not ans:
@@ -5074,14 +5304,10 @@ def run_interactive_wizard(
     print(f"▸ {T('测速上下文档位：', 'Context tiers: ')}{ctx_str}{lim_part}", file=sys.stderr)
 
     if not args.quant:
-        ans = _ask(T("没认出量化版本。本次用的是哪一种？（如 Q4_K_M、UD-Q6_K_XL、GSQ-RCO IQ3_S、8bit；直接回车跳过）",
-                     "Could not detect the quantization. Which one is it? (e.g. Q4_K_M, UD-Q6_K_XL, GSQ-RCO IQ3_S, 8bit; Enter to skip)"))
-        q = infer_quant(ans)
+        q = ask_quant(args.engine)
         if q:
             args.quant = q
             _detected_from(args)["quant"] = "user"
-        elif ans:
-            print(_c(T(f"! 没认出「{ans}」是哪种量化，这项先留空", f"! \"{ans}\" is not a known quantization; leaving it empty"), "1;33"), file=sys.stderr)
 
     missing = []
     if not args.engine:
