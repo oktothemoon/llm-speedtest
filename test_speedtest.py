@@ -1573,6 +1573,7 @@ class BenchmarkRobustnessTests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         speedtest._NO_IGNORE_EOS_ENDPOINTS.clear()
         return f"http://127.0.0.1:{srv.server_address[1]}/v1", seen
@@ -1671,6 +1672,7 @@ class BenchmarkRobustnessTests(unittest.TestCase):
 
         srv, tok = ui.create_ui_server(speedtest, "http://127.0.0.1:9/x", "")
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         port = srv.server_address[1]
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1880,6 +1882,7 @@ class EdgeCaseTests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return f"http://127.0.0.1:{srv.server_address[1]}", calls
 
@@ -2025,6 +2028,7 @@ class PrefillEstimateTests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         return f"http://127.0.0.1:{srv.server_address[1]}/v1"
 
@@ -2278,6 +2282,7 @@ class OllamaNativeTimingTests(unittest.TestCase):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         speedtest._OLLAMA_NATIVE_ROOTS.clear()
         speedtest._NO_IGNORE_EOS_ENDPOINTS.clear()
@@ -2416,6 +2421,7 @@ class EstimateHintTests(unittest.TestCase):
                 ])
         finally:
             server.shutdown()
+            server.server_close()
         self.assertEqual(rc, 1)
         self.assertIn("https://itbanana.com/llm-hardware", err.getvalue())
         m_open.assert_not_called()
@@ -2442,6 +2448,7 @@ class ResolveEndpointEmptyModelsTests(unittest.TestCase):
                 speedtest.resolve_endpoint(f"http://127.0.0.1:{server.server_port}/v1")
         finally:
             server.shutdown()
+            server.server_close()
         msg = str(ctx.exception)
         self.assertIn("未加载任何模型", msg)
         self.assertNotIn("连不上", msg)
@@ -2512,8 +2519,8 @@ def _serve_routes(testcase, routes, model="m", draft=None, uploaded=None):
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    testcase.addCleanup(srv.shutdown)
     testcase.addCleanup(srv.server_close)
+    testcase.addCleanup(srv.shutdown)
     speedtest._PROBE_RESULT_CACHE.clear()
     return f"http://127.0.0.1:{srv.server_address[1]}/v1"
 
@@ -3228,6 +3235,7 @@ class LanguageTests(unittest.TestCase):
 
         srv, _tok = ui.create_ui_server(speedtest, "http://127.0.0.1:9/x", "")
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         base = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -3717,8 +3725,8 @@ def _serve_chat(testcase, mode="code", reject_kwargs=False, seen=None):
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    testcase.addCleanup(srv.shutdown)
     testcase.addCleanup(srv.server_close)
+    testcase.addCleanup(srv.shutdown)
     speedtest._PROBE_RESULT_CACHE.clear()
     return f"http://127.0.0.1:{srv.server_address[1]}/v1"
 
@@ -3776,3 +3784,261 @@ class CodeTierTests(unittest.TestCase):
         with mock.patch.object(speedtest, "LANG", "zh"):
             self.assertEqual(speedtest.result_label({"workload": "code", "ctx_prompt": 1000}), "代码")
             self.assertEqual(speedtest.result_label({"ctx_prompt": 32768}), "32k")
+
+
+class ReviewFixTests(unittest.TestCase):
+    """--resubmit honours --dry-run / --anonymous, strict --ctx, unique result files, CLI options in the web UI."""
+
+    CID = "0123456789abcdef0123456789abcdef"
+
+    def setUp(self):
+        tmp = _tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        patcher = mock.patch.object(speedtest, "get_results_dir", return_value=self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _submit_server(self, status=200):
+        got: list = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                raw = json.dumps({"ok": True, "record_id": 1, "results": []}).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}/submit", got
+
+    def _saved(self):
+        path = speedtest.save_pending_payload({
+            "schema_version": 1, "client_id": self.CID, "hardware": {"hw_raw": "x"}, "model": {"model_raw": "m"},
+            "results": [{"ctx_prompt": 1024, "tg_tps": 50}]})
+        with open(path, "rb") as f:
+            return path, f.read()
+
+    def _cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = speedtest.cli(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_resubmit_dry_run_never_uploads(self):
+        url, got = self._submit_server()
+        path, before = self._saved()
+        for extra, has_id in (([], True), (["--anonymous"], False)):
+            code, out, err = self._cli("--resubmit", "--dry-run", "--submit-url", url, "--stats-url", "", *extra)
+            self.assertEqual(code, 0)
+            self.assertEqual("client_id" in json.loads(out), has_id)
+            self.assertIn("未上传", err)
+        self.assertEqual(got, [])
+        self.assertEqual(speedtest.find_latest_pending(), path)   # still pending
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_resubmit_anonymous_drops_client_id_but_keeps_the_file(self):
+        url, got = self._submit_server()
+        path, before = self._saved()
+        self.assertEqual(self._cli("--resubmit", "--anonymous", "--submit-url", url, "--stats-url", "")[0], 0)
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("client_id", got[0])
+        self.assertEqual(got[0]["results"][0]["tg_tps"], 50)
+        with open(path.replace(".json", ".uploaded.json"), "rb") as f:
+            self.assertEqual(f.read(), before)
+
+        self._saved()
+        self.assertEqual(self._cli("--resubmit", "--submit-url", url, "--stats-url", "")[0], 0)
+        self.assertEqual(got[1]["client_id"], self.CID)   # unchanged without the flag
+
+    def test_failed_anonymous_resubmit_hint_keeps_the_flag(self):
+        url, _ = self._submit_server(status=503)
+        self._saved()
+        code, _, err = self._cli("--resubmit", "--anonymous", "--submit-url", url, "--stats-url", "")
+        self.assertEqual(code, 1)
+        self.assertIn("--resubmit --anonymous", err)
+
+    def test_invalid_ctx_is_rejected(self):
+        for text, bad in (("1kb", "1kb"), ("1k,32kb", "32kb"), ("1k;32k", "1k;32k"), ("0", "0"), ("0k", "0k"),
+                          ("-1k", "-1k"), ("1.5", "1.5"), ("²", "²"), (",", ",")):
+            with self.assertRaises(ValueError, msg=text) as ctx:
+                speedtest.parse_ctx_list(text)
+            self.assertIn(f'"{bad}"', str(ctx.exception))
+        self.assertEqual(speedtest.parse_ctx_list("1K， 32k 8192,1k"), [1024, 32768, 8192])
+        self.assertEqual(speedtest.parse_ctx_list("0.5k"), [512])
+        for blank in (None, "", "  "):
+            self.assertEqual(speedtest.parse_ctx_list(blank), speedtest.DEFAULT_CTX_TIERS)
+
+    def test_invalid_ctx_stops_before_anything_runs(self):
+        import ui
+        for value in ("1kb", "1k,32kb", ""):
+            for extra in ([], ["--ui"]):
+                with mock.patch.object(speedtest, "run_benchmark_tiers") as run, \
+                        mock.patch.object(speedtest, "discover_endpoint") as scan, \
+                        mock.patch.object(ui, "serve_ui") as serve:
+                    code, _, err = self._cli("--non-interactive", "--ctx", value, *extra)
+                self.assertEqual(code, 2)
+                self.assertIn("--ctx", err)
+                for m in (run, scan, serve):
+                    m.assert_not_called()
+        code, _, err = self._cli("--lang", "en", "--non-interactive", "--ctx", "1kb")
+        self.addCleanup(speedtest.set_lang, "zh")
+        self.addCleanup(speedtest.save_lang, "zh")
+        self.assertEqual(code, 2)
+        self.assertIn("Unrecognized context size", err)
+
+    def test_results_saved_in_the_same_instant_are_all_kept(self):
+        import datetime as real_dt
+        fixed = real_dt.datetime(2026, 12, 13, 10, 0, 0, 123456)
+        legacy = os.path.join(self.dir, "20261213-100000.json")   # file name of older versions
+        with open(legacy, "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.assertEqual(speedtest.find_latest_pending(), legacy)
+        with mock.patch.object(speedtest, "datetime") as dt:
+            dt.datetime.now.return_value = fixed
+            paths = []
+            for i in range(12):
+                paths.append(speedtest.save_pending_payload({"i": i}))
+                self.assertEqual(speedtest.find_latest_pending(), paths[-1])
+            self.assertEqual(len(set(paths)), 12)
+            # an already uploaded result keeps its name reserved
+            speedtest.mark_uploaded(paths[0])
+            self.assertNotIn(speedtest.save_pending_payload({"i": 99}), paths)
+        for i, path in enumerate(paths[1:], 1):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"i": i})
+
+    # --- web UI -------------------------------------------------------------------------------------
+
+    def _ui(self, *argv, submit_url="http://127.0.0.1:9/x"):
+        import ui
+        import urllib.error
+        import urllib.request
+        options = ui.options_from_args(speedtest, speedtest.parse_args(["--ui", *argv]))
+        srv, tok = ui.create_ui_server(speedtest, submit_url, "", options=options)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def call(path, body=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}",
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", "X-Speedtest-Token": tok})
+            try:
+                with opener.open(req, timeout=10) as resp:
+                    raw, status = resp.read().decode("utf-8"), resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    raw, status = e.read().decode("utf-8"), e.code
+            return status, (raw if path == "/" else json.loads(raw))
+        return call
+
+    def _run_job(self, call, body):
+        """Start a job with the benchmark itself mocked; returns (run_benchmark_tiers call, payload)."""
+        hw = {"kind": "gpu", "hw_raw": "NVIDIA GeForce RTX 4090", "gpu_count": 1}
+        with mock.patch.object(speedtest, "run_benchmark_tiers",
+                               return_value=[{"ctx_prompt": 1024, "tg_tps": 50}]) as run, \
+                mock.patch.object(speedtest, "detect_hardware", return_value=hw), \
+                mock.patch.object(speedtest, "detect_server_ctx_limit", return_value=None), \
+                mock.patch.object(speedtest, "probe_server", return_value={}):
+            self.assertEqual(call("/api/start", dict({"endpoint": "http://127.0.0.1:9/v1", "model": "m"}, **body))[0], 200)
+            deadline = time.time() + 20
+            status = call("/api/status")[1]
+            while status["state"] == "running" and time.time() < deadline:
+                time.sleep(0.02)
+                status = call("/api/status")[1]
+        self.assertEqual(status["state"], "done", status)
+        return run.call_args, status["payload"]
+
+    def test_webui_uses_command_line_options(self):
+        call = self._ui("--ctx", "1k,8k", "--runs", "5", "--gen-tokens", "99", "--no-warmup", "--no-code", "--anonymous",
+                        "--api-key", "sk-local", "--engine", "Strata", "--engine-version", "0.2.15", "--backend", "cuda",
+                        "--drafter", "dflash2", "--ctx-limit", "9000", "--fit", "gpu", "--kv-cache", "fp16",
+                        "--name", "nick", "--note", "hello")
+        run, payload = self._run_job(call, {})
+        self.assertEqual(run[0][2:5], ([1024, 8192], 99, 5))
+        kw = run[1]
+        self.assertEqual((kw["warmup"], kw["code"], kw["api_key"], kw["ctx_limit"], kw["drafter"]),
+                         (False, False, "sk-local", 9000, "dflash2"))
+        self.assertNotIn("client_id", payload)
+        sw = payload["software"]
+        self.assertEqual((sw["engine"], sw["engine_version"], sw["backend"], sw["kv_cache"], sw["mtp"], sw["drafter"], sw["ctx_limit"]),
+                         ("strata", "0.2.15", "cuda", "f16", True, "dflash2", 9000))
+        self.assertEqual((payload["model"]["fit"], payload["nickname"], payload["note"]), ("gpu", "nick", "hello"))
+        self.assertNotIn("sk-local", json.dumps(payload))
+
+    def test_webui_form_values_win_over_the_command_line(self):
+        call = self._ui("--ctx", "1k", "--runs", "5", "--anonymous", "--client-id", self.CID, "--mtp", "true",
+                        "--drafter", "dflash2", "--engine", "strata", "--engine-version", "0.2.15")
+        run, payload = self._run_job(call, {"ctx": "32k", "runs": 2, "anonymous": False, "mtp": False, "engine": "vllm"})
+        self.assertEqual((run[0][2], run[0][4]), ([32768], 2))
+        self.assertEqual(payload["client_id"], self.CID)
+        sw = payload["software"]
+        self.assertEqual((sw["engine"], sw["engine_version"], sw["mtp"], sw["drafter"]), ("vllm", None, False, None))
+
+    def test_webui_without_options_keeps_the_defaults(self):
+        run, payload = self._run_job(self._ui(), {})
+        self.assertEqual(run[0][2:5], (speedtest.DEFAULT_CTX_TIERS, 256, 3))
+        self.assertEqual((run[1]["warmup"], run[1]["code"]), (True, True))
+        self.assertIn("client_id", payload)
+
+    def test_webui_page_is_prefilled_without_secrets(self):
+        call = self._ui("--ctx", "1k,8k", "--anonymous", "--api-key", "sk-local", "--client-id", self.CID,
+                        "--note", "</script><b>")
+        page = call("/")[1]
+        line = next(ln for ln in page.splitlines() if ln.startswith("const DEFAULTS"))
+        self.assertIn('"ctx_tiers": [1024, 8192]', line)
+        self.assertIn('"anonymous": true', line)
+        self.assertNotIn("</script>", line)
+        self.assertNotIn("sk-local", page)
+        self.assertNotIn(self.CID, page)
+
+    def test_webui_init_uses_endpoint_model_and_key(self):
+        call = self._ui("--endpoint", "8080", "--model", "m2", "--api-key", "sk-local")
+        with mock.patch.object(speedtest, "resolve_endpoint", return_value=("http://127.0.0.1:8080/v1", ["m2"])) as res, \
+                mock.patch.object(speedtest, "discover_endpoint") as scan, \
+                mock.patch.object(speedtest, "probe_server", return_value={}), \
+                mock.patch.object(speedtest, "infer_engine_auto", return_value=None), \
+                mock.patch.object(speedtest, "detect_server_quant", return_value=None), \
+                mock.patch.object(speedtest, "detect_server_model_id", return_value=None), \
+                mock.patch.object(speedtest, "detect_hardware", return_value={}):
+            data = call("/api/init")[1]
+        res.assert_called_once_with("8080", api_key="sk-local", explicit_model="m2")
+        scan.assert_not_called()
+        self.assertEqual(data["local_models"], ["m2"])
+
+    def test_webui_rejects_invalid_ctx(self):
+        call = self._ui()
+        with mock.patch.object(speedtest, "run_benchmark_tiers") as run:
+            status, data = call("/api/start", {"endpoint": "http://127.0.0.1:9/v1", "model": "m", "ctx": "1k,32kb"})
+            self.assertEqual(status, 400)
+            self.assertIn("32kb", data["error"])
+            self.assertEqual(call("/api/status")[1]["state"], "idle")
+            run.assert_not_called()
+
+    def test_webui_dry_run_blocks_upload(self):
+        url, got = self._submit_server()
+        status, data = self._ui("--dry-run", submit_url=url)("/api/upload", {"payload": {"results": []}})
+        self.assertEqual(status, 403)
+        self.assertIn("--dry-run", data["error"])
+        self.assertEqual(got, [])
+        self.assertEqual(self._ui(submit_url=url)("/api/upload", {"payload": {"results": []}})[0], 200)
+        self.assertEqual(len(got), 1)
+
+    def test_main_hands_the_options_to_the_webui(self):
+        import ui
+        with mock.patch.object(ui, "serve_ui", return_value=0) as serve:
+            self.assertEqual(self._cli("--ui", "--no-code", "--no-warmup", "--dry-run", "--hw-id", "rtx4090")[0], 0)
+        opts = serve.call_args[1]["options"]
+        self.assertTrue(opts["no_code"] and opts["no_warmup"] and opts["dry_run"])
+        self.assertEqual(opts["ignored_flags"], ["--hw-id"])

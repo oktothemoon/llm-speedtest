@@ -88,7 +88,7 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 | `--cli` | Go straight to terminal CLI mode (this is already the default) |
 | `--endpoint URL` | Local OpenAI-compatible URL or port (e.g. `8080` or `http://127.0.0.1:8080/v1`); auto-scans if omitted |
 | `--api-key KEY` | API key for the local server (optional, never uploaded; in interactive mode a 401 also triggers a prompt) |
-| `--ctx 1k,32k,64k,128k,256k` | Input context sizes to test, comma-separated, `k` suffix supported (default: all; sizes beyond the server limit are skipped) |
+| `--ctx 1k,32k,64k,128k,256k` | Input context sizes to test, comma-separated, `k` suffix supported (default: all; sizes beyond the server limit are skipped; an invalid value stops with an error before testing) |
 | `--no-code` | Skip the code tier. After the text tiers a fixed coding task runs by default (thinking off, up to 512 tokens a run): with speculative decoding such as MTP / DFlash2, code is much faster, so this tier has its own board on the leaderboard and is never mixed with the text tiers |
 | `--gen-tokens 256` | Max generated tokens per run (default `256`, same for every context size) |
 | `--runs 3` | Runs per short-context size, median is reported (default `3`; sizes ≥64k always run once) |
@@ -99,7 +99,7 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 | `--lang en` / `--lang zh` | UI language (English / Simplified Chinese), remembered for later runs; the `LLM_SPEEDTEST_LANG` environment variable works too. If omitted, the first interactive run asks, defaulting to your system language |
 | `--detect-only` | Print the auto-detected hardware specs and exit |
 | `--dry-run` / `--non-interactive` / `--yes` | Test without uploading / disable the interactive wizard / upload without confirmation |
-| `--resubmit [file]` | Re-upload a previously saved result. Every result is saved automatically to `~/.config/llm-speedtest/results/` (`%APPDATA%\llm-speedtest\results\` on Windows), so you can resubmit later if an upload failed or you skipped it. Without a file, the latest result that was not uploaded successfully is used |
+| `--resubmit [file]` | Re-upload a previously saved result. Every result is saved automatically to `~/.config/llm-speedtest/results/` (`%APPDATA%\llm-speedtest\results\` on Windows), so you can resubmit later if an upload failed or you skipped it. Without a file, the latest result that was not uploaded successfully is used. Add `--dry-run` to only print the JSON that would be uploaded, or `--anonymous` to upload without the `client_id` (the local file is not changed) |
 
 ---
 

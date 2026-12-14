@@ -199,6 +199,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("'已完成上传'", "'Uploaded'"),
     ("'上传失败：'", "'Upload failed: '"),
     ("'重试上传'", "'Retry upload'"),
+    ("'仅测速模式（--dry-run），不上传'", "'Benchmark only (--dry-run), upload disabled'"),
+    ("'已通过 --api-key 提供'", "'Provided by --api-key'"),
 ]
 
 
@@ -208,8 +210,8 @@ def _to_english(html: str) -> str:
     return html
 
 
-def render_page(token: str, default_submit_url: str, lang: str = "zh") -> str:
-    html = _render_html(token, default_submit_url)
+def render_page(token: str, default_submit_url: str, lang: str = "zh", defaults: Optional[Dict[str, Any]] = None) -> str:
+    html = _render_html(token, default_submit_url, defaults)
     if lang == "en":
         html = _to_english(html)
         switch = '<a class="lang-switch" href="/?lang=zh">简体中文</a>'
@@ -218,7 +220,9 @@ def render_page(token: str, default_submit_url: str, lang: str = "zh") -> str:
     return html.replace("<!--LANG_SWITCH-->", switch, 1)
 
 
-def _render_html(token: str, default_submit_url: str) -> str:
+def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[str, Any]] = None) -> str:
+    # 写进 <script> 里，"<" 要转义，防止备注之类的内容提前结束脚本
+    defaults_js = json.dumps(defaults or {}).replace("<", "\\u003c")
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -625,6 +629,8 @@ def _render_html(token: str, default_submit_url: str) -> str:
 <script>
 const TOKEN = {json.dumps(token)};
 const $ = (id) => document.getElementById(id);
+// 启动命令里带的参数（--ctx、--runs、--anonymous 等），作为页面各项的初始值
+const DEFAULTS = Object.assign({{ ctx: '1k,32k,64k,128k,256k', ctx_tiers: [1024, 32768, 65536, 131072, 262144], runs: 3 }}, {defaults_js});
 
 let localHw = null;
 let mtpVal = '';
@@ -739,6 +745,32 @@ function setMtp(v) {{
   document.querySelectorAll('#mtp-chips .chip').forEach((b) => b.classList.toggle('active', b.dataset.val === v));
 }}
 
+function ensureOption(sel, value, label) {{
+  if (![...sel.options].some((o) => o.value === value)) sel.appendChild(new Option(label, value));
+  sel.value = value;
+}}
+
+function applyDefaults() {{
+  $('ctx-input').value = DEFAULTS.ctx;
+  document.querySelectorAll('#ctx-chips .chip').forEach((b) =>
+    b.classList.toggle('active', DEFAULTS.ctx_tiers.includes(parseInt(b.dataset.ctx, 10) * 1024)));
+  $('runs-input').value = DEFAULTS.runs;
+  $('anonymous-toggle').checked = Boolean(DEFAULTS.anonymous);
+  if (DEFAULTS.has_api_key) $('apikey-input').placeholder = '已通过 --api-key 提供';
+  if (DEFAULTS.endpoint) $('local-endpoint').value = DEFAULTS.endpoint;
+  if (DEFAULTS.engine) ensureOption($('engine-select'), DEFAULTS.engine, DEFAULTS.engine);
+  if (DEFAULTS.kv_cache) ensureOption($('kv-select'), DEFAULTS.kv_cache, DEFAULTS.kv_cache.toUpperCase());
+  if (DEFAULTS.mtp) setMtp(DEFAULTS.mtp);
+  if (DEFAULTS.quant) $('quant-input').value = DEFAULTS.quant;
+  if (DEFAULTS.ram_type || DEFAULTS.ram_channels) {{
+    const ch = DEFAULTS.ram_channels || '';
+    ensureOption($('ram-preset'), (DEFAULTS.ram_type || '') + '|' + ch,
+      [DEFAULTS.ram_type, ch && ch + 'ch'].filter(Boolean).join(' '));
+  }}
+  if (DEFAULTS.nickname) $('nickname-input').value = DEFAULTS.nickname;
+  if (DEFAULTS.note) $('note-input').value = DEFAULTS.note;
+}}
+
 let lbModels = [];
 function setLbModels(list) {{
   if (!Array.isArray(list) || !list.length) return;
@@ -794,8 +826,10 @@ function setModels(models, guessedEngine, guessedQuant, detectedModelId) {{
   }}
   if (guessedEngine && !$('engine-select').value) $('engine-select').value = guessedEngine;
   renderQuantOptions();
-  if (guessedQuant) $('quant-input').value = guessedQuant;
-  applyDetectedModelId(detectedModelId, models && models[0]);
+  const quant = DEFAULTS.quant || guessedQuant;
+  if (quant) $('quant-input').value = quant;
+  const pinned = lbModels.some(([id]) => id === DEFAULTS.model_id);
+  applyDetectedModelId(pinned ? DEFAULTS.model_id : detectedModelId, models && models[0]);
 }}
 
 async function probe(rawEndpoint) {{
@@ -836,6 +870,10 @@ async function init() {{
       $('conn-badge').textContent = '已自动连上本机服务';
     }} else {{
       $('conn-badge').textContent = '未检测到本机服务（请先启动服务或填端口后点重新检测）';
+      if (data.endpoint_error) {{
+        $('probe-err').textContent = data.endpoint_error;
+        $('probe-err').classList.remove('hidden');
+      }}
     }}
   }} catch (e) {{
     $('conn-badge').textContent = '初始化失败：' + e.message;
@@ -908,8 +946,8 @@ $('btn-run').onclick = async () => {{
     engine: $('engine-select').value || null,
     kv_cache: $('kv-select').value || null,
     mtp: mtpVal === '' ? null : mtpVal === 'true',
-    ctx: $('ctx-input').value.trim() || '1k,32k,64k,128k,256k',
-    runs: Number($('runs-input').value) || 3,
+    ctx: $('ctx-input').value.trim() || DEFAULTS.ctx,
+    runs: Number($('runs-input').value) || DEFAULTS.runs,
     ram_type: ramType || null,
     ram_channels: ramCh ? Number(ramCh) : null,
     anonymous: Boolean($('anonymous-toggle').checked),
@@ -1020,8 +1058,8 @@ function renderResult(p) {{
   }}
   syncPublicMetaToPayload();
   $('result-box').classList.remove('hidden');
-  $('btn-upload').disabled = false;
-  $('btn-upload').textContent = '确认上传至 itbanana.com';
+  $('btn-upload').disabled = Boolean(DEFAULTS.dry_run);
+  $('btn-upload').textContent = DEFAULTS.dry_run ? '仅测速模式（--dry-run），不上传' : '确认上传至 itbanana.com';
 }}
 
 $('btn-copy').onclick = () => {{
@@ -1268,6 +1306,7 @@ function launchConfetti() {{
   requestAnimationFrame(frame);
 }}
 
+applyDefaults();
 init();
 </script>
 </body>
@@ -1288,6 +1327,38 @@ def _self_report_guess(st_module: Any, endpoint: str, model: str, api_key: Optio
     return out
 
 
+def options_from_args(st_module: Any, args: Any) -> Dict[str, Any]:
+    """Command-line options for the web UI: initial form values plus settings the page has no field for."""
+    mtp = args.mtp
+    drafter = st_module.normalize_drafter(args.drafter)
+    if mtp is None and drafter:
+        mtp = "false" if drafter == "off" else "true"
+    opts = {
+        "endpoint": args.endpoint, "api_key": args.api_key, "model": args.model, "model_id": args.model_id,
+        "quant": args.quant, "engine": args.engine.strip().lower() if args.engine else None,
+        "engine_version": args.engine_version, "backend": args.backend,
+        "kv_cache": st_module.normalize_kv_cache(args.kv_cache), "mtp": mtp, "drafter": drafter,
+        "ctx_limit": args.ctx_limit, "fit": args.fit,
+        "ram_type": args.ram_type, "ram_channels": args.ram_channels,
+        "ctx": args.ctx, "runs": max(1, min(10, int(args.runs or 3))),
+        "gen_tokens": max(16, min(4096, int(args.gen_tokens or 256))),
+        "no_warmup": args.no_warmup, "no_code": args.no_code, "dry_run": args.dry_run,
+        "anonymous": args.anonymous, "client_id": args.client_id,
+        "nickname": st_module.clean_public_text(args.nickname, 20), "note": st_module.clean_public_text(args.note, 120),
+    }
+    ignored = [flag for flag, val in (
+        ("--hw-kind", args.hw_kind), ("--hw-id", args.hw_id), ("--hw-raw", args.hw_raw), ("--gpu-count", args.gpu_count),
+        ("--vram-gb", args.vram_gb), ("--ram-gb", args.ram_gb), ("--os", args.target_os)) if val]
+    if ignored:
+        opts["ignored_flags"] = ignored
+    return {k: v for k, v in opts.items() if v not in (None, "", False)}
+
+
+# 写进网页的启动参数；api_key 和 client_id 只留在服务端，不写进页面
+_PAGE_DEFAULT_KEYS = ("endpoint", "model_id", "quant", "engine", "kv_cache", "mtp", "ram_type", "ram_channels", "ctx",
+                      "runs", "dry_run", "anonymous", "nickname", "note")
+
+
 def create_ui_server(
     st_module: Any,
     submit_url: str,
@@ -1295,19 +1366,34 @@ def create_ui_server(
     port: int = 0,
     gen_tokens_default: int = 256,
     no_warmup: bool = False,
+    options: Optional[Dict[str, Any]] = None,
 ) -> tuple[http.server.ThreadingHTTPServer, str]:
-    """Create a 127.0.0.1-only local web UI server and return (server, session_token)."""
+    """Create a 127.0.0.1-only local web UI server and return (server, session_token).
+
+    options (see options_from_args) are used for every setting a request leaves out."""
+    opts = dict(options or {})
     token = secrets.token_hex(16)
+    page_defaults = {k: opts[k] for k in _PAGE_DEFAULT_KEYS if k in opts}
+    if opts.get("ctx"):
+        page_defaults["ctx_tiers"] = st_module.parse_ctx_list(opts["ctx"])
+    if opts.get("api_key"):
+        page_defaults["has_api_key"] = True
     pages: Dict[str, bytes] = {}
 
     def page_bytes(lang: str) -> bytes:
         if lang not in pages:
-            pages[lang] = render_page(token, submit_url, lang).encode("utf-8")
+            pages[lang] = render_page(token, submit_url, lang, page_defaults).encode("utf-8")
         return pages[lang]
     lock = threading.Lock()
     job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None}
 
-    def run_job(cfg: Dict[str, Any]) -> None:
+    def with_cli_model(models: List[str]) -> List[str]:
+        """Put the --model choice first: the page selects the first model."""
+        want = opts.get("model")
+        return [want] + [m for m in models if m != want] if want else models
+
+    def run_job(form: Dict[str, Any]) -> None:
+        cfg = {**opts, **form}   # 页面上明确给出的值（包括清空）优先，没给的用启动参数
         def log(msg: str) -> None:
             with lock:
                 job["logs"].append(msg)
@@ -1317,11 +1403,11 @@ def create_ui_server(
             if not st_module.is_local_endpoint(endpoint):
                 raise ValueError(st_module.local_only_err())
             model = cfg["model"]
-            api_key = cfg.get("api_key")
+            api_key = cfg.get("api_key") or opts.get("api_key")
             runs = max(1, min(10, int(cfg.get("runs") or 3)))
             gen_tokens = max(16, min(4096, int(cfg.get("gen_tokens") or gen_tokens_default)))
-            ctx_list = st_module.parse_ctx_list(cfg.get("ctx"))
-            ctx_limit = st_module.detect_server_ctx_limit(endpoint, api_key=api_key)
+            ctx_list = st_module.parse_ctx_list(cfg.get("ctx") or opts.get("ctx"))
+            ctx_limit = opts.get("ctx_limit") or st_module.detect_server_ctx_limit(endpoint, api_key=api_key)
 
             # Server-side hardware lock: ALWAYS uses fresh local auto-detection (ignores client tampering)
             hw = dict(st_module.detect_hardware())
@@ -1337,6 +1423,15 @@ def create_ui_server(
             for note in getattr(st_module, "LAST_DETECT_NOTES", []):
                 log(f"⚠ {note}")
 
+            mtp = cfg.get("mtp")
+            mtp = None if mtp is None else ("true" if mtp in (True, "true") else "false")
+            # 页面上改了投机解码开关或引擎时，启动参数里对应的草稿器 / 版本号就不再适用
+            drafter = opts.get("drafter")
+            if drafter and (drafter == "off") != (mtp == "false"):
+                drafter = None
+            engine = cfg.get("engine") or None
+            engine_version = opts.get("engine_version") if not opts.get("engine") or engine == opts["engine"] else None
+
             results: List[Dict[str, Any]] = st_module.run_benchmark_tiers(
                 endpoint,
                 model,
@@ -1345,8 +1440,10 @@ def create_ui_server(
                 runs,
                 api_key=api_key,
                 ctx_limit=ctx_limit,
-                warmup=not no_warmup,
+                warmup=not (no_warmup or opts.get("no_warmup")),
                 log=lambda msg, color=None: log(st_module.strip_ansi(msg).strip()),
+                drafter=drafter if mtp != "false" else None,
+                code=not opts.get("no_code"),
             )
 
             if not results:
@@ -1362,9 +1459,9 @@ def create_ui_server(
             resolved_model_raw = st_module.resolve_model_raw(endpoint, model, model_id=detected_mid, api_key=api_key)
             import argparse as _ap
             sw_args = _ap.Namespace(
-                api_key=api_key, engine=cfg.get("engine") or None, engine_version=None,
-                kv_cache=cfg.get("kv_cache") or None, quant=cfg.get("quant") or None, drafter=None,
-                mtp=None if cfg.get("mtp") is None else ("true" if cfg.get("mtp") else "false"),
+                api_key=api_key, engine=engine, engine_version=engine_version,
+                kv_cache=cfg.get("kv_cache") or None, quant=cfg.get("quant") or None, drafter=drafter,
+                mtp=mtp,
             )
             st_module.apply_self_report(sw_args, endpoint, model)
             if sw_args.mtp is None and st_module.infer_mtp_from_results(results):
@@ -1380,7 +1477,7 @@ def create_ui_server(
                 "software": {
                     "engine": detected_engine,
                     "engine_version": sw_args.engine_version,
-                    "backend": None,
+                    "backend": opts.get("backend"),
                     "kv_cache": st_module.normalize_kv_cache(sw_args.kv_cache),
                     "mtp": True if sw_args.mtp == "true" else (False if sw_args.mtp == "false" else None),
                     "drafter": st_module.normalize_drafter(sw_args.drafter),
@@ -1391,7 +1488,7 @@ def create_ui_server(
                     "model_id": detected_mid,
                     "model_raw": resolved_model_raw,
                     "quant": detected_quant,
-                    "fit": None,
+                    "fit": opts.get("fit"),
                 },
                 "results": results,
             }
@@ -1459,21 +1556,28 @@ def create_ui_server(
             elif path == "/api/init":
                 local_hw = st_module.detect_hardware()
                 ep = None
+                ep_error = None
+                cli_key = opts.get("api_key")
                 models: List[str] = []
                 try:
-                    ep, models = st_module.discover_endpoint()
-                except Exception:
-                    pass
+                    if opts.get("endpoint"):
+                        ep, models = st_module.resolve_endpoint(opts["endpoint"], api_key=cli_key, explicit_model=opts.get("model"))
+                    else:
+                        ep, models = st_module.discover_endpoint(api_key=cli_key)
+                        models = with_cli_model(models)
+                except Exception as e:
+                    ep_error = str(e) if opts.get("endpoint") else None
                 first_m = models[0] if models else ""
-                g_engine = st_module.infer_engine_auto(ep or "", first_m) if ep else None
+                g_engine = st_module.infer_engine_auto(ep or "", first_m, api_key=cli_key) if ep else None
                 self._send_json(200, {
                     "local_hw": local_hw,
                     "local_endpoint": ep,
+                    "endpoint_error": ep_error,
                     "local_models": models,
                     "guessed_engine": g_engine,
-                    **_self_report_guess(st_module, ep or "", first_m, None),
-                    "guessed_quant": st_module.detect_server_quant(ep or "", first_m, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
-                    "detected_model_id": st_module.detect_server_model_id(ep or "", first_m) if first_m else None,
+                    **_self_report_guess(st_module, ep or "", first_m, cli_key),
+                    "guessed_quant": st_module.detect_server_quant(ep or "", first_m, api_key=cli_key, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
+                    "detected_model_id": st_module.detect_server_model_id(ep or "", first_m, api_key=cli_key) if first_m else None,
                     "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
                     "quant_choices": st_module.quant_choices_by_engine(),
                 })
@@ -1495,20 +1599,26 @@ def create_ui_server(
             except Exception:
                 self._send_json(400, {"error": "Invalid JSON"})
                 return
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "Invalid JSON"})
+                return
+            api_key = body.get("api_key") or opts.get("api_key")
 
             if path == "/api/probe":
                 raw_ep = (body.get("endpoint") or "").strip()
                 try:
-                    ep, models = st_module.resolve_endpoint(raw_ep, api_key=body.get("api_key"))
+                    ep, models = st_module.resolve_endpoint(raw_ep, api_key=api_key)
+                    if opts.get("model") in models:
+                        models = with_cli_model(models)
                     first_m = models[0] if models else ""
-                    g_engine = st_module.infer_engine_auto(ep, first_m, api_key=body.get("api_key"))
+                    g_engine = st_module.infer_engine_auto(ep, first_m, api_key=api_key)
                     self._send_json(200, {
                         "endpoint": ep,
                         "models": models,
                         "guessed_engine": g_engine,
-                        **_self_report_guess(st_module, ep, first_m, body.get("api_key")),
-                        "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=body.get("api_key"), engine=g_engine),
-                        "detected_model_id": st_module.detect_server_model_id(ep, first_m, api_key=body.get("api_key")) if first_m else None,
+                        **_self_report_guess(st_module, ep, first_m, api_key),
+                        "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=api_key, engine=g_engine),
+                        "detected_model_id": st_module.detect_server_model_id(ep, first_m, api_key=api_key) if first_m else None,
                         "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
                     })
                 except Exception as e:
@@ -1518,11 +1628,16 @@ def create_ui_server(
                 ep_raw = (body.get("endpoint") or "").strip()
                 ep_ok = ep_raw if (ep_raw and st_module.is_local_endpoint(ep_raw)) else ""
                 self._send_json(200, {
-                    "model_id": st_module.detect_server_model_id(ep_ok, m, api_key=body.get("api_key")) if ep_ok else st_module.map_model_id(m),
+                    "model_id": st_module.detect_server_model_id(ep_ok, m, api_key=api_key) if ep_ok else st_module.map_model_id(m),
                     "quant": st_module.infer_quant(m),
                     "engine": st_module.infer_engine_auto("", m),
                 })
             elif path == "/api/start":
+                try:
+                    st_module.parse_ctx_list(body.get("ctx"))
+                except ValueError as e:
+                    self._send_json(400, {"error": str(e)})
+                    return
                 with lock:
                     if job["state"] == "running":
                         self._send_json(409, {"error": _t(st_module, "已有测速正在进行中", "A benchmark is already running")})
@@ -1535,6 +1650,10 @@ def create_ui_server(
                 t.start()
                 self._send_json(200, {"ok": True})
             elif path == "/api/upload":
+                if opts.get("dry_run"):
+                    self._send_json(403, {"error": _t(st_module, "当前是 --dry-run 模式，不上传任何数据。要上传请去掉 --dry-run 重新启动。",
+                                                      "Running with --dry-run: nothing is uploaded. Restart without --dry-run to upload.")})
+                    return
                 payload = body.get("payload")
                 if not isinstance(payload, dict):
                     self._send_json(400, {"error": _t(st_module, "缺少 payload", "Missing payload")})
@@ -1579,16 +1698,23 @@ def create_ui_server(
     return server, token
 
 
-def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, open_browser: bool = True) -> int:
+def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, open_browser: bool = True,
+             options: Optional[Dict[str, Any]] = None) -> int:
     if hasattr(st_module, "configure_console"):
         st_module.configure_console()
-    server, _ = create_ui_server(st_module, submit_url=submit_url, stats_url=stats_url, port=port)
+    server, _ = create_ui_server(st_module, submit_url=submit_url, stats_url=stats_url, port=port, options=options)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}"
     print(f"\n{_t(st_module, PRIVACY_BANNER_CLI, PRIVACY_BANNER_CLI_EN)}\n", file=sys.stderr)
     print(_t(st_module, f"🌐 llm-speedtest 本地 WebUI 已启动：{url}", f"🌐 llm-speedtest local web UI is running: {url}"), file=sys.stderr)
     print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
              "👉 The browser opens automatically; press Ctrl+C to quit when done."), file=sys.stderr)
+    if (options or {}).get("dry_run"):
+        print(_t(st_module, "🔒 --dry-run 模式：只测速，网页上的上传已禁用。", "🔒 --dry-run: benchmark only, uploading from the page is disabled."), file=sys.stderr)
+    if (options or {}).get("ignored_flags"):
+        flags = " ".join(options["ignored_flags"])
+        print(_t(st_module, f"! 网页版只使用本机自动识别的硬件，以下参数不生效：{flags}",
+                 f"! The web UI only uses auto-detected hardware; these flags have no effect: {flags}"), file=sys.stderr)
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
     try:

@@ -87,7 +87,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 | `--cli` | 直接进入终端命令行模式（默认即为此模式） |
 | `--endpoint URL` | 本机 OpenAI 兼容地址或端口号（如 `8080` 或 `http://127.0.0.1:8080/v1`，不填则自动扫描） |
 | `--api-key KEY` | 本机推理服务 API Key（选填，绝不上传；交互模式下遇到 401 也会自动提示输入） |
-| `--ctx 1k,32k,64k,128k,256k` | 要测试的输入上下文档位，逗号分隔、支持 `k` 缩写（默认全测，超限档位自动跳过） |
+| `--ctx 1k,32k,64k,128k,256k` | 要测试的输入上下文档位，逗号分隔、支持 `k` 缩写（默认全测，超限档位自动跳过；写错会直接报错，不会开测） |
 | `--no-code` | 跳过代码档。文字各档测完后默认加测一道固定编程题（关闭思考，每轮最多 512 token）：开了 MTP / DFlash2 等推测解码时写代码明显更快，这一档在天梯图上单独成榜，不和文字档混排 |
 | `--gen-tokens 256` | 每轮生成 token 上限（默认 `256`，各上下文档位统一） |
 | `--runs 3` | 短上下文每档测速轮数，取中位数（默认 `3`；≥64k 自动 1 轮） |
@@ -98,7 +98,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 | `--lang zh` / `--lang en` | 界面语言（简体中文 / English），会记住本次选择；也可用环境变量 `LLM_SPEEDTEST_LANG`。不填时首次交互运行会询问，默认系统语言 |
 | `--detect-only` | 仅打印本机自动识别的硬件规格并退出 |
 | `--dry-run` / `--non-interactive` / `--yes` | 仅测不传 / 关闭交互向导 / 免确认直接上传 |
-| `--resubmit [文件]` | 重新上传之前保存的成绩（每次测完都会自动保存到 `~/.config/llm-speedtest/results/`（Windows 为 `%APPDATA%\llm-speedtest\results\`），上传失败或暂不上传时可稍后补传；不填文件则取最近一次未上传成功的成绩） |
+| `--resubmit [文件]` | 重新上传之前保存的成绩（每次测完都会自动保存到 `~/.config/llm-speedtest/results/`（Windows 为 `%APPDATA%\llm-speedtest\results\`），上传失败或暂不上传时可稍后补传；不填文件则取最近一次未上传成功的成绩）。加 `--dry-run` 只打印将要上传的 JSON；加 `--anonymous` 上传时去掉 `client_id`，本地文件不变 |
 
 ---
 

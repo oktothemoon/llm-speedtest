@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import csv
+import datetime
 import gzip
 import hashlib
 import json
@@ -33,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.68"
+CLIENT_VERSION = "0.3.69"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -232,25 +233,35 @@ def get_or_create_client_id() -> str:
 
 
 def parse_ctx_list(ctx_str: Optional[str]) -> List[int]:
-    """Parse comma-separated context sizes supporting '1k', '32k', '64k', '128k', '256k', or raw ints."""
+    """Parse comma-separated context sizes supporting '1k', '32k', '64k', '128k', '256k', or raw ints.
+
+    Only an omitted value means "all default tiers". Anything that cannot be parsed raises ValueError: falling back
+    to the defaults (or dropping the bad part) would silently run a different, possibly very long, benchmark."""
     raw = (ctx_str or "").strip()
     if not raw:
         return list(DEFAULT_CTX_TIERS)
     out: List[int] = []
+    bad: List[str] = []
     for part in re.split(r"[,，\s]+", raw):
         s = part.strip().lower()
         if not s:
             continue
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)k", s)
-        if m:
-            val = max(64, int(round(float(m.group(1)) * 1024)))
-        elif s.isdigit():
-            val = max(64, int(s))
-        else:
+        m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(k?)", s)
+        if not m or (not m.group(2) and "." in s) or float(m.group(1)) <= 0:
+            bad.append(part)
             continue
+        val = max(64, int(round(float(m.group(1)) * 1024)) if m.group(2) else int(s))
         if val not in out:
             out.append(val)
-    return out or list(DEFAULT_CTX_TIERS)
+    if bad or not out:
+        shown = _sep().join(f"\"{b}\"" for b in bad) or f"\"{raw}\""
+        raise ValueError(T(
+            f"上下文档位无法识别：{shown}。请用逗号分隔的数字，可带 k，例如 --ctx 1k,32k 或 --ctx 8192；"
+            f"不填则测全部默认档位（{DEFAULT_CTX_STR}）。",
+            f"Unrecognized context size: {shown}. Use comma-separated numbers with an optional k suffix, e.g. "
+            f"--ctx 1k,32k or --ctx 8192; omit it to test all default tiers ({DEFAULT_CTX_STR}).",
+        ))
+    return out
 
 
 def format_ctx_label(tokens: int) -> str:
@@ -5438,10 +5449,19 @@ def save_pending_payload(payload: Dict[str, Any]) -> Optional[str]:
     try:
         d = get_results_dir()
         os.makedirs(d, exist_ok=True)
-        path = os.path.join(d, time.strftime("%Y%m%d-%H%M%S") + ".json")
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        return path
+        # 精确到微秒；系统时钟精度不够（如 Windows）仍撞名时再加递增序号，文件名顺序始终等于保存顺序
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        for n in range(1000):
+            stem = os.path.join(d, stamp + (f"-{n:03d}" if n else ""))
+            if os.path.exists(stem + ".uploaded.json"):
+                continue
+            try:
+                with open(stem + ".json", "x", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False, indent=2)
+                return stem + ".json"
+            except FileExistsError:
+                continue
+        return None
     except OSError:
         return None
 
@@ -5458,8 +5478,10 @@ def mark_uploaded(path: Optional[str]) -> None:
 def find_latest_pending() -> Optional[str]:
     d = get_results_dir()
     try:
+        # 去掉扩展名再比较：旧版文件名只到秒，直接比较时 "." 会排在 "-" 后面
         files = sorted(
-            f for f in os.listdir(d) if f.endswith(".json") and not f.endswith(".uploaded.json")
+            (f for f in os.listdir(d) if f.endswith(".json") and not f.endswith(".uploaded.json")),
+            key=lambda f: f[: -len(".json")],
         )
     except OSError:
         return None
@@ -5920,12 +5942,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("", file=sys.stderr)
 
     if args.resubmit:
-        return resubmit(args.resubmit, args.submit_url, args.stats_url)
+        return resubmit(args.resubmit, args.submit_url, args.stats_url, dry_run=args.dry_run, anonymous=args.anonymous)
 
     if args.detect_only:
         hw = resolve_hardware(args)
         print(json.dumps(hw, indent=2, ensure_ascii=False))
         return 0
+
+    # 开测前就检查档位写法，避免连上服务、答完问题才报错
+    if args.ctx is not None:
+        try:
+            if not args.ctx.strip():
+                raise ValueError(T("--ctx 的值是空的。请填写档位（例如 --ctx 1k,32k），或去掉 --ctx 测全部默认档位。",
+                                   "--ctx is empty. Give the tiers to test (e.g. --ctx 1k,32k), or omit --ctx for all default tiers."))
+            parse_ctx_list(args.ctx)
+        except ValueError as e:
+            print(_c(f"✗ {e}", "1;31"), file=sys.stderr)
+            return 2
 
     # Explicit --ui opens the local WebUI immediately
     if args.ui:
@@ -5937,6 +5970,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             submit_url=args.submit_url,
             stats_url=args.stats_url,
             port=args.ui_port,
+            options=ui_mod.options_from_args(sys.modules[__name__], args),
         )
 
     interactive = args.interactive or (sys.stdin.isatty() and not args.yes and not args.non_interactive)
@@ -5967,6 +6001,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 submit_url=args.submit_url,
                 stats_url=args.stats_url,
                 port=args.ui_port,
+                options=ui_mod.options_from_args(sys.modules[__name__], args),
             )
 
     # 1. Detect local hardware first
@@ -6243,12 +6278,13 @@ def upload_payload(
     submit_url: str,
     stats_url: Optional[str],
     saved_path: Optional[str] = None,
+    retry_flags: str = "",
 ) -> int:
     """Upload a finished payload, then show the ranking card. Shared by normal runs and --resubmit."""
     print(T("\n▸ 正在将实测成绩刻入 itbanana.com 速度天梯图...", "\n▸ Uploading the result to the itbanana.com speed leaderboard..."), file=sys.stderr)
     retry_hint = (
-        T(f"\n  成绩已保存在 {saved_path}，网络恢复后运行：python speedtest.py --resubmit",
-          f"\n  The result is saved in {saved_path}; when the network is back, run: python speedtest.py --resubmit")
+        T(f"\n  成绩已保存在 {saved_path}，网络恢复后运行：python speedtest.py --resubmit{retry_flags}",
+          f"\n  The result is saved in {saved_path}; when the network is back, run: python speedtest.py --resubmit{retry_flags}")
         if saved_path else ""
     )
     try:
@@ -6282,7 +6318,14 @@ def upload_payload(
     return 0
 
 
-def resubmit(target: str, submit_url: str, stats_url: Optional[str]) -> int:
+def resubmit(
+    target: str,
+    submit_url: str,
+    stats_url: Optional[str],
+    dry_run: bool = False,
+    anonymous: bool = False,
+) -> int:
+    """Re-upload a saved result. The file's content is never changed; dry_run only prints what would be sent."""
     path = find_latest_pending() if target == "latest" else os.path.expanduser(target)
     if not path or not os.path.isfile(path):
         print(_c(T("✗ 没有找到待上传的成绩文件。", "✗ No saved result waiting for upload."), "1;31")
@@ -6297,8 +6340,17 @@ def resubmit(target: str, submit_url: str, stats_url: Optional[str]) -> int:
     if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
         print(_c(T("✗ 这不是 llm-speedtest 保存的成绩文件。", "✗ This is not a result file saved by llm-speedtest."), "1;31"), file=sys.stderr)
         return 1
+    if anonymous:
+        payload.pop("client_id", None)
+    if dry_run:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        print(_c(T(f"✓ 试运行：以上是 {path} 将要上传的内容，未上传任何数据（去掉 --dry-run 才会上传）。",
+                   f"✓ Dry run: the JSON above is what {path} would upload. Nothing was uploaded (remove --dry-run to upload)."), "32"),
+              file=sys.stderr)
+        return 0
     print(f"▸ {T('重新上传', 'Re-uploading')} {path}", file=sys.stderr)
-    return upload_payload(payload, submit_url, stats_url, saved_path=path)
+    return upload_payload(payload, submit_url, stats_url, saved_path=path,
+                          retry_flags=" --anonymous" if anonymous else "")
 
 
 def cli(argv: Optional[List[str]] = None) -> int:
