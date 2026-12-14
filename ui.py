@@ -84,7 +84,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("八通道 DDR5 工作站", "8-channel DDR5 workstation"),
     ("十二通道 DDR5 服务器", "12-channel DDR5 server"),
     ("统一内存 (Mac / AI Max)", "Unified memory (Mac / AI Max)"),
-    ("<label>MTP / 推测解码</label>", "<label>MTP / speculative decoding</label>"),
+    ("<label>投机解码（MTP / DFlash2 等）</label>", "<label>Speculative decoding (MTP, DFlash2, etc.)</label>"),
     ('data-val="">不确定</button>', 'data-val="">Not sure</button>'),
     ('data-val="true">开启</button>', 'data-val="true">On</button>'),
     ('data-val="false">关闭</button>', 'data-val="false">Off</button>'),
@@ -129,8 +129,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("'初始化失败：'", "'Initialization failed: '"),
     ("硬件识别失败，请刷新页面重试", "Hardware detection failed, please reload the page"),
     ("请先连接本机推理服务并选择模型", "Connect to a local inference server and pick a model first"),
-    ("' 默认开启 MTP，开关对生成速度影响很大，请先选择本次是否开启了 MTP'",
-     "' enables MTP by default and it strongly affects generation speed. Please choose whether MTP is on for this run'"),
+    ("' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启'",
+     "': speculative decoding (MTP, DFlash2, etc.) strongly affects generation speed. Please choose whether it is on for this run'"),
     ("还没选天梯模型。选一下就能进天梯图和大家比一比。\\n\\n点「确定」先不选、直接开始测速，点「取消」回去选择。",
      "No leaderboard model picked yet. Pick one to compare with others on the leaderboard.\\n\\nOK = start without one, Cancel = go back and pick."),
     ("正在预热并执行测速，请稍候，进度会实时显示在这里...", "Warming up and benchmarking, please wait. Progress shows up here live..."),
@@ -539,7 +539,7 @@ def _render_html(token: str, default_submit_url: str) -> str:
         </select>
       </div>
       <div>
-        <label>MTP / 推测解码</label>
+        <label>投机解码（MTP / DFlash2 等）</label>
         <div class="chips" id="mtp-chips">
           <button type="button" class="chip active" data-val="">不确定</button>
           <button type="button" class="chip" data-val="true">开启</button>
@@ -867,7 +867,7 @@ $('btn-run').onclick = async () => {{
   }}
   const engVal = $('engine-select').value;
   if (['strata', 'basalt', 'maya', 'avalon', 'ninfer', 'seppia', 'halocline', 'xolotl', 'qwen4_fast'].includes(engVal) && mtpVal === '') {{
-    alert(engVal + ' 默认开启 MTP，开关对生成速度影响很大，请先选择本次是否开启了 MTP');
+    alert(engVal + ' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启');
     return;
   }}
 
@@ -1255,7 +1255,7 @@ init();
 
 
 def _self_report_guess(st_module: Any, endpoint: str, model: str, api_key: Optional[str]) -> Dict[str, Any]:
-    """KV cache and MTP state as the server reports them, to pre-fill the form (empty when unknown)."""
+    """KV cache and speculative-decoding state as the server reports them, to pre-fill the form (empty when unknown)."""
     if not endpoint or not hasattr(st_module, "probe_server"):
         return {}
     rep = st_module.probe_server(endpoint, model, api_key=api_key)

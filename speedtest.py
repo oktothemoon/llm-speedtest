@@ -33,7 +33,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.66"
+CLIENT_VERSION = "0.3.67"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -862,9 +862,10 @@ def parse_human_note(text: str) -> Dict[str, Any]:
     elif re.search(r"\b(?:unsloth|ud)\b", low):
         out["quant_prefix"] = "UD"
 
-    if re.search(r"(?:不开|关闭|关|no\s*|without\s*)mtp|mtp\s*=\s*(?:false|0|off)", low):
+    if re.search(r"(?:不开|关闭|关|no\s*|without\s*)mtp|mtp\s*=\s*(?:false|0|off)", low) or \
+            re.search(r"(?:不开|没开|未开|关)[启闭]?\s*(?:投机|推测)解码", low):
         out["mtp"] = "false"
-    elif re.search(r"(?:开|开启)?\bmtp\b|开\s*mtp|mtp\s*=\s*(?:true|1|on)", low):
+    elif re.search(r"(?:开|开启)?\bmtp\b|开\s*mtp|mtp\s*=\s*(?:true|1|on)|开启?\s*(?:投机|推测)解码", low):
         out["mtp"] = "true"
 
     m_ddr = re.search(r"\b(ddr[345]|lpddr5x?)\b", low)
@@ -3943,7 +3944,9 @@ def apply_self_report(args: Any, endpoint: str, model_name: str) -> Dict[str, An
     if drafter:
         args.drafter = drafter
         det["drafter"] = "user"
-    elif getattr(args, "mtp", None) is None and rep.get("drafter"):
+    elif rep.get("drafter") and (getattr(args, "mtp", None) is None
+                                 or (args.mtp == "true" and rep["drafter"] != "off")):
+        # 用户只说「开启」（--mtp true，或网页上预填的「开启」）时，具体是哪种草稿器仍以服务端自报为准
         args.drafter = rep["drafter"]
         det["drafter"] = f"server:{src.get('drafter', '?')}"
     if getattr(args, "mtp", None) is not None:
@@ -3977,8 +3980,11 @@ DRAFTER_NAMES = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark", "dfly2"
 
 
 def describe_mtp(args: Any) -> str:
-    """Human-readable MTP / drafter state for the summary lines."""
+    """Human-readable speculative-decoding state for the summary lines (args.mtp means "any drafter is on")."""
     names = dict(DRAFTER_NAMES, draft=T("草稿模型", "draft model"))
+    if (getattr(args, "engine", None) or "").lower() == "qwen4_fast":
+        # qwen4_fast 的 hybrid 是 DFlash2 的扩展（历史里有匹配就用 Prompt Lookup，没有才用 DFlash2），不是 MTP
+        names["hybrid"] = "Hybrid = DFlash2 + Prompt Lookup"
     d = getattr(args, "drafter", None)
     if getattr(args, "mtp", None) == "false" or d == "off":
         return T("关闭", "off")
@@ -4489,8 +4495,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--engine-version", help=T("推理引擎版本号（例如 0.2.15）", "Engine version (e.g. 0.2.15)"))
     p.add_argument("--backend", help=T("计算后端（cuda / rocm / vulkan / metal）", "Compute backend (cuda / rocm / vulkan / metal)"))
     p.add_argument("--kv-cache", help=T("KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）", "KV cache precision (f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4)"))
-    p.add_argument("--mtp", choices=["true", "false"], help=T("是否开启 MTP / 推测解码（不填则自动识别）", "Whether MTP / speculative decoding is on (auto-detected if omitted)"))
-    p.add_argument("--drafter", help=T("实际使用的草稿器（mtp / dflash2 / dspark / eagle / lookup / off；不填则自动识别）", "Drafter in use (mtp / dflash2 / dspark / eagle / lookup / off; auto-detected if omitted)"))
+    p.add_argument("--mtp", choices=["true", "false"], help=T("是否开启投机解码，MTP / DFlash2 / Hybrid 等都算（不填则自动识别）", "Whether speculative decoding is on, whichever drafter runs: MTP, DFlash2, Hybrid, etc. (auto-detected if omitted)"))
+    p.add_argument("--drafter", help=T("实际使用的草稿器（mtp / dflash2 / hybrid / dspark / eagle / lookup / off；不填则自动识别）", "Drafter in use (mtp / dflash2 / hybrid / dspark / eagle / lookup / off; auto-detected if omitted)"))
     p.add_argument("--ctx-limit", type=int, help=T("服务端配置的最大上下文长度（例如 131072；不填则自动探测）", "Server's max context length (e.g. 131072; auto-detected if omitted)"))
     p.add_argument("--fit", choices=["gpu", "hybrid"], help=T("模型加载方式：gpu（全显存）或 hybrid（显存+内存）", "How the model is loaded: gpu (all in VRAM) or hybrid (VRAM + system RAM)"))
 
@@ -5042,11 +5048,11 @@ def run_interactive_wizard(
     sensitive = (args.engine or "").lower() in MTP_SENSITIVE_ENGINES
     # MTP 对成绩影响大的引擎：服务端没报草稿器时，先发一个很短的请求看它会不会回传草稿统计，仍不确定才问用户
     if args.mtp is None and sensitive:
-        print(T("▸ 正在确认 MTP / 推测解码是否开启（发送一个很短的请求）...", "▸ Checking whether MTP / speculative decoding is on (one very short request)..."), file=sys.stderr)
+        print(T("▸ 正在确认投机解码是否开启（发送一个很短的请求）...", "▸ Checking whether speculative decoding is on (one very short request)..."), file=sys.stderr)
         if quick_draft_check(endpoint, model_name, api_key=args.api_key):
             args.mtp = "true"
             _detected_from(args)["mtp"] = "timings"
-    mtp_part = f" | MTP: {describe_mtp(args)}" if args.mtp is not None or getattr(args, "drafter", None) else ""
+    mtp_part = f" | {T('投机解码', 'Speculative decoding')}: {describe_mtp(args)}" if args.mtp is not None or getattr(args, "drafter", None) else ""
     lim_part = T(f"（服务上限 ≈{format_ctx_label(detected_ctx_limit)}，超限档位自动跳过）",
                  f" (server limit ≈{format_ctx_label(detected_ctx_limit)}; larger tiers are skipped)") if detected_ctx_limit else ""
     hw_label = f"{format_gpu_mix(hw['gpu_mix'])}{T('（混搭）', ' (mixed)')}" if hw.get("gpu_mix") else f"{hw['hw_raw'] + vram_part} ×{hw['gpu_count']}"
@@ -5058,7 +5064,8 @@ def run_interactive_wizard(
     auto = [k for k, v in _detected_from(args).items() if str(v).startswith(("server:", "timings"))]
     if auto:
         labels = {"engine": T("引擎", "engine"), "engine_version": T("版本", "version"), "kv": "KV",
-                  "quant": T("量化", "quant"), "drafter": "MTP", "mtp": "MTP"}
+                  "quant": T("量化", "quant"), "drafter": T("投机解码", "speculative decoding"),
+                  "mtp": T("投机解码", "speculative decoding")}
         shown = []
         for k in auto:
             if labels.get(k) and labels[k] not in shown:
@@ -5084,8 +5091,8 @@ def run_interactive_wizard(
     if hw.get("kind") == "gpu" and not hw.get("ram_type"):
         missing.append(T("内存如 DDR4/DDR5 双通道", "memory like DDR5 dual channel"))
     if args.mtp is None and sensitive:
-        ans = _ask(T(f"{args.engine} 没有报告 MTP 状态，开关对生成速度影响很大。本次是否开启了 MTP？[y=开启 / n=关闭 / 回车=不确定]",
-                     f"{args.engine} did not report its MTP state, which strongly affects generation speed. Is MTP on? [y=on / n=off / Enter=not sure]")).lower()
+        ans = _ask(T(f"{args.engine} 没有报告投机解码状态，开关对生成速度影响很大。本次是否开启了投机解码（MTP / DFlash2 等）？[y=开启 / n=关闭 / 回车=不确定]",
+                     f"{args.engine} did not report whether speculative decoding is on, which strongly affects generation speed. Is it on (MTP, DFlash2, etc.)? [y=on / n=off / Enter=not sure]")).lower()
         if ans in ("y", "yes", "1", "开", "开启", "是"):
             args.mtp = "true"
             _detected_from(args)["mtp"] = "user"
@@ -5094,7 +5101,7 @@ def run_interactive_wizard(
             args.drafter = "off"
             _detected_from(args)["mtp"] = "user"
     if args.mtp is None:
-        missing.append(T("开MTP/不开MTP", "mtp on/off"))
+        missing.append(T("开投机解码/不开投机解码", "mtp on/off"))
     if missing:
         extra = _ask(T(f"可选一句话补充（如 {'、'.join(missing)}；直接回车立即开始测速）",
                        f"Optional one-line details ({'; '.join(missing)}; Enter to start now)"))
@@ -5118,8 +5125,8 @@ def print_summary(payload: Dict[str, Any]) -> None:
     kv_str = f" | KV Cache{T('：', ': ')}{sw['kv_cache']}" if sw.get("kv_cache") else ""
     ver_str = f" {sw['engine_version']}" if sw.get("engine_version") else ""
     mtp_desc = describe_mtp(argparse.Namespace(mtp=("true" if sw.get("mtp") else "false") if sw.get("mtp") is not None else None,
-                                               drafter=sw.get("drafter")))
-    mtp_str = f" | MTP{T('：', ': ')}{mtp_desc}" if mtp_desc != T("未知", "unknown") else ""
+                                               drafter=sw.get("drafter"), engine=sw.get("engine")))
+    mtp_str = f" | {T('投机解码：', 'Speculative decoding: ')}{mtp_desc}" if mtp_desc != T("未知", "unknown") else ""
     unset = T("未填", "not set")
     lines = [
         T(f"  ◆ 本机硬件：{hw['hw_raw']}{vram_str} ×{hw['gpu_count']}{cpu_str} · 内存 {ram_str} · {hw.get('os') or ''}",
@@ -5875,7 +5882,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"▸ {T('识别结果：引擎', 'Detected: engine')} {args.engine or unknown}"
             + (f" {args.engine_version}" if getattr(args, "engine_version", None) else "")
             + f" | {T('量化', 'quant')} {args.quant or unknown} | KV {normalize_kv_cache(args.kv_cache) or unknown}"
-            + f" | MTP {describe_mtp(args)}",
+            + f" | {T('投机解码', 'speculative decoding')} {describe_mtp(args)}",
             file=sys.stderr,
         )
 
@@ -5904,18 +5911,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.mtp = "true"
         _detected_from(args)["mtp"] = "timings"
         _detected_from(args).pop("drafter", None)
-        print(_c(T("! 推理服务报告未开启草稿器，但实测返回了草稿统计，已按实测记为「开启 MTP / 推测解码」。",
-                   "! The server said no drafter is on, but the runs returned draft stats, so MTP / speculative decoding is recorded as on."), "33"), file=sys.stderr)
+        print(_c(T("! 推理服务报告未开启草稿器，但实测返回了草稿统计，已按实测记为「开启投机解码」。",
+                   "! The server said no drafter is on, but the runs returned draft stats, so speculative decoding is recorded as on."), "33"), file=sys.stderr)
     elif args.mtp is None and saw_drafts:
         args.mtp = "true"
         _detected_from(args)["mtp"] = "timings"
-        print(T("▸ 推理服务返回了 MTP / 推测解码草稿统计，已自动记为「开启 MTP」。",
-                "▸ The server returned MTP / speculative decoding stats, so MTP is recorded as on."), file=sys.stderr)
+        print(T("▸ 推理服务返回了草稿统计，已自动记为「开启投机解码」。",
+                "▸ The server returned draft stats, so speculative decoding is recorded as on."), file=sys.stderr)
     if args.mtp is None and (args.engine or "").lower() in MTP_SENSITIVE_ENGINES:
         print(
-            _c(T(f"! {args.engine} 的 MTP 开关对成绩影响很大，但本次未能确认是否开启；"
+            _c(T(f"! {args.engine} 的投机解码开关对成绩影响很大，但本次未能确认是否开启；"
                  f"建议加 --mtp true/false 重新上传，否则天梯图无法与同配置成绩对比。",
-                 f"! MTP strongly affects {args.engine} results, but it could not be confirmed this time. "
+                 f"! Speculative decoding strongly affects {args.engine} results, but it could not be confirmed this time. "
                  f"Re-run with --mtp true/false, otherwise the result cannot be compared with the same setup."), "33"),
             file=sys.stderr,
         )

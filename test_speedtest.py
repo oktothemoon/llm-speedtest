@@ -2765,7 +2765,7 @@ class SelfReportEndToEndTests(unittest.TestCase):
         self.assertEqual(sw["detected_from"]["mtp"], "server")
         self.assertEqual(p["model"]["quant"], "GSQ-RCO IQ3_S")
         self.assertEqual(p["model"]["model_id"], "qwen38-flash-next")
-        self.assertIn("MTP 开启（MTP）", log)
+        self.assertIn("投机解码 开启（MTP）", log)
 
     def test_server_says_off_but_drafts_seen(self):
         routes = dict(STRATA_ROUTES)
@@ -2802,7 +2802,7 @@ class SelfReportEndToEndTests(unittest.TestCase):
         self.assertEqual(args.mtp, "true")
         self.assertEqual(args.engine, "basalt")
         self.assertEqual(args.kv_cache, "int8")
-        self.assertFalse(any("MTP" in a for a in asked), asked)
+        self.assertFalse(any("MTP" in a or "投机解码" in a for a in asked), asked)
 
 
 class SplashEngineTests(unittest.TestCase):
@@ -3291,6 +3291,79 @@ class Qwen4FastEngineTests(unittest.TestCase):
             ep = self._serve(track=track, backend=backend, mode=mode)
             rep = speedtest.probe_server(ep, self.MODEL)
             self.assertEqual((speedtest.detect_server_quant(ep, self.MODEL), rep["kv"], rep["drafter"]), want)
+
+    def _args(self, **kw):
+        return argparse.Namespace(**{**dict(engine=None, engine_version=None, kv_cache=None, quant=None, drafter=None,
+                                            mtp=None, api_key=None), **kw})
+
+    def test_hybrid_is_not_called_mtp(self):
+        # hybrid = DFlash2 + prompt lookup; "MTP 开启（Hybrid）" read as if it were a kind of MTP
+        args = self._args()
+        speedtest.apply_self_report(args, self._serve(), self.MODEL)
+        self.assertEqual(speedtest.describe_mtp(args), "开启（Hybrid = DFlash2 + Prompt Lookup）")
+        # another engine's "hybrid" may mean something else: no explanation
+        self.assertEqual(speedtest.describe_mtp(self._args(engine="other", drafter="hybrid")), "开启（Hybrid）")
+
+        payload = {"hardware": {"hw_raw": "NVIDIA GeForce RTX 3080 Ti", "gpu_count": 1},
+                   "software": {"engine": "qwen4_fast", "mtp": True, "drafter": "hybrid"},
+                   "model": {"model_raw": self.MODEL, "model_id": "qwen4-35b-a3b", "quant": "IQ3_XXS"}, "results": []}
+        with mock.patch("sys.stdout", io.StringIO()) as out, mock.patch("sys.stderr", io.StringIO()) as err:
+            speedtest.print_summary(payload)
+        text = out.getvalue() + err.getvalue()
+        self.assertIn("投机解码：开启（Hybrid = DFlash2 + Prompt Lookup）", text)
+        self.assertNotIn("MTP", text)
+
+    def test_mtp_true_still_takes_the_reported_drafter(self):
+        # "on" (typed, or pre-filled by the WebUI) says nothing about which drafter runs
+        args = self._args(mtp="true")
+        speedtest.apply_self_report(args, self._serve(), self.MODEL)
+        self.assertEqual((args.mtp, args.drafter), ("true", "hybrid"))
+        self.assertEqual(speedtest.build_detected_from(args)["mtp"], "user")
+        args = self._args(mtp="true")
+        speedtest.apply_self_report(args, self._serve(mode="nospec"), self.MODEL)
+        self.assertEqual((args.mtp, args.drafter), ("true", None))
+        args = self._args(mtp="true", drafter="dflash2")
+        speedtest.apply_self_report(args, self._serve(), self.MODEL)
+        self.assertEqual(args.drafter, "dflash2")
+
+    def test_webui_payload_keeps_the_drafter(self):
+        import urllib.request
+        import ui
+        ep = self._serve()
+        srv, tok = ui.create_ui_server(speedtest, "http://127.0.0.1:9/x", "", no_warmup=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def call(path, body=None):
+            req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", "X-Speedtest-Token": tok})
+            with opener.open(req, timeout=10) as resp:
+                return json.loads(resp.read())
+
+        hw = {"kind": "gpu", "hw_raw": "NVIDIA GeForce RTX 3080 Ti", "vram_gb": 12, "ram_gb": 64, "gpu_count": 1}
+        with mock.patch.object(speedtest, "detect_hardware", return_value=hw):
+            probe = call("/api/probe", {"endpoint": ep})
+            self.assertEqual(probe["guessed_mtp"], "true")
+            call("/api/start", {"endpoint": ep, "model": self.MODEL, "engine": "qwen4_fast", "kv_cache": "int8",
+                                "mtp": True, "ctx": "1k", "runs": 1, "gen_tokens": 64, "anonymous": True})
+            deadline = time.time() + 30
+            status = call("/api/status")
+            while status["state"] == "running" and time.time() < deadline:
+                time.sleep(0.05)
+                status = call("/api/status")
+        self.assertIsNotNone(status["payload"], status)
+        sw = status["payload"]["software"]
+        self.assertEqual((sw["mtp"], sw["drafter"]), (True, "hybrid"))
+
+    def test_note_understands_speculative_decoding_wording(self):
+        n = speedtest.parse_human_note
+        for text in ("开投机解码", "DDR5 开启推测解码"):
+            self.assertEqual(n(text).get("mtp"), "true", text)
+        for text in ("不开投机解码", "不开启推测解码", "关闭投机解码"):
+            self.assertEqual(n(text).get("mtp"), "false", text)
 
     def test_names(self):
         for text in ("qwen4_fast", "qwen4_fast_iq", "qwen4_fast_metal.exe", "qwen4-fast"):
