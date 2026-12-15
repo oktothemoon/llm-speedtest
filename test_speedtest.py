@@ -1903,6 +1903,54 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertIn("1 档数据未通过", notes[1])
         self.assertEqual(speedtest.review_notice({"results": [{"status": "approved"}]}), [])
 
+    def test_server_error_codes_follow_ui_language(self):
+        body = {"ok": False, "code": "text_too_long", "error": "nickname 不能超过 20 个字符",
+                "params": {"field": "nickname", "max": 20}}
+        with mock.patch.object(speedtest, "LANG", "zh"):
+            self.assertEqual(speedtest.server_error_text(json.dumps(body).encode()), "nickname 不能超过 20 个字符")
+        with mock.patch.object(speedtest, "LANG", "en"):
+            self.assertEqual(speedtest.server_error_text(json.dumps(body).encode()), "Nickname must be at most 20 characters")
+            # 认不出的码、旧服务端没有 code、不是 JSON：都退回原文
+            self.assertEqual(speedtest.server_error_text({"code": "future_code", "error": "新错误"}), "新错误")
+            self.assertEqual(speedtest.server_error_text({"error": "提交过于频繁"}), "提交过于频繁")
+            self.assertEqual(speedtest.server_error_text(b"Bad Gateway"), "Bad Gateway")
+            self.assertEqual(speedtest.server_error_text({"code": "rate_limited", "error": "提交过于频繁，请一小时后再试", "params": {"limit": 10}}),
+                             "Too many uploads from your network; please try again in an hour")
+            notes = speedtest.review_notice({
+                "results": [{"ctx_tier": "1k", "status": "approved"}],
+                "notices": ["署名「ITBanana 官方」包含保留字（如官方、管理员、ITBANANA），已改为匿名展示", "旧服务端的中文提示"],
+                "notice_items": [{"code": "nickname_reserved", "params": {"nickname": "ITBanana 官方"}}],
+                "dropped": [{"index": 2, "code": "tier_out_of_range", "error": "results[2] 数值字段无效或超出范围"}],
+            })
+            self.assertIn('"ITBanana 官方" contains a reserved word', notes[0])
+            self.assertEqual(notes[1], "旧服务端的中文提示")
+            self.assertIn("results[2] has invalid or out-of-range numbers", notes[2])
+            self.assertNotIn("数值字段", notes[2])
+
+    def test_upload_failure_shows_english_error_from_code(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                data = json.dumps({"ok": False, "code": "rate_limited", "error": "提交过于频繁，请一小时后再试"}).encode()
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        err = io.StringIO()
+        with mock.patch.object(speedtest, "LANG", "en"), mock.patch("sys.stderr", err):
+            rc = speedtest.upload_payload({"hardware": {}, "model": {}}, f"http://127.0.0.1:{srv.server_address[1]}/submit", None)
+        self.assertEqual(rc, 1)
+        self.assertIn("Upload failed (HTTP 429): Too many uploads from your network", err.getvalue())
+
     def test_ceremony_shows_pending_review_instead_of_congrats(self):
         payload = {"hardware": {"hw_raw": "RTX 4090"}, "software": {}, "model": {"model_raw": "m"},
                    "results": [{"ctx_prompt": 1024, "tg_tps": 1000}]}

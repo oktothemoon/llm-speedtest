@@ -1665,7 +1665,7 @@ def create_ui_server(
                 try:
                     resp = st_module.http_json(submit_url, payload=payload, timeout=15.0)
                 except urllib.error.HTTPError as e:
-                    detail = e.read().decode("utf-8", errors="ignore")
+                    detail = st_module.server_error_text(e.read())
                     self._send_json(502, {"error": f"HTTP {e.code}: {detail}"})
                     return
                 except Exception as e:

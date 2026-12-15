@@ -34,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.72"
+CLIENT_VERSION = "0.3.73"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5508,6 +5508,65 @@ REVIEW_REASON_TEXT = {
 }
 
 
+# 服务端报错与提示的英文文案，按服务端返回的稳定错误码 code 查（itbanana.com 的 Worker 2026-12 起返回 code）。
+# 中文界面直接显示服务端的中文原文 error；英文界面查这张表，认不出的码或旧服务端没有 code 时也退回原文。
+SERVER_TEXT_EN: Dict[str, str] = {
+    "method_not_allowed": "Method not allowed",
+    "bad_content_type": "Content-Type must be application/json",
+    "body_too_large": "Request body too large (limit {max_kb} KB)",
+    "invalid_json": "Invalid JSON",
+    "invalid_body": "The request body must be a JSON object",
+    "rate_limited": "Too many uploads from your network; please try again in an hour",
+    "server_error": "The service is temporarily unavailable; please try again later",
+    "not_found": "Not found",
+    "model_not_on_ladder": "This model does not have a leaderboard yet",
+    "invalid_param": "Invalid parameter: {param}",
+    "unsupported_schema_version": "Unsupported schema_version; please update llm-speedtest",
+    "missing_field": "Missing field: {field}",
+    "invalid_field": "Invalid field: {field}",
+    "out_of_range": "Value out of range: {field}",
+    "text_too_long": "{field} must be at most {max} characters",
+    "text_has_url": "{field} must not contain URLs or domain names",
+    "no_valid_tiers": "No valid context tiers in the results",
+    "tier_invalid": "results[{index}] must be an object",
+    "tier_out_of_range": "results[{index}] has invalid or out-of-range numbers",
+    "tier_bad_source": "results[{index}].source must be timings or sse",
+    "tier_bad_workload": "results[{index}].workload must be prose or code",
+    "tier_code_too_long": "results[{index}]: the code tier prompt must be under 16k",
+    "nickname_reserved": "The nickname \"{nickname}\" contains a reserved word (such as official, admin or ITBANANA), so the result is shown anonymously",
+    "gpu_mix": "Mixed GPUs detected ({label}): the result is not ranked with single-card setups and appears in the \"Mixed multi-GPU\" section of the leaderboard",
+}
+_SERVER_FIELD_EN = {"nickname": "Nickname", "note": "Note"}
+
+
+def server_text(code: Any, params: Any, fallback: Any) -> str:
+    """Localized text for a server error / notice; falls back to the server's own (Chinese) text."""
+    original = str(fallback or "").strip()
+    if LANG != "en" or not isinstance(code, str) or code not in SERVER_TEXT_EN:
+        return original or (str(code) if code else "")
+    p = {k: v for k, v in (params if isinstance(params, dict) else {}).items()}
+    if "field" in p:
+        p["field"] = _SERVER_FIELD_EN.get(str(p["field"]), p["field"])
+    try:
+        return SERVER_TEXT_EN[code].format(**p)
+    except (KeyError, IndexError, ValueError):
+        return original or SERVER_TEXT_EN[code]
+
+
+def server_error_text(body: Any) -> str:
+    """Error text from a server JSON error body ({code, error, params}) or raw text."""
+    if isinstance(body, (bytes, bytearray)):
+        body = body.decode("utf-8", errors="ignore")
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return body
+    if isinstance(body, dict):
+        return server_text(body.get("code"), body.get("params"), body.get("error")) or json.dumps(body, ensure_ascii=False)
+    return str(body)
+
+
 def review_notice(resp: Dict[str, Any]) -> List[str]:
     """Explain flagged (pending manual review) tiers and tiers the server dropped as invalid."""
     lines: List[str] = []
@@ -5526,13 +5585,18 @@ def review_notice(resp: Dict[str, Any]) -> List[str]:
             f"Result received, but the [{tiers}] tier(s) need manual review before appearing on the leaderboard "
             f"(usually 1–2 days) because {'; '.join(reasons)}.",
         ))
-    for n in resp.get("notices") if isinstance(resp.get("notices"), list) else []:
-        if isinstance(n, str) and n.strip():
-            lines.append(n.strip())
+    notices = resp.get("notices") if isinstance(resp.get("notices"), list) else []
+    items = resp.get("notice_items") if isinstance(resp.get("notice_items"), list) else []
+    for i, n in enumerate(notices):
+        item = items[i] if i < len(items) and isinstance(items[i], dict) else {}
+        txt = server_text(item.get("code"), item.get("params"), n if isinstance(n, str) else "")
+        if txt.strip():
+            lines.append(txt.strip())
     dropped = resp.get("dropped") if isinstance(resp.get("dropped"), list) else []
     if dropped:
         lines.append(T(f"有 {len(dropped)} 档数据未通过服务端格式校验，未被收录：",
-                       f"{len(dropped)} tier(s) failed server-side validation and were not recorded: ") + T("；", "; ").join(str(d.get("error")) for d in dropped if isinstance(d, dict)))
+                       f"{len(dropped)} tier(s) failed server-side validation and were not recorded: ") + T("；", "; ").join(server_text(d.get("code"), {"index": d.get("index"), **(d.get("params") or {})}, d.get("error"))
+                                for d in dropped if isinstance(d, dict)))
     return lines
 
 
@@ -6389,11 +6453,7 @@ def upload_payload(
     try:
         resp = http_json(submit_url, payload=payload, timeout=30.0)
     except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="ignore")
-        try:
-            detail = json.loads(detail).get("error") or detail
-        except Exception:
-            pass
+        detail = server_error_text(e.read())
         print(_c(T(f"\n✗ 上传失败（HTTP {e.code}）：{detail}", f"\n✗ Upload failed (HTTP {e.code}): {detail}"), "1;31") + (retry_hint if e.code in (429, 500, 502, 503, 504) else ""), file=sys.stderr)
         return 1
     except Exception as e:
