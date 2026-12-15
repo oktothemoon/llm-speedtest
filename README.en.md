@@ -32,7 +32,7 @@ Works with any locally running OpenAI-compatible server (`llama.cpp`, `Strata`, 
 
 > **Local machine only**: to keep hardware specs 100% trustworthy, the tool only allows testing on the machine that is running the model (`127.0.0.1` / `localhost` / the machine's own NIC IP). If your model runs on a remote Linux server, SSH into that server first and run the tool there.
 
-> **Note**: the terminal guide is available in English (pick `2` on first run, or pass `--lang en`). The leaderboard website itself is currently in Chinese.
+> **Note**: the terminal guide is available in English (pick `2` on first run, or pass `--lang en`). The leaderboard and hardware picker have English pages too ([itbanana.com/en/llm-speed](https://itbanana.com/en/llm-speed)).
 
 ---
 
