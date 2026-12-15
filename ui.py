@@ -40,10 +40,11 @@ def _t(st_module: Any, zh: str, en: str) -> str:
 # 网页英文版：把中文页面里的文案片段逐个替换成英文（按顺序替换，长片段在前）。
 # 页面只维护一份中文模板，新增中文文案时在这里补上对应英文；测试会检查英文页面里没有漏掉的中文。
 _EN_PAIRS: List[Tuple[str, str]] = [
+    ("const SITE = 'https://itbanana.com/';", "const SITE = 'https://itbanana.com/en/';"),
     ('<html lang="zh-CN">', '<html lang="en">'),
     ("llm-speedtest · 本地大模型速度天梯图实测", "llm-speedtest · Local LLM Speed Leaderboard Benchmark"),
     ("测完实时上榜 itbanana.com/llm-speed · 对比同款硬件真实速度与调优上限",
-     "Results go live on itbanana.com/llm-speed · compare real speeds and tuning headroom on the same hardware"),
+     "Results go live on itbanana.com/en/llm-speed · compare real speeds and tuning headroom on the same hardware"),
     ("🔒 仅限本机实测认证", "🔒 Verified local runs only"),
     ("🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：", "🔒 Zero personal data (feel free to have your AI check the source):"),
     ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，点击确认才会上传。",
@@ -191,9 +192,9 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("`🏆 去速度天梯图查看本次 #${recId} 与个人最佳 #${bestRecId} →`",
      "`🏆 See this run #${recId} and your personal best #${bestRecId} on the leaderboard →`"),
     ("`🏆 去速度天梯图查看我的 #${recId} 排名与同卡配方 →`", "`🏆 See my #${recId} rank and same-card recipes on the leaderboard →`"),
-    ("'去 itbanana.com/llm-speed 看看天梯图 →'", "'See the leaderboard at itbanana.com/llm-speed →'"),
+    ("'去 itbanana.com/llm-speed 看看天梯图 →'", "'See the leaderboard at itbanana.com/en/llm-speed →'"),
     ("`去 itbanana.com 查看我的 #${recId} 实测记录 →` : '前往 itbanana.com/llm-speed 查看实测榜 →'",
-     "`See my record #${recId} on itbanana.com →` : 'See the leaderboard at itbanana.com/llm-speed →'"),
+     "`See my record #${recId} on itbanana.com →` : 'See the leaderboard at itbanana.com/en/llm-speed →'"),
     ("'实测 #' + recId", "'Record #' + recId"),
     ("'读题 ' + r0.pp_tps + ' tok/s' : '生成速度'", "'prompt ' + r0.pp_tps + ' tok/s' : 'generation'"),
     ("'已完成上传'", "'Uploaded'"),
@@ -1085,11 +1086,13 @@ $('btn-upload').onclick = async () => {{
     const mdl = lastPayload.model || {{}};
     const r0 = (lastPayload.results && lastPayload.results[0]) || {{}};
     const verLabel = '🔒 本机实采';
-    const pageUrl = ranking && ranking.ladder_url
+    // 网站根地址：英文页面由 _EN_PAIRS 换成 /en/，成绩链接打开英文版天梯图（服务端返回的 ladder_url 也一起换）
+    const SITE = 'https://itbanana.com/';
+    const pageUrl = (ranking && ranking.ladder_url
       ? ranking.ladder_url
       : (recId
         ? `https://itbanana.com/llm-speed?highlight=${{recId}}`
-        : 'https://itbanana.com/llm-speed');
+        : 'https://itbanana.com/llm-speed')).replace('https://itbanana.com/', SITE);
 
     let extraLine = '';
     let bestRecId = null;

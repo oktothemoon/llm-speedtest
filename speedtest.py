@@ -34,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.71"
+CLIENT_VERSION = "0.3.72"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -4749,7 +4749,7 @@ REMEASURE_MAX_CTX = 196608
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description=T("llm-speedtest：本机大模型标准化测速工具（https://itbanana.com/llm-speed）。", "llm-speedtest: standardized local LLM speed benchmark (https://itbanana.com/llm-speed).")
+        description=T("llm-speedtest：本机大模型标准化测速工具（https://itbanana.com/llm-speed）。", "llm-speedtest: standardized local LLM speed benchmark (https://itbanana.com/en/llm-speed).")
     )
     p.add_argument("--endpoint", help=T("本机 OpenAI 兼容接口地址，例如 http://127.0.0.1:8080/v1 或端口号 8080（不填则自动扫描）", "Local OpenAI-compatible endpoint, e.g. http://127.0.0.1:8080/v1 or just the port 8080 (auto-scan if omitted)"))
     p.add_argument("--api-key", help=T("本机推理服务 API Key（选填，绝不上传）", "API key of the local inference server (optional, never uploaded)"))
@@ -4856,6 +4856,16 @@ def resolve_hardware(args: argparse.Namespace) -> Dict[str, Any]:
 HARDWARE_PICKER_URL = "https://itbanana.com/llm-hardware"
 
 
+def site_url(url: str) -> str:
+    """英文界面时把网站链接换成英文版页面（itbanana.com/en/...）。
+
+    服务端返回的 ladder_url 也走这里，所以只改本地显示，不用改服务端。
+    """
+    if LANG == "en":
+        return re.sub(r"^https://itbanana\.com/(llm-speed|llm-hardware)\b", r"https://itbanana.com/en/\1", url)
+    return url
+
+
 def print_estimate_hint(interactive: bool) -> None:
     """测不了实测速度时（没有服务 / 没有加载模型），引导用户去配置选择器看预估速度。
 
@@ -4865,7 +4875,7 @@ def print_estimate_hint(interactive: bool) -> None:
         "",
         T("没有检测到运行中的模型，暂时测不了实测速度。", "No running model found, so there is nothing to benchmark yet."),
         T("想先看看这台电脑大概能跑多快，可以打开：", "To see roughly how fast this computer could run, open:"),
-        f"  {_c(HARDWARE_PICKER_URL, '1;36')}",
+        f"  {_c(site_url(HARDWARE_PICKER_URL), '1;36')}",
         T("选好你的显卡和内存，就能看到预估速度和同款硬件的实测成绩。",
           "Pick your GPU and memory to see estimated speeds and real results from the same hardware."),
         T("装好模型后再运行这条命令，就能实测上榜。", "Once a model is running, run this command again to benchmark and join the leaderboard."),
@@ -4882,7 +4892,7 @@ def print_estimate_hint(interactive: bool) -> None:
     if ans in ("", "y", "yes"):
         try:
             import webbrowser
-            webbrowser.open(HARDWARE_PICKER_URL)
+            webbrowser.open(site_url(HARDWARE_PICKER_URL))
         except Exception:
             pass
 
@@ -5081,7 +5091,7 @@ def print_welcome_banner() -> None:
                                  "100% open source · zero deps · only hardware, speed and a random anonymous ID (--anonymous)"),
         f" {_c('●', '32')} " + T("绝不收集用户名/主机名/路径/原始 IP/API Key，上传前明文可见",
                                  "Never collects user/host names, paths, IPs or API keys; plain JSON shown before upload"),
-        f" {_c('▸', '36')} {T('速度天梯图：', 'Leaderboard: ')}{_c('https://itbanana.com/llm-speed', '4;36')}",
+        f" {_c('▸', '36')} {T('速度天梯图：', 'Leaderboard: ')}{_c(site_url('https://itbanana.com/llm-speed'), '4;36')}",
     ]
 
     inner_width = max(77, max(_display_width(r) for r in logo_rows + [meta_row] + footer_rows) + 1)
@@ -5953,6 +5963,7 @@ def print_upload_ceremony(
     title_w = _display_width(title)
     # 卡片宽度不超过终端宽度：过宽时终端会把每条边框折行，整张卡片就散了
     max_inner = max(title_w + 4, _terminal_columns() - 2)
+    ladder_url = site_url(ladder_url)
     footer_line = f"  → {footer_label}{T('：', ': ')}{_c(ladder_url, '1;4;36')}"
     footer_lines = [footer_line]
     if _display_width(footer_line) > max_inner:

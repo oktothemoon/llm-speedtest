@@ -1,5 +1,5 @@
 <div align="center">
-  <a href="https://itbanana.com/llm-speed">
+  <a href="https://itbanana.com/en/llm-speed">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./assets/banner-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="./assets/banner-light.svg">
@@ -8,7 +8,7 @@
   </a>
 
   <p>
-    <a href="https://itbanana.com/llm-speed"><img src="./assets/badge-leaderboard.svg" alt="Speed Leaderboard itbanana.com"></a>
+    <a href="https://itbanana.com/en/llm-speed"><img src="./assets/badge-leaderboard.svg" alt="Speed Leaderboard itbanana.com"></a>
     <img src="https://img.shields.io/badge/Python-3.9%2B-38bdf8?style=flat-square&logo=python&logoColor=white" alt="Python 3.9+">
     <img src="https://img.shields.io/badge/Dependencies-Zero-22c55e?style=flat-square" alt="Zero Dependencies">
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-64748b?style=flat-square" alt="Cross Platform">
@@ -21,12 +21,12 @@
 </div>
 
 > 🏆 **Get on the leaderboard as soon as you finish!**
-> Want to know how your GPU / Mac ranks among the same hardware, how many `tok/s` you are behind the top result for your card, or how others squeeze out maximum speed? Run this tool once. It automatically runs a standardized benchmark across `1k / 32k / 64k / 128k / 256k` context sizes, and once you confirm the upload you appear **in real time** on the [Local LLM Speed Leaderboard (itbanana.com/llm-speed)](https://itbanana.com/llm-speed) and the [Local LLM Hardware Picker (itbanana.com/llm-hardware)](https://itbanana.com/llm-hardware):
+> Want to know how your GPU / Mac ranks among the same hardware, how many `tok/s` you are behind the top result for your card, or how others squeeze out maximum speed? Run this tool once. It automatically runs a standardized benchmark across `1k / 32k / 64k / 128k / 256k` context sizes, and once you confirm the upload you appear **in real time** on the [Local LLM Speed Leaderboard (itbanana.com/en/llm-speed)](https://itbanana.com/en/llm-speed) and the [Local LLM Hardware Picker (itbanana.com/en/llm-hardware)](https://itbanana.com/en/llm-hardware):
 > - 🏅 **See your rank among the same GPU and overall right away** (reaching #1 earns a dedicated champion card and a direct highlighted link)
 > - 🏷️ **Optional display name and a one-line tuning recipe** (engine version, KV cache precision, MTP on/off, etc.) so you can show off your setup and let others copy it
 > - 🔒 **100% measured on your own machine with hardware locked in**: credible, no fakes, no personal data collected
 >
-> 🧭 **No model installed yet?** No need to run anything first. Open the [Local LLM Hardware Picker (itbanana.com/llm-hardware)](https://itbanana.com/llm-hardware), choose your GPU and RAM, and see estimated speeds plus real results from the same hardware.
+> 🧭 **No model installed yet?** No need to run anything first. Open the [Local LLM Hardware Picker (itbanana.com/en/llm-hardware)](https://itbanana.com/en/llm-hardware), choose your GPU and RAM, and see estimated speeds plus real results from the same hardware.
 
 Works with any locally running OpenAI-compatible server (`llama.cpp`, `Strata`, `Basalt`, `vLLM`, `SGLang`, `Ollama`, `LM Studio`, `Unsloth Desktop`, `MLX`, `Splash`, `Radiance`, `Project Maya`, `Avalon`, `NInfer`, `Seppia`, `Halocline`, `Xolotl`, `qwen4_fast`, and more).
 
@@ -78,7 +78,7 @@ On first run it asks for the UI language (`1` 简体中文 / `2` English; press 
 
 Then you get a guided terminal flow (works locally or over SSH): it detects your hardware, scans ports and models (and prompts for an API key if the server needs one) → runs the `1k / 32k / 64k / 128k / 256k` benchmarks → shows the scorecard and the plain-text JSON → optional display name / tuning note → confirm to upload and get your personal result card and a direct leaderboard link.
 
-> 💡 **No model running on this machine?** Before exiting, the tool prints a link to the [Hardware Picker](https://itbanana.com/llm-hardware) so you can check estimated speeds first, then come back and run a real test once a model is installed. (It only prints the link and sends no data. In a local terminal, press Enter to open it in your browser; over SSH and with `--non-interactive` it only prints.)
+> 💡 **No model running on this machine?** Before exiting, the tool prints a link to the [Hardware Picker](https://itbanana.com/en/llm-hardware) so you can check estimated speeds first, then come back and run a real test once a model is installed. (It only prints the link and sends no data. In a local terminal, press Enter to open it in your browser; over SSH and with `--non-interactive` it only prints.)
 
 ---
 
