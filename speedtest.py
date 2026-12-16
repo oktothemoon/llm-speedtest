@@ -34,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.73"
+CLIENT_VERSION = "0.3.74"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -670,6 +670,51 @@ HW_DEFAULT_VRAM = {
 }
 
 
+# 识别不到量化时给用户选的常见量化（按引擎分组，见下面 ENGINES 表的 quants）
+_GGUF_QUANT_CHOICES = ("Q4_K_M", "UD-Q4_K_XL", "IQ4_XS", "Q5_K_M", "Q6_K", "Q8_0", "UD-IQ3_XXS", "UD-Q2_K_XL", "F16")
+_GSQ_QUANT_CHOICES = ("GSQ-RCO IQ3_S", "GSQ-RCO IQ3_XXS", "GSQ-RCO IQ2_XS", "GSQ-RCO Q2_0", "GSQ-RCO Q3_K_XXS",
+                      "GSQ-RCO Q3_K", "GSQ-RCO Q3_K_XL", "GSQ-RCO Q4_K_S")
+_SAFETENSORS_QUANT_CHOICES = ("FP8", "NVFP4", "MXFP4", "AWQ", "GPTQ", "NF4", "INT8", "BF16")
+_MLX_QUANT_CHOICES = ("4bit", "5bit", "6bit", "8bit", "BF16")
+
+# 支持的推理引擎，一行一个；顺序就是网页下拉和 --engine 帮助里的顺序。
+#   id      上传到天梯图的 engine 取值（服务端认这些值，新增前先确认服务端已支持）
+#   zh / en 网页下拉里的显示名
+#   mtp     默认开启或常用投机解码（MTP / DFlash2 等）、开关对成绩影响极大：必须记下开没开，天梯图才能分开排
+#   quants  识别不到量化时给用户选的常见量化；没有就用通用列表
+# 加新引擎：在这里加一行；再在 infer_engine_from_text 里加识别正则（注意顺序），
+# 在 BUILTIN_PROBE_RULES / probe-rules.json 里加它自报身份、版本、量化的接口。
+ENGINES: Tuple[Dict[str, Any], ...] = (
+    {"id": "strata", "zh": "Strata", "en": "Strata", "mtp": True, "quants": _GSQ_QUANT_CHOICES},
+    {"id": "basalt", "zh": "Basalt（Strata 的 50 系分叉）", "en": "Basalt (Strata fork for RTX 50)", "mtp": True,
+     "quants": _GSQ_QUANT_CHOICES},
+    {"id": "llamacpp", "zh": "llama.cpp / Ollama / LM Studio", "en": "llama.cpp / Ollama / LM Studio",
+     "quants": _GGUF_QUANT_CHOICES},
+    {"id": "vllm", "zh": "vLLM", "en": "vLLM", "quants": _SAFETENSORS_QUANT_CHOICES},
+    {"id": "sglang", "zh": "SGLang", "en": "SGLang", "quants": _SAFETENSORS_QUANT_CHOICES},
+    {"id": "mlx", "zh": "MLX / oMLX / mlx-serve / Ollama（MLX）", "en": "MLX / oMLX / mlx-serve / Ollama (MLX)",
+     "quants": _MLX_QUANT_CHOICES},
+    {"id": "splash", "zh": "Splash（Apple 芯片）", "en": "Splash (Apple silicon)"},
+    {"id": "radiance", "zh": "Radiance（AMD 显卡）", "en": "Radiance (AMD GPUs)",
+     "quants": ("IQ4R-V4", "IQ4R-S-V4", "IQ6R-L", "IQ8R", "W4NL64-I8", "EXL3-V3")},
+    {"id": "maya", "zh": "Project Maya", "en": "Project Maya", "mtp": True,
+     "quants": ("Maya-XS", "Maya-S24", "Maya-M", "Maya-L")},
+    {"id": "avalon", "zh": "Avalon（llama.cpp 分叉，MoE 专家放内存）", "en": "Avalon (llama.cpp fork, MoE experts in RAM)",
+     "mtp": True, "quants": ("IQ3_KS", "IQ4_K")},
+    {"id": "ninfer", "zh": "NInfer（NVIDIA 显卡）", "en": "NInfer (NVIDIA GPUs)", "mtp": True},
+    {"id": "seppia", "zh": "Seppia（NVIDIA 显卡）", "en": "Seppia (NVIDIA GPUs)", "mtp": True},
+    {"id": "halocline", "zh": "Halocline（RTX 40 系）", "en": "Halocline (RTX 40 series)", "mtp": True},
+    {"id": "xolotl", "zh": "Xolotl（Strata 分叉）", "en": "Xolotl (Strata fork)", "mtp": True, "quants": _GSQ_QUANT_CHOICES},
+    {"id": "qwen4_fast", "zh": "qwen4_fast（Qwen4-35B-A3B 专用）", "en": "qwen4_fast (Qwen4-35B-A3B only)", "mtp": True,
+     "quants": ("IQ3_XXS", "UD-IQ4_XS", "NVFP4")},
+)
+
+
+def engine_options() -> List[Dict[str, Any]]:
+    """The engine list for the web page's dropdown: id, labels in both languages and whether drafting matters."""
+    return [{"id": e["id"], "zh": e["zh"], "en": e["en"], "mtp": bool(e.get("mtp"))} for e in ENGINES]
+
+
 def infer_engine_from_text(text: str) -> Optional[str]:
     low = (text or "").lower()
     # Xolotl 和 Halocline 都带着 Strata 系的代码和接口，名字里可能同时出现 strata，必须先判断
@@ -696,7 +741,8 @@ def infer_engine_from_text(text: str) -> Optional[str]:
     # Avalon（freriadoc/Avalon）是 llama.cpp 的分叉，进程名仍是 llama-server，必须排在 llama.cpp 之前
     if re.search(r"\bavalon\b", low):
         return "avalon"
-    if re.search(r"\b(?:llama\.?cpp|llamacpp|llama[-_]?server|ik[-_]?llama|ollama|lm\s*studio|koboldcpp)\b", low):
+    # Jan 和它的分叉 Atomic Chat 内置 llama.cpp
+    if re.search(r"\b(?:llama\.?cpp|llamacpp|llama[-_]?server|ik[-_]?llama|ollama|lm\s*studio|koboldcpp|atomic[\s_-]*chat)\b", low):
         return "llamacpp"
     if re.search(r"\bvllm\b", low):
         return "vllm"
@@ -834,7 +880,7 @@ def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = N
         shape_eng = _detect_http_engine(endpoint, api_key=api_key, shape_guess=True)
         if shape_eng:
             return shape_eng
-    if port in (11434, 1234):
+    if port in (11434, 1234, 1337):
         return "llamacpp"
     return None
 
@@ -1056,6 +1102,7 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:1234/v1",   # LM Studio
     "http://127.0.0.1:8000/v1",   # vLLM / SGLang / Splash / Radiance
     "http://127.0.0.1:8888/v1",   # Unsloth Studio / Desktop
+    "http://127.0.0.1:1337/v1",   # Jan / Atomic Chat（都跑 llama.cpp）
     "http://127.0.0.1:30000/v1",  # SGLang default
     "http://127.0.0.1:8081/v1",   # alternate local port
     "http://127.0.0.1:8082/v1",   # alternate local port
@@ -1582,7 +1629,7 @@ def infer_quant(raw: str) -> Optional[str]:
         r"|W[4-8]NL\d*(?:A8H?|-I8(?:LM)?)?|EXL3(?:-V\d)?)(?![A-Za-z0-9])"
         r"|(UD-(?:IQ[1-4]_[A-Z]+|Q[2-8]_K_[A-Z]+)"
         r"|IQ[1-4]_(?:XXS|XS|S|M|NL|KS|K)"
-        r"|Q[2-8]_K(?:_(?:XL|S|M|L))?"
+        r"|Q[2-8]_K(?:_(?:XXS|XL|S|M|L))?"
         r"|T?Q[1-8]_[01]"
         r"|(?:MXFP4|NVFP4)(?:[-_]DQ\d+)?|W4A16|W4A8|W8A8|FP8|BF16|AWQ|GPTQ"
         # 1.58bit 不能只认出后面的「8bit」
@@ -2138,7 +2185,7 @@ def http_json(url: str, payload: Optional[Dict[str, Any]] = None, headers: Optio
         return json.loads(resp.read().decode("utf-8"))
 
 
-COMMON_PORTS = [8080, 17880, 9931, 11434, 1234, 8000, 30000, 8081, 8082, 18080, 8001, 9000, 5000]
+COMMON_PORTS = [8080, 17880, 9931, 11434, 1234, 1337, 8000, 30000, 8081, 8082, 18080, 8001, 9000, 5000]
 
 
 def endpoint_candidates(raw: str) -> List[str]:
@@ -2275,7 +2322,7 @@ def resolve_endpoint(raw: str, api_key: Optional[str] = None, explicit_model: Op
 _LLM_PROC_TIER1 = (
     "strata", "basalt", "llama", "ollama", "lmstudio", "lm-studio", "lms",
     "vllm", "sglang", "mlx", "maya", "radiance", "avalon", "kobold", "tabby", "jan",
-    "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast",
+    "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast", "atomic",
     "gpt4all", "localai", "exllama", "ik_llama", "llamafile",
 )
 _LLM_PROC_TIER2 = (
@@ -2727,7 +2774,8 @@ _PROBE_FIELDS = ("runtime", "engine_version", "kv", "quant", "drafter", "model_h
 _PROBE_MAPS = ("str", "engine_text", "version_text", "drafter", "after_dot", "lmstudio")
 
 # 字段说明：
-#   field  要识别的项；runtime（具体服务，如 ollama / lmstudio / maya）最先确定，其余规则可用 only 限定在某些 runtime 上
+#   field  要识别的项；runtime（具体服务，如 ollama / lmstudio / maya）最先确定，其余规则可用 only 限定在某些 runtime 上；
+#          带 only 的 runtime 规则在认出服务后才看，用来细分（如 ollama -> ollama-mlx）
 #   get / text / post  读取的本机路径（相对服务根地址，不带 /v1）；text 表示按纯文本读取（如 vLLM 的 Prometheus /metrics）
 #   key    JSON 字段路径，用点分隔；数字是数组下标，@model 表示数组里 id/name 等于当前模型的那一项
 #   has    要求这些字段都存在（用于凭特有字段认出某个服务）
@@ -2767,13 +2815,22 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "text": "/metrics", "contains": "vllm:", "value": "vllm"},
         # 桌面应用的转发端口（如 Strata 应用的 47831）只转发 /v1/*，靠 /v1/models 的 owned_by 认出背后的引擎
         {"field": "runtime", "get": "/v1/models", "key": "data.0.owned_by", "map": "engine_text"},
+        # 带 only 的 runtime 规则在认出服务之后才看，用来细分。Ollama 在 Mac 上用 MLX 跑 safetensors 模型（GGUF 仍走
+        # llama.cpp）：新版 /api/ps 和 /api/show 直接报 runner；旧版（0.19 起）只能看 details.format，
+        # Ollama 内部也是凭 format 为 safetensors 判定走 MLX 的
+        {"field": "runtime", "only": ["ollama"], "get": "/api/ps", "key": "models.@model.runner", "equals": "mlx",
+         "value": "ollama-mlx"},
+        {"field": "runtime", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
+         "key": "details.runner", "equals": "mlx", "value": "ollama-mlx"},
+        {"field": "runtime", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
+         "key": "details.format", "equals": "safetensors", "value": "ollama-mlx"},
         # ---- engine_version
         {"field": "engine_version", "only": ["maya"], "get": "/health", "key": "version"},
         {"field": "engine_version", "get": "/metrics", "key": "engine.version"},
         {"field": "engine_version", "only": ["sglang"], "get": "/get_server_info", "key": "version"},
         {"field": "engine_version", "only": ["sglang"], "get": "/server_info", "key": "version"},
         {"field": "engine_version", "only": ["vllm", "radiance"], "get": "/version", "key": "version"},
-        {"field": "engine_version", "only": ["ollama"], "get": "/api/version", "key": "version"},
+        {"field": "engine_version", "only": ["ollama", "ollama-mlx"], "get": "/api/version", "key": "version"},
         {"field": "engine_version", "only": ["unsloth"], "get": "/api/inference/status", "key": "llama_cpp_installed_tag",
          "map": "version_text"},
         {"field": "engine_version", "get": "/props", "key": "build_info", "map": "version_text"},
@@ -2794,7 +2851,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "quant", "only": ["sglang"], "get": "/server_info", "key": "quantization"},
         {"field": "quant", "only": ["radiance"], "get": "/server_info", "key": "engine.quant"},
         {"field": "quant", "only": ["lmstudio", "lmstudio-mlx"], "get": "/api/v0/models", "key": "data.@model.quantization"},
-        {"field": "quant", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
+        {"field": "quant", "only": ["ollama", "ollama-mlx"], "post": "/api/show", "body": {"model": "{model}"},
          "key": "details.quantization_level"},
         {"field": "quant", "only": ["unsloth", "unsloth-mlx"], "get": "/api/inference/status", "key": "gguf_variant"},
         # qwen4_fast 的 track 是权重档位；metal 档固定加载 iq3_xxs 权重。接口不说权重是不是 GSQ-RCO，所以不补前缀
@@ -2820,7 +2877,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
          "equals": False, "value": "off"},
         # qwen4_fast 的 mode：hybrid（默认）/ dflash2 / nospec（不开投机解码）
         {"field": "drafter", "only": ["qwen4_fast"], "get": "/health", "key": "mode", "map": "drafter"},
-        {"field": "drafter", "only": ["ollama"], "value": "off"},
+        {"field": "drafter", "only": ["ollama", "ollama-mlx"], "value": "off"},
         # ---- model_hint：帮助匹配天梯图模型的名字（只在内存里用）
         {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
         {"field": "model_hint", "only": ["sglang"], "get": "/get_server_info", "key": "model_path"},
@@ -2830,10 +2887,9 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
 }
 
 # runtime -> 上传到天梯图的 engine 取值（Ollama / LM Studio / Unsloth 沿用一直以来归入 llamacpp 的约定）
-_RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx",
+_RUNTIME_TO_ENGINE = {"ollama": "llamacpp", "ollama-mlx": "mlx", "lmstudio": "llamacpp", "lmstudio-mlx": "mlx",
                       "unsloth": "llamacpp", "unsloth-mlx": "mlx"}
-_KNOWN_ENGINES = ("strata", "basalt", "maya", "avalon", "llamacpp", "vllm", "sglang", "mlx", "splash", "radiance",
-                  "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast")
+_KNOWN_ENGINES = tuple(e["id"] for e in ENGINES)
 
 _PROBE_RULES_CACHE: Optional[Dict[str, Any]] = None
 _PROBE_RULES_SOURCE = "builtin"
@@ -3098,7 +3154,9 @@ def probe_server(endpoint: str, model_name: str = "", api_key: Optional[str] = N
             return "rule"
         return f"{rk[1]}" + (f" {rule['key']}" if rule.get("key") else "")
 
-    rt_rules = [r for r in rules if r.get("field") == "runtime"]
+    # runtime 分两轮：先用不带 only 的规则认出是哪个服务，再用 only 限定在它身上的规则细分
+    # （如 Ollama 跑的是 MLX 还是 llama.cpp），这样细分用的接口（含 POST /api/show）不会发给别的服务
+    rt_rules = [r for r in rules if r.get("field") == "runtime" and not r.get("only")]
     _prefetch(rt_rules)
     for r in rt_rules:
         v = _eval(r)
@@ -3106,6 +3164,15 @@ def probe_server(endpoint: str, model_name: str = "", api_key: Optional[str] = N
             out["runtime"] = str(v)
             sources["engine"] = _src(r)
             break
+    if out.get("runtime"):
+        refine = [r for r in rules if r.get("field") == "runtime" and out["runtime"] in (r.get("only") or [])]
+        _prefetch(refine)
+        for r in refine:
+            v = _eval(r)
+            if v:
+                out["runtime"] = str(v)
+                sources["engine"] = _src(r)
+                break
     runtime = out.get("runtime")
     other = [r for r in rules if r.get("field") != "runtime" and (not r.get("only") or (runtime in r["only"]))]
     _prefetch(other)
@@ -3295,7 +3362,8 @@ def resolve_model_raw(
 
 # Strata 官方模型库提供的是 ISTA-DASLab 的 GSQ-RCO 量化（Q2_0 到 IQ3_S）。服务只报短名（如 iq3_s、
 # qwen3.8-flash-next-iq3_xxs）且读不到权重文件名时，按官方版本补上 GSQ-RCO 前缀，避免同一文件被标成两种量化
-STRATA_GSQ_QUANTS = {"IQ3_S", "IQ3_XXS", "IQ2_XS", "Q2_0"}
+# Q3_K_XXS / Q3_K_XL 只有 GSQ-RCO 用（Unsloth 的写作 UD-Q3_K_XL）；Q3_K / Q4_K_S 普通 GGUF 也有，不补前缀
+STRATA_GSQ_QUANTS = {"IQ3_S", "IQ3_XXS", "IQ2_XS", "Q2_0", "Q3_K_XXS", "Q3_K_XL"}
 
 
 def strata_gsq_default(quant: Optional[str], engine: Optional[str]) -> Optional[str]:
@@ -4145,8 +4213,7 @@ def drafter_display(drafter: Optional[str]) -> str:
 
 
 # 默认开启或常用 MTP 等投机解码、且开关对成绩影响极大的引擎：必须记录 MTP 状态，天梯图才能分开排
-MTP_SENSITIVE_ENGINES = ("strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl",
-                         "qwen4_fast")
+MTP_SENSITIVE_ENGINES = tuple(e["id"] for e in ENGINES if e.get("mtp"))
 
 
 def _detected_from(args: Any) -> Dict[str, str]:
@@ -4158,6 +4225,41 @@ def _detected_from(args: Any) -> Dict[str, str]:
         except Exception:
             pass
     return d
+
+
+_LMSTUDIO_RUNTIME_CACHE: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str]]] = {}
+
+
+def lmstudio_runtime(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """(engine, version) of the runtime LM Studio actually loaded this model with.
+
+    LM Studio's model list only says gguf / mlx, but the same model may run on llama.cpp, MLX or (on a Mac) Splash,
+    chosen per model in its settings. Only its native v0 chat reply names the runtime pack, e.g.
+    "llama.cpp-mac-arm64-apple-metal-advsimd" / "mlx-llm-mac-arm64-apple-metal-advsimd"; one 1-token request.
+    The version is kept for Splash only: for llama.cpp and MLX it is LM Studio's pack number, not the engine's."""
+    ep = (endpoint or "").rstrip("/")
+    key = (ep, model_name or "")
+    if key in _LMSTUDIO_RUNTIME_CACHE:
+        return _LMSTUDIO_RUNTIME_CACHE[key]
+    out: Tuple[Optional[str], Optional[str]] = (None, None)
+    if ep and model_name and is_local_endpoint(ep):
+        root = re.sub(r"/v1$", "", ep, flags=re.IGNORECASE)
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload = {"model": model_name, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1,
+                   "temperature": 0, "stream": False}
+        try:
+            # 模型没加载时 LM Studio 会先加载它（测速本来也要加载），所以给足时间
+            rt = (http_json(f"{root}/api/v0/chat/completions", payload, headers=headers, timeout=180.0) or {}).get("runtime")
+            name = rt.get("name") if isinstance(rt, dict) else None
+            eng = infer_engine_from_text(name) if isinstance(name, str) else None
+            if eng in ("llamacpp", "mlx", "splash"):
+                out = (eng, _clean_version(rt.get("version")) if eng == "splash" else None)
+        except Exception:
+            pass
+    _LMSTUDIO_RUNTIME_CACHE[key] = out
+    return out
 
 
 def apply_self_report(args: Any, endpoint: str, model_name: str) -> Dict[str, Any]:
@@ -4191,6 +4293,14 @@ def apply_self_report(args: Any, endpoint: str, model_name: str) -> Dict[str, An
             if ver:
                 args.engine_version = ver
                 det[field] = where
+    if rep.get("runtime") in ("lmstudio", "lmstudio-mlx") and det.get("engine") != "user":
+        eng, ver = lmstudio_runtime(endpoint, model_name, api_key=api_key)
+        if eng:
+            args.engine = eng
+            det["engine"] = "server:/api/v0/chat/completions runtime.name"
+            if ver and not getattr(args, "engine_version", None):
+                args.engine_version = ver
+                det["engine_version"] = "server:/api/v0/chat/completions runtime.version"
     drafter = normalize_drafter(getattr(args, "drafter", None))
     if drafter:
         args.drafter = drafter
@@ -4263,6 +4373,20 @@ def describe_mtp(args: Any) -> str:
 def infer_mtp_from_results(results: List[Dict[str, Any]]) -> Optional[bool]:
     """True when the server reported draft tokens (MTP / speculative decoding active); otherwise unknown."""
     return True if any((r or {}).get("draft_accept_rate") is not None for r in results) else None
+
+
+def llamacpp_mtp_hint(runtime: Optional[str], model_id: Optional[str], saw_drafts: Optional[bool],
+                      mtp: Optional[str]) -> Optional[str]:
+    """A hint when plain llama.cpp ran a model that ships MTP layers without using them.
+
+    llama-server's --spec-type defaults to none, so the MTP layers inside a Qwen4 GGUF are ignored unless asked for.
+    Not for Ollama / LM Studio (no such switch there), nor when drafts were seen or the user said it is off."""
+    if runtime != "llamacpp" or saw_drafts or mtp == "false" or not (model_id or "").startswith("qwen4"):
+        return None
+    return T("▸ 这个模型自带 MTP 层，但本次没有草稿统计：llama.cpp 默认不开投机解码，要在启动参数里加 "
+             "--spec-type draft-mtp 才会用上，写代码等场景通常明显更快。有意关闭的话可以忽略。",
+             "▸ This model ships MTP layers, but no draft stats came back: llama.cpp leaves speculative decoding off "
+             "unless started with --spec-type draft-mtp, which is usually much faster on code. Ignore this if it is off on purpose.")
 
 
 def measure_ttft_overhead(
@@ -4756,7 +4880,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--model", help=T("指定要测试的模型名（默认取 /v1/models 返回的第一个模型）", "Model name to test (default: the first model from /v1/models)"))
     p.add_argument("--model-id", help=T("标准模型 ID（例如 qwen38-flash-next、qwen38-27b）", "Leaderboard model ID (e.g. qwen38-flash-next, qwen38-27b)"))
     p.add_argument("--quant", help=T("量化版本（例如 'GSQ-RCO IQ3_S'、'Q4_K_M'、'FP8'）", "Quantization (e.g. 'GSQ-RCO IQ3_S', 'Q4_K_M', 'FP8')"))
-    p.add_argument("--engine", help=T("推理引擎（strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon / ninfer / seppia / halocline / xolotl / qwen4_fast）", "Inference engine (strata / basalt / llamacpp / vllm / sglang / mlx / splash / radiance / maya / avalon / ninfer / seppia / halocline / xolotl / qwen4_fast)"))
+    engines = " / ".join(_KNOWN_ENGINES)
+    p.add_argument("--engine", help=T(f"推理引擎（{engines}）", f"Inference engine ({engines})"))
     p.add_argument("--engine-version", help=T("推理引擎版本号（例如 0.2.15）", "Engine version (e.g. 0.2.15)"))
     p.add_argument("--backend", help=T("计算后端（cuda / rocm / vulkan / metal）", "Compute backend (cuda / rocm / vulkan / metal)"))
     p.add_argument("--kv-cache", help=T("KV Cache 精度（f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4）", "KV cache precision (f16 / bf16 / fp8 / int8 / q8_0 / q4_0 / int4)"))
@@ -4933,24 +5058,8 @@ def _ask(prompt_text: str, default: str = "") -> str:
     return ans if ans else default
 
 
-# 识别不到量化时给用户选的常见量化，按引擎分组：终端编号列表和网页下拉共用。不在表里的仍可手动输入
-_GGUF_QUANT_CHOICES = ("Q4_K_M", "UD-Q4_K_XL", "IQ4_XS", "Q5_K_M", "Q6_K", "Q8_0", "UD-IQ3_XXS", "UD-Q2_K_XL", "F16")
-_GSQ_QUANT_CHOICES = ("GSQ-RCO IQ3_S", "GSQ-RCO IQ3_XXS", "GSQ-RCO IQ2_XS", "GSQ-RCO Q2_0")
-_SAFETENSORS_QUANT_CHOICES = ("FP8", "NVFP4", "MXFP4", "AWQ", "GPTQ", "NF4", "INT8", "BF16")
-_MLX_QUANT_CHOICES = ("4bit", "5bit", "6bit", "8bit", "BF16")
-_QUANT_CHOICES = {
-    "strata": _GSQ_QUANT_CHOICES,
-    "basalt": _GSQ_QUANT_CHOICES,
-    "xolotl": _GSQ_QUANT_CHOICES,
-    "llamacpp": _GGUF_QUANT_CHOICES,
-    "vllm": _SAFETENSORS_QUANT_CHOICES,
-    "sglang": _SAFETENSORS_QUANT_CHOICES,
-    "mlx": _MLX_QUANT_CHOICES,
-    "avalon": ("IQ3_KS", "IQ4_K"),
-    "radiance": ("IQ4R-V4", "IQ4R-S-V4", "IQ6R-L", "IQ8R", "W4NL64-I8", "EXL3-V3"),
-    "maya": ("Maya-XS", "Maya-S24", "Maya-M", "Maya-L"),
-    "qwen4_fast": ("IQ3_XXS", "UD-IQ4_XS", "NVFP4"),
-}
+# 识别不到量化时给用户选的常见量化见 ENGINES 表的 quants；终端编号列表和网页下拉共用。不在表里的仍可手动输入
+_QUANT_CHOICES = {e["id"]: e["quants"] for e in ENGINES if e.get("quants")}
 # 引擎未知，或没有把握它用哪些量化
 _COMMON_QUANT_CHOICES = ("Q4_K_M", "UD-Q4_K_XL", "Q6_K", "Q8_0", "GSQ-RCO IQ3_S", "GSQ-RCO IQ3_XXS", "4bit", "8bit", "FP8",
                          "NVFP4", "AWQ", "BF16")
@@ -6342,6 +6451,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         _detected_from(args)["mtp"] = "timings"
         print(T("▸ 推理服务返回了草稿统计，已自动记为「开启投机解码」。",
                 "▸ The server returned draft stats, so speculative decoding is recorded as on."), file=sys.stderr)
+    mtp_hint = llamacpp_mtp_hint(probe_server(endpoint, model_name, api_key=args.api_key).get("runtime"),
+                                 args.model_id or map_model_id(model_name), saw_drafts, args.mtp)
+    if mtp_hint:
+        print(_c(mtp_hint, "36"), file=sys.stderr)
     if args.mtp is None and (args.engine or "").lower() in MTP_SENSITIVE_ENGINES:
         print(
             _c(T(f"! {args.engine} 的投机解码开关对成绩影响很大，但本次未能确认是否开启；"

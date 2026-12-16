@@ -14,6 +14,7 @@ import threading
 import urllib.error
 import urllib.parse
 import webbrowser
+from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -65,15 +66,6 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("正在识别本机硬件...", "Detecting local hardware..."),
     ("推理引擎（选填）", "Inference engine (optional)"),
     ("不确定 / 跳过", "Not sure / skip"),
-    ("Basalt（Strata 的 50 系分叉）", "Basalt (Strata fork for RTX 50)"),
-    ("Splash（Apple 芯片）", "Splash (Apple silicon)"),
-    ("Radiance（AMD 显卡）", "Radiance (AMD GPUs)"),
-    ("Avalon（llama.cpp 分叉，MoE 专家放内存）", "Avalon (llama.cpp fork, MoE experts in RAM)"),
-    ("NInfer（NVIDIA 显卡）", "NInfer (NVIDIA GPUs)"),
-    ("Seppia（NVIDIA 显卡）", "Seppia (NVIDIA GPUs)"),
-    ("Halocline（RTX 40 系）", "Halocline (RTX 40 series)"),
-    ("Xolotl（Strata 分叉）", "Xolotl (Strata fork)"),
-    ("qwen4_fast（Qwen4-35B-A3B 专用）", "qwen4_fast (Qwen4-35B-A3B only)"),
     ("KV Cache 精度（选填，长上下文关键参数）", "KV cache precision (optional, key for long contexts)"),
     ("F16 / FP16（默认不量化）", "F16 / FP16 (default, not quantized)"),
     ("内存规格（系统无法自动读取，选填）", "Memory (cannot be auto-detected, optional)"),
@@ -211,13 +203,20 @@ def _to_english(html: str) -> str:
     return html
 
 
-def render_page(token: str, default_submit_url: str, lang: str = "zh", defaults: Optional[Dict[str, Any]] = None) -> str:
+def render_page(token: str, default_submit_url: str, lang: str = "zh", defaults: Optional[Dict[str, Any]] = None,
+                engines: Optional[List[Dict[str, Any]]] = None) -> str:
+    """engines: speedtest.engine_options(), the dropdown's engine list (kept in one table in speedtest.py)."""
     html = _render_html(token, default_submit_url, defaults)
     if lang == "en":
         html = _to_english(html)
         switch = '<a class="lang-switch" href="/?lang=zh">简体中文</a>'
     else:
         switch = '<a class="lang-switch" href="/?lang=en">English</a>'
+    engines = engines or []
+    label = "en" if lang == "en" else "zh"
+    options = "\n          ".join(f'<option value="{html_escape(e["id"])}">{html_escape(e[label])}</option>' for e in engines)
+    mtp_js = json.dumps([e["id"] for e in engines if e.get("mtp")]).replace("<", "\\u003c")
+    html = html.replace("<!--ENGINE_OPTIONS-->", options, 1).replace("__MTP_ENGINES__", mtp_js, 1)
     return html.replace("<!--LANG_SWITCH-->", switch, 1)
 
 
@@ -499,21 +498,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         <label for="engine-select">推理引擎（选填）</label>
         <select id="engine-select">
           <option value="">不确定 / 跳过</option>
-          <option value="strata">Strata</option>
-          <option value="basalt">Basalt（Strata 的 50 系分叉）</option>
-          <option value="llamacpp">llama.cpp / Ollama / LM Studio</option>
-          <option value="vllm">vLLM</option>
-          <option value="sglang">SGLang</option>
-          <option value="mlx">MLX / oMLX / mlx-serve</option>
-          <option value="splash">Splash（Apple 芯片）</option>
-          <option value="radiance">Radiance（AMD 显卡）</option>
-          <option value="maya">Project Maya</option>
-          <option value="avalon">Avalon（llama.cpp 分叉，MoE 专家放内存）</option>
-          <option value="ninfer">NInfer（NVIDIA 显卡）</option>
-          <option value="seppia">Seppia（NVIDIA 显卡）</option>
-          <option value="halocline">Halocline（RTX 40 系）</option>
-          <option value="xolotl">Xolotl（Strata 分叉）</option>
-          <option value="qwen4_fast">qwen4_fast（Qwen4-35B-A3B 专用）</option>
+          <!--ENGINE_OPTIONS-->
         </select>
       </div>
       <div>
@@ -630,6 +615,8 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
 <script>
 const TOKEN = {json.dumps(token)};
 const $ = (id) => document.getElementById(id);
+// 投机解码开关对成绩影响很大、必须选开没开的引擎（来自 speedtest.py 的 ENGINES 表）
+const MTP_ENGINES = __MTP_ENGINES__;
 // 启动命令里带的参数（--ctx、--runs、--anonymous 等），作为页面各项的初始值
 const DEFAULTS = Object.assign({{ ctx: '1k,32k,64k,128k,256k', ctx_tiers: [1024, 32768, 65536, 131072, 262144], runs: 3 }}, {defaults_js});
 
@@ -920,7 +907,7 @@ $('btn-run').onclick = async () => {{
     return;
   }}
   const engVal = $('engine-select').value;
-  if (['strata', 'basalt', 'maya', 'avalon', 'ninfer', 'seppia', 'halocline', 'xolotl', 'qwen4_fast'].includes(engVal) && mtpVal === '') {{
+  if (MTP_ENGINES.includes(engVal) && mtpVal === '') {{
     alert(engVal + ' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启');
     return;
   }}
@@ -1385,7 +1372,7 @@ def create_ui_server(
 
     def page_bytes(lang: str) -> bytes:
         if lang not in pages:
-            pages[lang] = render_page(token, submit_url, lang, page_defaults).encode("utf-8")
+            pages[lang] = render_page(token, submit_url, lang, page_defaults, st_module.engine_options()).encode("utf-8")
         return pages[lang]
     lock = threading.Lock()
     job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None}

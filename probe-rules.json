@@ -130,6 +130,42 @@
       "map": "engine_text"
     },
     {
+      "field": "runtime",
+      "only": [
+        "ollama"
+      ],
+      "get": "/api/ps",
+      "key": "models.@model.runner",
+      "equals": "mlx",
+      "value": "ollama-mlx"
+    },
+    {
+      "field": "runtime",
+      "only": [
+        "ollama"
+      ],
+      "post": "/api/show",
+      "body": {
+        "model": "{model}"
+      },
+      "key": "details.runner",
+      "equals": "mlx",
+      "value": "ollama-mlx"
+    },
+    {
+      "field": "runtime",
+      "only": [
+        "ollama"
+      ],
+      "post": "/api/show",
+      "body": {
+        "model": "{model}"
+      },
+      "key": "details.format",
+      "equals": "safetensors",
+      "value": "ollama-mlx"
+    },
+    {
       "field": "engine_version",
       "only": [
         "maya"
@@ -170,7 +206,8 @@
     {
       "field": "engine_version",
       "only": [
-        "ollama"
+        "ollama",
+        "ollama-mlx"
       ],
       "get": "/api/version",
       "key": "version"
@@ -301,7 +338,8 @@
     {
       "field": "quant",
       "only": [
-        "ollama"
+        "ollama",
+        "ollama-mlx"
       ],
       "post": "/api/show",
       "body": {
@@ -439,7 +477,8 @@
     {
       "field": "drafter",
       "only": [
-        "ollama"
+        "ollama",
+        "ollama-mlx"
       ],
       "value": "off"
     },

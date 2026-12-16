@@ -4239,3 +4239,134 @@ class ReviewFixTests(unittest.TestCase):
         opts = serve.call_args[1]["options"]
         self.assertTrue(opts["no_code"] and opts["no_warmup"] and opts["dry_run"])
         self.assertEqual(opts["ignored_flags"], ["--hw-id"])
+
+
+# ---------------------------------------------------------------------------
+# 引擎升级：Ollama 跑 MLX、LM Studio 跑 Splash、Strata 的 GSQ-RCO K 量化、统一引擎表、llama.cpp 的 MTP 提示
+# ---------------------------------------------------------------------------
+class EngineUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        speedtest._LMSTUDIO_RUNTIME_CACHE.clear()
+
+    def _args(self, **kw):
+        import argparse
+        base = dict(api_key=None, engine=None, engine_version=None, kv_cache=None, quant=None, drafter=None, mtp=None)
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def test_ollama_mlx_runner_from_ps(self):
+        # 新版 Ollama：/api/ps 每个已加载模型都报 runner
+        routes = {"GET /api/version": (200, {"version": "0.41.0"}),
+                  "GET /api/ps": (200, {"models": [{"name": "other:latest", "runner": "llamacpp"},
+                                                   {"name": "qwen4:35b-mlx", "model": "qwen4:35b-mlx", "runner": "mlx"}]}),
+                  "POST /api/show": (200, {"details": {"format": "safetensors", "quantization_level": "nvfp4"}})}
+        ep = _serve_routes(self, routes, model="qwen4:35b-mlx")
+        rep = speedtest.probe_server(ep, "qwen4:35b-mlx")
+        self.assertEqual((rep["runtime"], rep["engine"], rep["engine_version"], rep["quant"], rep["drafter"]),
+                         ("ollama-mlx", "mlx", "0.41.0", "nvfp4", "off"))
+
+    def test_ollama_mlx_from_show_format_on_older_versions(self):
+        # 0.19 起的旧版：没有 runner，只能看 details.format；模型还没加载，/api/ps 是空的
+        routes = {"GET /api/version": (200, {"version": "0.19.0"}),
+                  "GET /api/ps": (200, {"models": []}),
+                  "POST /api/show": (200, {"details": {"format": "safetensors", "quantization_level": "int4"}})}
+        ep = _serve_routes(self, routes, model="qwen3.5:35b-a3b-coding-nvfp4")
+        rep = speedtest.probe_server(ep, "qwen3.5:35b-a3b-coding-nvfp4")
+        self.assertEqual((rep["runtime"], rep["engine"]), ("ollama-mlx", "mlx"))
+
+    def test_ollama_gguf_stays_llamacpp(self):
+        routes = {"GET /api/version": (200, {"version": "0.41.0"}),
+                  "GET /api/ps": (200, {"models": [{"name": "qwen3:8b", "runner": "llamacpp"}]}),
+                  "POST /api/show": (200, {"details": {"format": "gguf", "runner": "llamacpp",
+                                                       "quantization_level": "Q4_K_M"}})}
+        ep = _serve_routes(self, routes, model="qwen3:8b")
+        rep = speedtest.probe_server(ep, "qwen3:8b")
+        self.assertEqual((rep["runtime"], rep["engine"], rep["quant"]), ("ollama", "llamacpp", "Q4_K_M"))
+
+    def _lmstudio(self, runtime_name, runtime_version="1.7.6", compat="mlx"):
+        routes = {"GET /api/v0/models": (200, {"data": [{"id": "qwen3.8-27b", "compatibility_type": compat,
+                                                          "quantization": "4bit"}]}),
+                  "POST /api/v0/chat/completions": (200, {
+                      "choices": [{"message": {"content": "h"}}],
+                      "runtime": {"name": runtime_name, "version": runtime_version, "supported_formats": [compat]}})}
+        return _serve_routes(self, routes, model="qwen3.8-27b")
+
+    def test_lmstudio_splash_runtime(self):
+        ep = self._lmstudio("splash-mac-arm64-apple-metal")
+        args = self._args()
+        speedtest.apply_self_report(args, ep, "qwen3.8-27b")
+        self.assertEqual((args.engine, args.engine_version, args.quant), ("splash", "1.7.6", "4bit"))
+        self.assertEqual(speedtest.build_detected_from(args)["engine"], "server")
+
+    def test_lmstudio_llamacpp_runtime_keeps_no_pack_version(self):
+        ep = self._lmstudio("llama.cpp-mac-arm64-apple-metal-advsimd", "2.86.0", compat="gguf")
+        args = self._args()
+        speedtest.apply_self_report(args, ep, "qwen3.8-27b")
+        self.assertEqual(args.engine, "llamacpp")
+        self.assertIsNone(args.engine_version)   # LM Studio 的运行时包版本不是 llama.cpp 的版本
+
+    def test_lmstudio_mlx_runtime_and_user_engine_wins(self):
+        ep = self._lmstudio("mlx-llm-mac-arm64-apple-metal-advsimd", "1.5.0")
+        args = self._args()
+        speedtest.apply_self_report(args, ep, "qwen3.8-27b")
+        self.assertEqual((args.engine, args.engine_version), ("mlx", None))
+        args = self._args(engine="llamacpp")
+        speedtest.apply_self_report(args, ep, "qwen3.8-27b")
+        self.assertEqual(args.engine, "llamacpp")
+
+    def test_lmstudio_unknown_runtime_keeps_list_based_guess(self):
+        ep = self._lmstudio("something-new-mac-arm64")
+        args = self._args()
+        speedtest.apply_self_report(args, ep, "qwen3.8-27b")
+        self.assertEqual(args.engine, "mlx")
+
+    def test_strata_gsq_k_quants(self):
+        self.assertEqual(speedtest.infer_quant("Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS.gguf"), "GSQ-RCO Q3_K_XXS")
+        self.assertEqual(speedtest.infer_quant("Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-00001-of-00002.gguf"), "GSQ-RCO Q4_K_S")
+        self.assertEqual(speedtest.infer_quant("Q3_K_XXS"), "Q3_K_XXS")
+        self.assertEqual(speedtest.infer_quant("UD-Q3_K_XL"), "UD-Q3_K_XL")
+        self.assertEqual(speedtest.strata_gsq_default("Q3_K_XXS", "strata"), "GSQ-RCO Q3_K_XXS")
+        self.assertEqual(speedtest.strata_gsq_default("Q4_K_S", "strata"), "Q4_K_S")   # 普通 GGUF 也有
+        self.assertIn("GSQ-RCO Q3_K_XL", speedtest.quant_choices("strata"))
+
+    def test_engine_table_feeds_every_list(self):
+        ids = [e["id"] for e in speedtest.ENGINES]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(speedtest._KNOWN_ENGINES, tuple(ids))
+        self.assertEqual(set(speedtest.MTP_SENSITIVE_ENGINES),
+                         {"strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast"})
+        for e in speedtest.ENGINES:
+            self.assertTrue(e["zh"] and e["en"], e["id"])
+            self.assertFalse(self.CJK.search(e["en"]), e["id"])
+        for runtime, eng in speedtest._RUNTIME_TO_ENGINE.items():
+            self.assertIn(eng, speedtest._KNOWN_ENGINES, runtime)
+
+    CJK = __import__("re").compile("[\u4e00-\u9fff]")
+
+    def test_web_page_engine_dropdown_comes_from_table(self):
+        import ui
+        engines = speedtest.engine_options()
+        zh = ui.render_page("tok", "https://example.invalid/submit", "zh", None, engines)
+        en = ui.render_page("tok", "https://example.invalid/submit", "en", None, engines)
+        for e in speedtest.ENGINES:
+            self.assertIn(f'<option value="{e["id"]}">', zh)
+            self.assertIn(f'<option value="{e["id"]}">', en)
+        self.assertIn("Basalt（Strata 的 50 系分叉）", zh)
+        self.assertIn("Basalt (Strata fork for RTX 50)", en)
+        self.assertIn('const MTP_ENGINES = ["strata", "basalt"', zh)
+        self.assertNotIn("__MTP_ENGINES__", zh)
+        self.assertNotIn("ENGINE_OPTIONS", en)
+
+    def test_llamacpp_mtp_hint(self):
+        hint = speedtest.llamacpp_mtp_hint
+        self.assertIn("--spec-type draft-mtp", hint("llamacpp", "qwen4-35b-a3b", None, None))
+        self.assertIsNone(hint("llamacpp", "qwen4-35b-a3b", True, None))      # 已经有草稿统计
+        self.assertIsNone(hint("llamacpp", "qwen4-35b-a3b", None, "false"))   # 用户说了没开
+        self.assertIsNone(hint("ollama", "qwen4-35b-a3b", None, None))        # Ollama 没有这个开关
+        self.assertIsNone(hint("llamacpp", "qwen38-27b", None, None))
+        self.assertIsNone(hint(None, "qwen4-35b-a3b", None, None))
+
+    def test_jan_and_atomic_chat_port(self):
+        self.assertIn("http://127.0.0.1:1337/v1", speedtest.COMMON_ENDPOINTS)
+        self.assertIn(1337, speedtest.COMMON_PORTS)
+        self.assertEqual(speedtest.infer_engine_from_text("Atomic Chat"), "llamacpp")
