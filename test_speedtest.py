@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 # 测试不访问天梯图服务器，只用内置的识别规则
@@ -1511,6 +1511,133 @@ class FlushPendingInputTests(unittest.TestCase):
             self.assertEqual(speedtest.flush_pending_input(), 0)
 
 
+class TokenizerCalibrationTests(unittest.TestCase):
+    """Chars per token is measured once before the first tier, and every run of a tier gets the same input length."""
+
+    REAL_CPT = 4.4
+
+    def _fake_completion(self, seen: List[str], reported: bool = True):
+        def fake(endpoint, model, prompt, gen, **kw):
+            seen.append(prompt)
+            n = round(len(prompt) / self.REAL_CPT)
+            return {"prompt_tokens": n, "prompt_tokens_reported": n if reported else None, "gen_tokens": gen,
+                    "tg_tps": 50.0, "pp_tps": 1000.0, "sse_tg_tps": 50.0, "ttft_ms": 100.0, "source": "timings"}
+        return fake
+
+    def test_calibration_measures_the_servers_ratio(self):
+        seen: List[str] = []
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake_completion(seen)):
+            cpt = speedtest.calibrate_chars_per_token("http://127.0.0.1:1/v1", "m")
+        self.assertAlmostEqual(cpt, self.REAL_CPT, places=2)
+        self.assertEqual(len(seen), 1)
+
+    def test_calibration_gives_up_without_a_reported_count(self):
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake_completion([], reported=False)):
+            self.assertIsNone(speedtest.calibrate_chars_per_token("http://127.0.0.1:1/v1", "m"))
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=RuntimeError("boom")):
+            self.assertIsNone(speedtest.calibrate_chars_per_token("http://127.0.0.1:1/v1", "m"))
+
+    def test_calibration_fits_a_small_context_limit(self):
+        seen: List[str] = []
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake_completion(seen)):
+            speedtest.calibrate_chars_per_token("http://127.0.0.1:1/v1", "m", ctx_limit=1024)
+        self.assertLessEqual(len(seen[0]) / self.REAL_CPT, 1024 - 200)
+        with mock.patch.object(speedtest, "run_single_completion") as rsc:
+            self.assertIsNone(speedtest.calibrate_chars_per_token("http://127.0.0.1:1/v1", "m", ctx_limit=400))
+        rsc.assert_not_called()
+
+    def test_every_run_of_a_tier_has_the_same_input_length(self):
+        seen: List[str] = []
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake_completion(seen)):
+            res, cpt = speedtest.benchmark_context("http://127.0.0.1:1/v1", "m", 4096, 64, 3,
+                                                   chars_per_token=self.REAL_CPT, log=lambda m, c=None: None)
+        self.assertEqual(len({len(p) for p in seen}), 1)
+        self.assertAlmostEqual(res["ctx_prompt"], 4096, delta=30)
+        self.assertAlmostEqual(cpt, self.REAL_CPT, places=2)
+
+    def test_calibration_sample_skips_the_corpus_opening(self):
+        seen: List[str] = []
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake_completion(seen)):
+            speedtest.calibrate_chars_per_token("http://127.0.0.1:1/v1", "m")
+        opening = speedtest.load_corpus()[:200]
+        self.assertNotIn(opening, seen[0])
+
+    def _tier_cpts(self, calibration):
+        used: List[float] = []
+
+        def fake_bc(endpoint, model, target, gen, runs, **kw):
+            used.append(kw["chars_per_token"])
+            return {"ctx_prompt": target, "pp_tps": 3000.0, "tg_tps": 50.0, "gen_tokens": gen}, 4.6
+
+        with mock.patch.object(speedtest, "benchmark_context", side_effect=fake_bc), \
+                mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=calibration), \
+                mock.patch.object(speedtest, "server_busy", return_value=False), \
+                mock.patch.object(speedtest, "probe_server", return_value={}):
+            speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 16384, 32768], 64, 2, warmup=False,
+                                          log=lambda m, c=None: None, code=False)
+        return used
+
+    def test_calibrated_ratio_is_used_for_every_tier(self):
+        # 上一档的实测比例不再带进下一档：短档位语料开头的比例偏高，会把长档位截长
+        self.assertEqual(self._tier_cpts(4.01), [4.01, 4.01, 4.01])
+
+    def test_a_tier_trimmed_to_the_context_limit_gets_a_safety_margin(self):
+        used: List[float] = []
+
+        def fake_bc(endpoint, model, target, gen, runs, **kw):
+            used.append(kw["chars_per_token"])
+            return {"ctx_prompt": target, "pp_tps": 3000.0, "tg_tps": 50.0, "gen_tokens": gen}, 4.6
+
+        with mock.patch.object(speedtest, "benchmark_context", side_effect=fake_bc), \
+                mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=4.0), \
+                mock.patch.object(speedtest, "server_busy", return_value=False), \
+                mock.patch.object(speedtest, "probe_server", return_value={}):
+            speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 262144], 64, 2, warmup=False,
+                                          ctx_limit=262144, log=lambda m, c=None: None, code=False)
+        self.assertEqual(used, [4.0, 4.0 * speedtest.NEAR_LIMIT_SAFETY])
+
+    def test_remeasure_uses_the_same_input_as_the_first_measurement(self):
+        # 群友实测：旧版 64k 首测按 32k 档的比例截出 65,364 token，复测按 256k 档的比例截出 65,579，
+        # 正好跨过引擎 4096 一块的前缀缓存边界，生成速度虚高 58.9%，又被当成「更好的成绩」采用
+        cpts: List[Tuple[int, float]] = []
+
+        def fake_bc(endpoint, model, target, gen, runs, **kw):
+            cpts.append((target, kw["chars_per_token"]))
+            tg = {1024: 120.0, 65536: 80.0, 131072: 95.0}[target]
+            return {"ctx_prompt": target, "pp_tps": 3000.0, "tg_tps": tg, "gen_tokens": gen}, 3.7 + len(cpts) * 0.1
+
+        for calibration in (4.01, None):
+            cpts.clear()
+            with mock.patch.object(speedtest, "benchmark_context", side_effect=fake_bc), \
+                    mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=calibration), \
+                    mock.patch.object(speedtest, "server_busy", return_value=False), \
+                    mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None), \
+                    mock.patch.object(speedtest, "probe_server", return_value={}):
+                speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 65536, 131072], 64, 3,
+                                              warmup=False, ctx_limit=300000, log=lambda m, c=None: None, code=False)
+            at64 = [c for tgt, c in cpts if tgt == 65536]
+            self.assertEqual(len(at64), 2)  # 首测 + 复测
+            self.assertEqual(at64[0], at64[1])
+
+    def test_without_calibration_tiers_fall_back_to_the_previous_tiers_ratio(self):
+        self.assertEqual(self._tier_cpts(None), [speedtest.DEFAULT_CHARS_PER_TOKEN, 4.6, 4.6])
+
+    def test_tier_input_does_not_depend_on_which_tiers_ran_before(self):
+        def lengths(ctxs):
+            seen: List[str] = []
+            with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake_completion(seen)), \
+                    mock.patch.object(speedtest, "server_busy", return_value=False), \
+                    mock.patch.object(speedtest, "probe_server", return_value={}):
+                res = speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", ctxs, 64, 2, warmup=False,
+                                                    log=lambda m, c=None: None, code=False)
+            return [r["ctx_prompt"] for r in res]
+
+        alone = lengths([16384])
+        after = lengths([1024, 16384])
+        self.assertAlmostEqual(alone[0], 16384, delta=60)
+        self.assertAlmostEqual(alone[0], after[1], delta=60)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1812,7 +1939,7 @@ class TierRunnerTests(unittest.TestCase):
                 "http://127.0.0.1:1/v1", "m", [1024, 32768, 65536, 131072], 256, 3,
                 warmup=True, log=lambda m, c=None: lines.append(m),
              code=False)
-        self.assertEqual(warm.call_count, 1)
+        self.assertEqual(warm.call_count, 2)  # 预热 + 分词比例校准
         self.assertEqual([r["ctx_prompt"] for r in res], [1024, 32768])
         self.assertEqual(len(calls), 3)  # stops after the 64k failure
         self.assertGreater(calls[2]["timeout"], 600.0)  # 64k timeout scaled from the 32k prefill speed

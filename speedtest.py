@@ -1124,7 +1124,7 @@ CORPUS_MIRRORS = (
     "https://fastly.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
     "https://gcore.jsdelivr.net/gh/oktothemoon/llm-speedtest@main",
 )
-# 这份语料大约每 token 4 个字符；首轮之后按服务端返回的 token 数校准
+# 这份语料大约每 token 4 个字符；测速前先发一次小请求，按服务端返回的 token 数校准（见 calibrate_chars_per_token）
 DEFAULT_CHARS_PER_TOKEN = 4.0
 _CORPUS_CACHE: Optional[str] = None
 
@@ -3840,7 +3840,52 @@ def show_prompt_change_notice(emit: Callable[..., None]) -> None:
         pass  # 写不了就下次再提示一遍，不影响测速
 
 
-def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = DEFAULT_CHARS_PER_TOKEN) -> str:
+def measured_chars_per_token(prompt: str, result: Dict[str, Any]) -> Optional[float]:
+    """Chars per token of a text-tier prompt, from the input token count the server reported; None if unusable."""
+    n = int(result.get("prompt_tokens_reported") or 0)
+    if n < 200:
+        return None
+    cpt = len(prompt) / float(n)
+    return cpt if 3.0 <= cpt <= 8.0 else None
+
+
+CALIBRATION_TOKENS = 2048
+# 校准样本从语料中段取：开头几千字是书名、目录和短行，每 token 的字符数明显偏高（Qwen 分词器实测前 2k token
+# 约 4.11，8k 以后各档都在 4.00 上下、整本 4.01），拿开头校准会让长档位多截 3–4%，贴着上下文上限的档位会撑爆
+CALIBRATION_OFFSET = 262144
+# 2k token 的样本本身就有 ±2–3% 的随机偏差（换位置取、分段取都一样），按它截出的长档位可能比目标长几个百分点。
+# 平常无妨（上传的是实测 token 数），但被上下文上限截短的档位只留了生成长度 +128 的余量，长一点就超上限，
+# 所以这种档位按校准比例再少截 4%
+NEAR_LIMIT_SAFETY = 0.96
+
+
+def calibrate_chars_per_token(
+    endpoint: str,
+    model_name: str,
+    api_key: Optional[str] = None,
+    ctx_limit: Optional[int] = None,
+) -> Optional[float]:
+    """Measure this model's chars per token on the corpus before the first tier, with one short request.
+
+    Every text tier is then cut with this one ratio, so a tier's input length depends only on the model's
+    tokenizer: not on which run it is, nor on which tiers ran before it."""
+    target = CALIBRATION_TOKENS
+    if ctx_limit and ctx_limit > 0:
+        target = min(target, ctx_limit - 256)
+    if target < 256:
+        return None
+    prompt = build_prompt(target, "calibrate", corpus_offset=CALIBRATION_OFFSET)
+    try:
+        r = run_single_completion(endpoint, model_name, prompt, 8, api_key=api_key, timeout=timeout_for_ctx(target))
+    except KeyboardInterrupt:
+        raise
+    except Exception:
+        return None
+    return measured_chars_per_token(prompt, r)
+
+
+def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
+                 corpus_offset: int = 0) -> str:
     # Unique nonce at the beginning prevents KV prefix-cache reuse between runs.
     header = f"[Bench run {nonce}] Read the excerpt below and then answer the question after it.\n\n"
     question = (
@@ -3852,6 +3897,9 @@ def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = DEFAUL
     if target_chars <= 0:
         return header + question.lstrip()
     corpus = load_corpus()
+    if corpus_offset:
+        off = corpus_offset % len(corpus)
+        corpus = corpus[off:] + corpus[:off]
     # 超过语料长度（超长档位或分词器的 token 偏长）时从头接着用
     body = (corpus * (target_chars // len(corpus) + 1))[:target_chars]
     return header + body + question
@@ -3997,6 +4045,8 @@ def _run_ollama_native_completion(
         "ttft_ms": round(ttft_s * 1000.0, 1),
         "source": source,
         "tokens_estimated": eval_n <= 0,
+        # 服务端报的输入 token 数；没报（上面是按 4 字符估的）时为 None，不能拿来校准分词比例
+        "prompt_tokens_reported": prompt_n or None,
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
         "think_chars": think_chars,
         "content_head": "".join(content_parts)[:8000],
@@ -4171,6 +4221,8 @@ def run_single_completion(
         "ttft_ms": round(ttft_s * 1000.0, 1),
         "source": source,
         "tokens_estimated": tokens_estimated and source != "timings",
+        # 服务端报的输入 token 总数，校准分词比例用。优先 usage：llama.cpp 的 timings.prompt_n 不含命中缓存的那几个 token
+        "prompt_tokens_reported": int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0) or None,
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
         "think_chars": think_chars,
         "content_head": "".join(content_parts)[:8000],
@@ -4521,7 +4573,9 @@ def benchmark_context(
     tier_runs = max(1, runs) if is_code else effective_runs_for_ctx(ctx_prompt, runs)
     req_timeout = timeout or timeout_for_ctx(ctx_prompt)
     ctx_lbl = tier_label or (T("代码", "code") if is_code else format_ctx_label(ctx_prompt))
+    # 同一档的几轮用同一个分词比例，输入长度完全一样；测完这一档再按实测更新，交给下一档
     cpt = chars_per_token
+    measured_cpts: List[float] = []
     if is_code:
         emit(T(
             f"\n>> 开始测速 [代码]（固定编程题，关闭思考，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮；"
@@ -4535,7 +4589,8 @@ def benchmark_context(
             f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
         ), "1;36")
     for i in range(tier_runs):
-        nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000}"
+        # 定长 nonce：各轮题目只差这几个数字，字符数不变
+        nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000:05d}"
         prompt = build_code_prompt(nonce) if is_code else build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
         slow_hint = T("（长上下文读题较慢，请耐心等待）", " (long contexts take a while to read, please wait)") if ctx_prompt >= 16384 else ""
         spin = _Spinner(T(f"第 {i + 1}/{tier_runs} 轮测速中{slow_hint}", f"Run {i + 1}/{tier_runs} in progress{slow_hint}"), enabled=log is None)
@@ -4547,10 +4602,10 @@ def benchmark_context(
                 ttft_overhead_s=ttft_overhead_s, no_think=is_code,
             )
         samples.append(r)
-        if r["prompt_tokens"] >= 200 and not is_code:
-            measured_cpt = len(prompt) / float(r["prompt_tokens"])
-            if 3.0 <= measured_cpt <= 8.0:
-                cpt = measured_cpt
+        if not is_code:
+            measured = measured_chars_per_token(prompt, r)
+            if measured:
+                measured_cpts.append(measured)
         src_lbl = source_label(r["source"])
         tg_txt = _c(str(r['tg_tps']), '1;33') if log is None else r['tg_tps']
         emit(
@@ -4566,6 +4621,8 @@ def benchmark_context(
 
     for w in tier_quality_warnings(samples, gen_tokens):
         emit(f"   ! {w}", "33")
+    if measured_cpts:
+        cpt = statistics.median(measured_cpts)
 
     res = {
         "ctx_prompt": int(round(statistics.median(s["prompt_tokens"] for s in samples))),
@@ -4712,8 +4769,17 @@ def run_benchmark_tiers(
             ))
 
     results: List[Dict[str, Any]] = []
-    done: List[Tuple[str, int, float]] = []  # (档位标签, 实际输入目标, 超时)，与 results 一一对应，供异常重测使用
-    cpt = DEFAULT_CHARS_PER_TOKEN
+    done: List[Tuple[str, int, float, float]] = []  # (档位标签, 实际输入目标, 超时, 分词比例)，与 results 一一对应，供异常重测使用
+    with _Spinner(T("正在校准分词比例", "Calibrating the tokenizer ratio"), enabled=log is None):
+        cpt = calibrate_chars_per_token(endpoint, model_name, api_key=api_key, ctx_limit=ctx_limit)
+    calibrated = cpt is not None
+    if cpt:
+        emit(T(f"▸ 分词比例：每 token 约 {cpt:.2f} 个字符，各档输入按此截取。",
+               f"▸ Tokenizer ratio: about {cpt:.2f} chars per token; tier inputs are cut to match."))
+    else:
+        cpt = DEFAULT_CHARS_PER_TOKEN
+        emit(T("▸ 服务端没有报输入 token 数，分词比例按每 token 4 个字符估算。",
+               "▸ The server reports no input token count; assuming 4 chars per token."), "33")
     for c in ctx_list:
         lbl = format_ctx_label(c)
         target = effective_ctx_target(c, gen_tokens, ctx_limit)
@@ -4723,23 +4789,26 @@ def run_benchmark_tiers(
         req_timeout, est = estimate_tier_timeout(target, results[-1] if results else None)
         if est is not None and est >= 120:
             emit(T(f"▸ [{lbl}] 预计每轮约 {est / 60:.0f} 分钟", f"▸ [{lbl}] about {est / 60:.0f} min per run expected"))
+        tier_cpt = cpt * NEAR_LIMIT_SAFETY if calibrated and target < c else cpt
         try:
-            res, cpt = benchmark_context(
+            res, measured_cpt = benchmark_context(
                 endpoint,
                 model_name,
                 target,
                 gen_tokens,
                 runs,
                 api_key=api_key,
-                chars_per_token=cpt,
+                chars_per_token=tier_cpt,
                 tier_label=lbl,
                 log=log,
                 timeout=req_timeout,
                 ttft_overhead_s=overhead,
                 drafter=drafter,
             )
+            if not calibrated:
+                cpt = measured_cpt  # 没能事先校准：退回逐档校准，用这一档的实测比例截下一档
             results.append(res)
-            done.append((lbl, target, req_timeout))
+            done.append((lbl, target, req_timeout, tier_cpt))
         except KeyboardInterrupt:
             raise
         except Exception as e:
@@ -4755,7 +4824,7 @@ def run_benchmark_tiers(
     # （后台任务、降频等）。全部测完后只重测这一档一次，取较好的一次。256k 等最长档只作参照、不重测。
     for i in range(len(results) - 1):
         cur = results[i]
-        lbl, target, req_timeout = done[i]
+        lbl, target, req_timeout, tier_cpt = done[i]
         if target >= REMEASURE_MAX_CTX or not cur.get("tg_tps") or cur.get("timing_invalid"):
             continue
         longer = [(done[j][0], results[j]["tg_tps"]) for j in range(i + 1, len(results))
@@ -4774,7 +4843,7 @@ def run_benchmark_tiers(
         try:
             again, _ = benchmark_context(
                 endpoint, model_name, target, gen_tokens, 1,
-                api_key=api_key, chars_per_token=cpt, tier_label=lbl, log=log,
+                api_key=api_key, chars_per_token=tier_cpt, tier_label=lbl, log=log,
                 timeout=req_timeout, ttft_overhead_s=overhead, drafter=drafter,
             )
         except KeyboardInterrupt:
