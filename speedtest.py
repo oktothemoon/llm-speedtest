@@ -3384,7 +3384,8 @@ def resolve_model_raw(
     """
     raw = strip_local_model_path(model_name)
     pack_mid = detect_basalt_pack_model_id(endpoint, model_name, api_key=api_key)
-    if pack_mid and map_model_id(raw) != pack_mid:
+    # 用户手动指定了别的 model_id 时以用户为准，显示名不能和 model_id 打架
+    if pack_mid and model_id in (None, pack_mid) and map_model_id(raw) != pack_mid:
         label = dict(KNOWN_LEADERBOARD_MODELS)[pack_mid]
         # 名字指向别的模型就整个换掉；只是认不出来的名字留在括号里
         return label if map_model_id(raw) or not raw else f"{label} ({raw})"

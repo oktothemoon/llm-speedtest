@@ -1680,6 +1680,10 @@ class BasaltPackShapeTests(unittest.TestCase):
         self.assertIn("Qwen4-35B-A3B", speedtest.basalt_name_notice(ep, self.DEFAULT))
         self.assertFalse(speedtest.basalt_name_unverified(ep, self.DEFAULT, "basalt"))
 
+    def test_user_model_id_beats_pack(self):
+        ep = self._serve(self._pack())
+        self.assertEqual(speedtest.resolve_model_raw(ep, self.DEFAULT, model_id="qwen38-flash-next"), self.DEFAULT)
+
     def test_real_flash_next_keeps_its_name(self):
         ep = self._serve(self._pack(width=2560))
         self.assertEqual(speedtest.resolve_model_raw(ep, self.DEFAULT + " Q2_0"), self.DEFAULT + " Q2_0")
