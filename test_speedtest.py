@@ -10,6 +10,8 @@ import os
 import sys
 import threading
 import time
+import struct
+import tempfile
 import unittest
 from typing import Any, Dict, List, Tuple
 from unittest import mock
@@ -1636,6 +1638,59 @@ class TokenizerCalibrationTests(unittest.TestCase):
         after = lengths([1024, 16384])
         self.assertAlmostEqual(alone[0], 16384, delta=60)
         self.assertAlmostEqual(alone[0], after[1], delta=60)
+
+
+class BasaltPackShapeTests(unittest.TestCase):
+    """Basalt names every converted qwen4exp pack Qwen3.8-Flash-Next; the pack's own shape tells them apart."""
+    DEFAULT = "Qwen3.8-Flash-Next"
+
+    def _pack(self, width=2048, blocks=40):
+        meta = json.dumps({"gguf_kv": {"general.architecture": "qwen4exp", "qwen4exp.embedding_length": width,
+                                       "qwen4exp.block_count": blocks}}).encode()
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, "Qwen4-Uncensored-Q8.basalt")
+        offset = 64 << 10
+        with open(path, "wb") as f:
+            head = struct.pack("<8sIIQBB6s32s", b"BASALTMF", 3, 1, offset + len(meta), 0, 0, b"", b"")
+            head += struct.pack("<64sQQ32sB15s", b"meta", offset, len(meta), b"", 0, b"")
+            f.write(head.ljust(offset, b"\0") + meta)
+        return path
+
+    def _serve(self, path):
+        speedtest._PROBE_RESULT_CACHE.clear()
+        return _serve_routes(self, {"GET /health": (200, {"service": "basalt"}),
+                                    "GET /props": (200, {"model_alias": self.DEFAULT, "model_path": path})},
+                             model=self.DEFAULT)
+
+    def test_shape_read_from_pack(self):
+        self.assertEqual(speedtest.read_basalt_pack_model_id(self._pack()), "qwen4-35b-a3b")
+        self.assertEqual(speedtest.read_basalt_pack_model_id(self._pack(width=2560)), "qwen38-flash-next")
+        self.assertIsNone(speedtest.read_basalt_pack_model_id(self._pack(width=4096)))
+        self.assertIsNone(speedtest.read_basalt_pack_model_id("/no/such/file.basalt"))
+        path = self._pack()
+        with open(path, "r+b") as f:
+            f.truncate(20)
+        self.assertIsNone(speedtest.read_basalt_pack_model_id(path))
+
+    def test_pack_beats_default_name(self):
+        ep = self._serve(self._pack())
+        self.assertEqual(speedtest.detect_server_model_id(ep, self.DEFAULT), "qwen4-35b-a3b")
+        self.assertEqual(speedtest.resolve_model_raw(ep, self.DEFAULT, model_id="qwen4-35b-a3b"), "Qwen4-35B-A3B")
+        self.assertIn("Qwen4-35B-A3B", speedtest.basalt_name_notice(ep, self.DEFAULT))
+        self.assertFalse(speedtest.basalt_name_unverified(ep, self.DEFAULT, "basalt"))
+
+    def test_real_flash_next_keeps_its_name(self):
+        ep = self._serve(self._pack(width=2560))
+        self.assertEqual(speedtest.resolve_model_raw(ep, self.DEFAULT + " Q2_0"), self.DEFAULT + " Q2_0")
+        self.assertIsNone(speedtest.basalt_name_notice(ep, self.DEFAULT))
+        self.assertFalse(speedtest.basalt_name_unverified(ep, self.DEFAULT, "basalt"))
+
+    def test_unreadable_pack_is_unverified(self):
+        ep = self._serve("/no/such/file.basalt")
+        self.assertTrue(speedtest.basalt_name_unverified(ep, self.DEFAULT, "basalt"))
+        self.assertFalse(speedtest.basalt_name_unverified(ep, self.DEFAULT, "strata"))
+        self.assertEqual(speedtest.resolve_model_raw(ep, self.DEFAULT, model_id="qwen4-35b-a3b"), "Qwen4-35B-A3B")
 
 
 if __name__ == "__main__":

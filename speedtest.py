@@ -23,6 +23,7 @@ import platform
 import re
 import socket
 import statistics
+import struct
 import subprocess
 import sys
 import threading
@@ -34,7 +35,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.74"
+CLIENT_VERSION = "0.3.75"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -3227,9 +3228,77 @@ def _model_path_candidates(value: str) -> List[str]:
     return list(reversed(parts[-4:]))
 
 
+def read_basalt_pack_model_id(path: str) -> Optional[str]:
+    """Leaderboard model id from the shape recorded inside a .basalt file (header + "meta" section only).
+
+    Basalt's converter names any qwen4exp pack "Qwen3.8-Flash-Next" unless told otherwise, Qwen4-35B-A3B
+    included, so the served name cannot tell the two apart; the hidden size can (2560 vs 2048)."""
+    header, entry = struct.Struct("<8sIIQBB6s32s"), struct.Struct("<64sQQ32sB15s")
+    try:
+        if not path.lower().endswith(".basalt") or not os.path.isfile(path):
+            return None
+        with open(path, "rb") as f:
+            magic, version, count = header.unpack(f.read(header.size))[:3]
+            if magic != b"BASALTMF" or version not in (2, 3) or count > 511:
+                return None
+            table = f.read(entry.size * count)
+            for i in range(count):
+                name, offset, size, _sha, part, _pad = entry.unpack_from(table, i * entry.size)
+                if name.rstrip(b"\0") == b"meta" and part == 0 and size <= 32 * 1024 * 1024:
+                    f.seek(offset)
+                    kv = json.loads(f.read(size))["gguf_kv"]
+                    break
+            else:
+                return None
+        if kv.get("general.architecture") != "qwen4exp":
+            return None
+        width = kv.get("qwen4exp.embedding_length")
+        if width == 2560:
+            return "qwen38-flash-next"
+        if width == 2048 and kv.get("qwen4exp.block_count") in (40, 41):
+            return "qwen4-35b-a3b"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error):
+        pass
+    return None
+
+
+def detect_basalt_pack_model_id(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
+    """read_basalt_pack_model_id() of the pack a LOCAL Basalt says it loaded (/props model_path, never uploaded)."""
+    if not endpoint or not is_local_endpoint(endpoint):
+        return None
+    root = re.sub(r"/v1$", "", endpoint.rstrip("/"), flags=re.IGNORECASE)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    # 挂了多个模型时要带上 ?model=，否则拿到的可能是另一个模型的文件
+    for query in (f"?model={urllib.parse.quote(model_name or '', safe='')}", ""):
+        try:
+            props = http_json(f"{root}/props{query}", headers=headers, timeout=1.5)
+        except Exception:
+            continue
+        path = props.get("model_path") if isinstance(props, dict) else None
+        return read_basalt_pack_model_id(path) if isinstance(path, str) else None
+    return None
+
+
+def basalt_name_notice(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
+    """One line when the served name points to another model than the pack's own shape does."""
+    mid = detect_basalt_pack_model_id(endpoint, model_name, api_key=api_key)
+    if not mid or map_model_id(model_name) in (None, mid):
+        return None
+    label = dict(KNOWN_LEADERBOARD_MODELS)[mid]
+    return T(f"! Basalt 报的模型名是「{model_name}」，但模型包里的结构参数是 {label}，按 {label} 记录。",
+             f"! Basalt reports the model as \"{model_name}\", but the pack's own shape is {label}; recording it as {label}.")
+
+
+def basalt_name_unverified(endpoint: str, model_name: str, engine: Optional[str], api_key: Optional[str] = None) -> bool:
+    """True when Basalt reports its converter's default name and the pack cannot be read to confirm it."""
+    return ((engine or "").lower() == "basalt" and map_model_id(model_name) == "qwen38-flash-next"
+            and not detect_basalt_pack_model_id(endpoint, model_name, api_key=api_key))
+
+
 def detect_server_model_id(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
     """Best-effort leaderboard model_id detection: checks model_name first, then local /props or /models metadata in memory ONLY."""
-    mid = map_model_id(model_name)
+    # Basalt 模型包里的结构参数比服务报的名字可靠
+    mid = detect_basalt_pack_model_id(endpoint, model_name, api_key=api_key) or map_model_id(model_name)
     if mid:
         return mid
     if endpoint and is_local_endpoint(endpoint):
@@ -3314,6 +3383,13 @@ def resolve_model_raw(
     from local /props or /models metadata; otherwise fall back to '<Label> (<alias>)'.
     """
     raw = strip_local_model_path(model_name)
+    pack_mid = detect_basalt_pack_model_id(endpoint, model_name, api_key=api_key)
+    if pack_mid and map_model_id(raw) != pack_mid:
+        label = dict(KNOWN_LEADERBOARD_MODELS)[pack_mid]
+        # 名字指向别的模型就整个换掉；只是认不出来的名字留在括号里
+        return label if map_model_id(raw) or not raw else f"{label} ({raw})"
+    if model_id == "qwen4-35b-a3b" and map_model_id(raw) == "qwen38-flash-next":
+        return dict(KNOWN_LEADERBOARD_MODELS)[model_id]
     if not raw or map_model_id(raw):
         return raw
 
@@ -5537,6 +5613,16 @@ def run_interactive_wizard(
     apply_self_report(args, endpoint, model_name)
     if not args.model_id:
         args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
+        notice = basalt_name_notice(endpoint, model_name, api_key=args.api_key)
+        if notice:
+            print(_c("\n" + notice, "1;33"), file=sys.stderr)
+        elif basalt_name_unverified(endpoint, model_name, args.engine, api_key=args.api_key):
+            print(_c(T(f"\n! Basalt 转换的模型包默认都叫 Qwen3.8-Flash-Next（Qwen4 也一样），这次读不到模型包来核对。",
+                       "\n! Basalt names converted packs Qwen3.8-Flash-Next by default (Qwen4 too), and the pack "
+                       "could not be read to check."), "1;33"), file=sys.stderr)
+            if _ask(T("  实际测的是 Qwen4-35B-A3B 吗？[y=是 / 回车=不是，就是 Flash-Next]",
+                      "  Is it actually Qwen4-35B-A3B? [y=yes / Enter=no, it is Flash-Next]")).lower() in ("y", "yes", "是"):
+                args.model_id = "qwen4-35b-a3b"
     if not args.model_id:
         print(
             _c(T(f"\n! {unknown_model_reason(model_name)}。麻烦选一下，成绩就能进天梯图了。",
@@ -6470,6 +6556,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         apply_self_report(args, endpoint, model_name)
         if not args.model_id:
             args.model_id = detect_server_model_id(endpoint, model_name, api_key=args.api_key)
+            notice = basalt_name_notice(endpoint, model_name, api_key=args.api_key)
+            if not notice and basalt_name_unverified(endpoint, model_name, args.engine, api_key=args.api_key):
+                notice = T("! Basalt 转换的模型包默认都叫 Qwen3.8-Flash-Next（Qwen4 也一样），这次读不到模型包来核对；"
+                           "如果实际是 Qwen4-35B-A3B，请加 --model-id qwen4-35b-a3b。",
+                           "! Basalt names converted packs Qwen3.8-Flash-Next by default (Qwen4 too), and the pack could "
+                           "not be read to check. If this is Qwen4-35B-A3B, add --model-id qwen4-35b-a3b.")
+            if notice:
+                print(_c("  " + notice, "33"), file=sys.stderr)
         if not args.model_id:
             print(
                 _c(T(f"  ! {unknown_model_reason(model_name)}。想进天梯图的话，可以加 --model-id <模型ID>"
