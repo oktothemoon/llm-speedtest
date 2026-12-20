@@ -4755,6 +4755,36 @@ class TestModeTests(unittest.TestCase):
             self._run(tiers, pp=pp, adaptive=True, pro=pro, confirm=lambda label, *_: asked.append(label) or False)
             self.assertEqual(asked, expected)
 
+    def test_menu_offers_the_web_page_only_with_a_desktop(self):
+        for web, want in ((True, speedtest.OPEN_WEB_UI), (False, "1k,32k,128k")):
+            err = io.StringIO()
+            with mock.patch.object(speedtest, "can_open_web_ui", return_value=web), \
+                    mock.patch("builtins.input", return_value="5"), mock.patch("sys.stderr", err):
+                self.assertEqual(speedtest.choose_test_mode(speedtest.parse_args([])), want)
+            self.assertEqual("网页版" in err.getvalue(), web)
+        for platform_name, env, want in (
+                ("darwin", {}, True), ("win32", {}, True), ("linux", {}, False), ("linux", {"DISPLAY": ":0"}, True),
+                ("linux", {"WAYLAND_DISPLAY": "wayland-0"}, True), ("darwin", {"SSH_CONNECTION": "x"}, False)):
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(speedtest.sys, "platform", platform_name):
+                self.assertEqual(speedtest.can_open_web_ui(), want, (platform_name, env))
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(speedtest.sys, "platform", "darwin"), \
+                mock.patch.object(speedtest.importlib.util, "find_spec", return_value=None):
+            self.assertFalse(speedtest.can_open_web_ui())
+
+    def test_web_page_opens_with_the_connected_service_and_model(self):
+        import ui
+        ep = _serve_routes(self, {}, model="Qwen3.8-27B-Q4_K_M")
+        with mock.patch.object(speedtest, "can_open_web_ui", return_value=True), \
+                mock.patch("builtins.input", return_value="5"), mock.patch("sys.stderr", io.StringIO()), \
+                mock.patch.object(speedtest, "run_benchmark_tiers") as run, \
+                mock.patch.object(ui, "serve_ui", return_value=0) as serve:
+            self.assertEqual(speedtest.main(["--endpoint", ep, "--interactive", "--dry-run"]), 0)
+        run.assert_not_called()
+        opts = serve.call_args.kwargs["options"]
+        self.assertEqual((opts["endpoint"], opts["model"], opts["dry_run"]), (ep, "Qwen3.8-27B-Q4_K_M", True))
+        self.assertNotIn("quant", opts)
+        self.assertNotIn("ctx", opts)
+
     def test_code_runs_before_long_tiers_and_is_reported_last(self):
         calls, res = self._run(self.STD)
         self.assertEqual(calls, [1024, "code", 32768, 131072])

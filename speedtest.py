@@ -12,6 +12,7 @@ payload, and optionally uploads it to https://itbanana.com/api/llm-speedtest/sub
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import concurrent.futures
 import csv
 import datetime
@@ -35,7 +36,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.80"
+CLIENT_VERSION = "0.3.81"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5889,8 +5890,21 @@ def ask_leaderboard_model() -> Optional[str]:
     return None
 
 
+OPEN_WEB_UI = "ui"  # choose_test_mode / run_interactive_wizard 返回它表示改用网页版
+
+
+def can_open_web_ui() -> bool:
+    """False over SSH, on Linux without a desktop, or when the optional ui.py is missing."""
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    return importlib.util.find_spec("ui") is not None
+
+
 def choose_test_mode(args: argparse.Namespace) -> str:
-    """Pick the preset by number (Enter = standard). Sets args.pro and returns the context tiers."""
+    """Pick the preset by number (Enter = standard). Sets args.pro and returns the context tiers, or OPEN_WEB_UI."""
+    web = can_open_web_ui()
     print(T("\n◆ 选择测试方式：", "\n◆ Choose a test:"), file=sys.stderr)
     for line in (
         T("   1) 标准测速（推荐）  1k、代码、32k、128k", "   1) Standard (recommended)  1k, code, 32k, 128k"),
@@ -5900,7 +5914,12 @@ def choose_test_mode(args: argparse.Namespace) -> str:
           "   4) Pro                     same tiers as standard, more runs, shows variation, about 1.5–2x the time"),
     ):
         print(line, file=sys.stderr)
+    if web:
+        print(T("   5) 打开网页版        在浏览器里点选设置、看进度和成绩",
+                "   5) Web page                pick settings and see progress and results in the browser"), file=sys.stderr)
     pick = _ask_int(T("请输入编号", "Enter a number"), 1)
+    if web and pick == 5:
+        return OPEN_WEB_UI
     args.quick = pick == 2
     args.pro = pick == 4
     return {2: "1k", 3: FULL_CTX_STR}.get(pick, DEFAULT_CTX_STR)
@@ -5966,6 +5985,8 @@ def run_interactive_wizard(
     ctx_str = args.ctx or DEFAULT_CTX_STR
     if not args.ctx and not getattr(args, "pro", False):
         ctx_str = choose_test_mode(args)
+        if ctx_str == OPEN_WEB_UI:
+            return model_name, ctx_str
 
     vram_part = f" {hw['vram_gb']}GB" if hw.get("vram_gb") and str(hw["vram_gb"]) not in str(hw.get("hw_raw", "")) else ""
     ram_part = T(f" + 内存 {hw['ram_gb']}GB", f" + {hw['ram_gb']}GB RAM") if hw.get("ram_gb") else ""
@@ -6885,7 +6906,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     if interactive:
+        typed_args = argparse.Namespace(**vars(args))
         model_name, ctx_str = run_interactive_wizard(args, hw, models, endpoint, detected_ctx_limit=effective_ctx_limit)
+        if ctx_str == OPEN_WEB_UI:
+            ui_mod = _import_ui_module()
+            if ui_mod is None:
+                return 1
+            # 只带上已连上的服务和选好的模型；引擎、量化等由网页自己识别，换模型时才不会沿用旧值
+            typed_args.endpoint, typed_args.model, typed_args.model_id = endpoint, model_name, args.model_id
+            return ui_mod.serve_ui(
+                sys.modules[__name__],
+                submit_url=args.submit_url,
+                stats_url=args.stats_url,
+                port=args.ui_port,
+                options=ui_mod.options_from_args(sys.modules[__name__], typed_args),
+            )
     else:
         model_name = args.model or models[0]
         ctx_str = args.ctx or DEFAULT_CTX_STR
