@@ -122,18 +122,17 @@ Pick a test by number before it starts; no flags to remember:
 
 | Test | What runs | Rough time |
 |---|---|---|
-| **Standard** (recommended, just press Enter) | 1k x3, code x1–2, 32k and 128k x1 | A few minutes on most machines |
+| **Standard** (recommended, just press Enter) | 1k x3, code x1–2, 32k and 128k x1 | Baseline |
 | **Quick** (menu 2 or `--quick`) | Three 1k runs by default and one code run | Skips long contexts for faster tuning |
 | **Full** | Standard plus 64k and 256k | About 3x standard |
 | **Pro** | Same sizes; 1k and code x5, 32k x3, 128k x1, with variation shown | About 1.5–2x standard |
 
-- From 32k onward, you are asked before a tier whose total estimated time exceeds 3 minutes in Standard or 10 minutes in Full and Pro. Press Enter to keep completed results and skip all remaining tiers and retries.
+- From 32k onward, you are asked before a tier that takes a while. Press Enter to keep completed results and skip all remaining tiers and retries.
 - Try `python3 speedtest.py --quick --dry-run` for a local quick test. Add `--no-code` to skip code.
+- Every test has a progress bar. Servers report no progress while reading the prompt, so it only animates then; during generation it estimates progress from streamed output. Only validated results show as complete. Automatic retries have their own rows.
 - If 128k does not fit, 64k is tested instead.
 - In the terminal, Ctrl+C stops early and keeps finished results. Uploading is still your choice.
 - No questions are asked when you choose sizes with `--ctx` or use `--non-interactive`.
-
-Pro mode estimates a new tier using the previous tier’s speeds when available, adding 15% to prefill time plus the time to generate the full output limit. After each run, the ETA uses the mean elapsed time per completed run in this tier. The first tier and code task start estimating after one run.
 
 CV is sample standard deviation divided by the mean, in percent, for TG, PP and TTFT. Lower is steadier. A single sample or zero mean gives —.
 

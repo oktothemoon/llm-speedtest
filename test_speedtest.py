@@ -2019,7 +2019,6 @@ class TierRunnerTests(unittest.TestCase):
         prev = {"ctx_prompt": 131072, "pp_tps": 300, "tg_tps": 50}
         seconds = speedtest.estimate_run_seconds(262144, 256, prev)
         self.assertAlmostEqual(seconds, 262144 / 300 * 1.15 + 256 / 50)
-        self.assertEqual(speedtest.duration_text(seconds * 5), "1h 24m 10s")
         for invalid in (None, {}, dict(prev, pp_tps=0), dict(prev, tg_tps=0), dict(prev, timing_invalid="burst")):
             self.assertIsNone(speedtest.estimate_run_seconds(262144, 256, invalid))
 
@@ -2505,7 +2504,7 @@ class RemeasureTests(unittest.TestCase):
                 mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None):
             speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", [1024, 262144], 256, 1, ctx_limit=300000,
                                           warmup=False, log=lambda m, c=None: lines.append(m), code=False)
-        self.assertTrue(any("预计每轮约" in ln for ln in lines))
+        self.assertFalse(any("预计" in ln or "分钟" in ln for ln in lines))
         self.assertFalse(any("最长等待" in ln for ln in lines))
 
 
@@ -4684,9 +4683,7 @@ class MeasurementQualityTests(unittest.TestCase):
         self.assertEqual(result["cv_pct"]["tg_tps"], 1.83)
         self.assertEqual(result["excluded_runs"], [{"run": 5, "reason": "implausible_tg"}])
         self.assertIn("有效 4/5", speedtest.quality_text(result))
-        self.assertTrue(any("预计还需" in line for line in lines))
-        self.assertIn("24m 00s", speedtest.tier_progress(2, 5, 960))
-        self.assertNotIn("预计还需", speedtest.tier_progress(5, 5, 960))
+        self.assertFalse(any("预计" in line for line in lines))
         self.assertEqual(speedtest.measurement_quality(samples[-2:])["confidence"], "N/A")
         self.assertEqual(speedtest.measurement_quality(samples[-1:])["sample_count"], 0)
 
@@ -4767,11 +4764,17 @@ class TestModeTests(unittest.TestCase):
         asked = []
         for go in (False, True):
             calls, res = self._run(self.STD, pp=300.0, adaptive=True,
-                                   confirm=lambda lbl, s, r: asked.append((lbl, s)) or go)
+                                   confirm=lambda lbl, r: asked.append(lbl) or go)
             self.assertEqual(131072 in res, go)
             self.assertIn("code", res)
-        self.assertEqual([a[0] for a in asked], ["128k", "128k"])
-        self.assertGreater(asked[0][1], 180)
+        self.assertEqual(asked, ["128k", "128k"])
+
+    def test_slow_tier_question_shows_no_time_estimate(self):
+        asked, err = [], io.StringIO()
+        with mock.patch("builtins.input", lambda p="": asked.append(p) or "y"), mock.patch("sys.stderr", err):
+            self.assertTrue(speedtest.confirm_slow_tier("128k", [{"ctx_prompt": 1024, "tg_tps": 50.0}]))
+        self.assertIn("128k", asked[0])
+        self.assertNotRegex(asked[0] + err.getvalue(), "预计|分钟")
 
     def test_fast_machine_or_typed_tiers_are_not_asked(self):
         def never(*_a):
@@ -4816,7 +4819,7 @@ class TestModeTests(unittest.TestCase):
             got = []
 
             def fake(*_a, **kw):
-                got.append((kw["adaptive"], kw["confirm"]("128k", 900, [])))
+                got.append((kw["adaptive"], kw["confirm"]("128k", [])))
                 return [{"ctx_prompt": 1024, "tg_tps": 50}]
 
             with mock.patch.object(speedtest, "run_benchmark_tiers", side_effect=fake), \
@@ -4828,8 +4831,101 @@ class TestModeTests(unittest.TestCase):
                 while time.time() < deadline and status.get("state") not in ("done", "error"):
                     status = call("/api/status")
                     if status["ask"]:
-                        self.assertEqual(status["ask"], {"label": "128k", "minutes": 15})
+                        self.assertEqual(status["ask"], {"label": "128k"})
                         call("/api/answer", {"go": go})
                     time.sleep(0.02)
             self.assertEqual(status["state"], "done", status)
             self.assertEqual(got, [(True, go)])
+
+
+class ProgressTests(unittest.TestCase):
+    def test_bar(self):
+        with mock.patch.dict(os.environ, {"WT_SESSION": "1"}):
+            self.assertEqual(speedtest.progress_bar(0.5, 10), "█" * 5 + "░" * 5)
+            self.assertEqual(speedtest.progress_bar(2, 4), "████")
+            for tick in range(12):
+                bar = speedtest.progress_bar(0.5, 10, tick)
+                self.assertEqual((len(bar), bar[:5], bar.count("▒")), (10, "█████", 3))
+
+    def test_state_follows_runs_and_generated_text(self):
+        seen = []
+        state = speedtest.new_progress(["1k", "32k"])
+
+        def fake(*_a, on_tokens=None, **_k):
+            seen.append((state["run"], state["phase"], state["frac"]))
+            on_tokens(128)
+            seen.append((state["run"], state["phase"], state["frac"]))
+            on_tokens(9999)
+            self.assertLess(state["frac"], state["run"] / state["runs"])
+            return MeasurementQualityTests().sample()
+
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=fake):
+            speedtest.benchmark_context("local", "m", 1024, 256, 2, log=lambda *a: None, progress=state)
+        self.assertEqual(seen, [(1, "read", 0.0), (1, "generate", 0.25), (2, "read", 0.5), (2, "generate", 0.75)])
+        self.assertEqual((state["frac"], state["label"]), (1.0, "1k"))
+        self.assertIn("1/2", speedtest.progress_item(state))
+        line = speedtest._TierBar(state, enabled=False)._line("x", 0, "3s")
+        self.assertIn("[1k]", line)
+        self.assertNotRegex(line, "预计|分钟")
+
+    def test_plan_lists_every_test_in_order(self):
+        std = [1024, 32768, 131072]
+        for kw, plan, done in (
+                ({}, ["1k", "代码", "32k", "128k"], ["1k", "代码", "32k", "128k"]),
+                ({"code": False}, ["1k", "32k", "128k"], ["1k", "32k", "128k"]),
+                ({"adaptive": True, "ctx_limit": 100000}, ["1k", "代码", "32k", "64k"], ["1k", "代码", "32k", "64k"]),
+                ({"adaptive": True, "fail": {131072: RuntimeError("oom")}}, ["1k", "代码", "32k", "64k"],
+                 ["1k", "代码", "32k", "64k"]),
+                ({"adaptive": True, "pp": 300, "confirm": lambda *_: False}, ["1k", "代码", "32k", "128k"],
+                 ["1k", "代码", "32k"])):
+            state = speedtest.new_progress()
+            TestModeTests()._run(std, progress=state, **kw)
+            self.assertEqual((state["plan"], [state["plan"][i] for i in state["done"]]), (plan, done), kw)
+
+    def test_crashed_tier_is_marked_failed(self):
+        oom = RuntimeError("oom")
+        for kw, plan, failed in (
+                ({"fail": {131072: oom}}, ["1k", "代码", "32k", "128k"], [3]),
+                ({"adaptive": True, "fail": {131072: oom, 65536: oom}}, ["1k", "代码", "32k", "64k"], [3]),
+                # 32k 失败后不再测 128k：128k 是「未测」，不是「未通过」
+                ({"fail": {32768: oom}}, ["1k", "代码", "32k", "128k"], [2])):
+            state = speedtest.new_progress()
+            TestModeTests()._run([1024, 32768, 131072], progress=state, **kw)
+            self.assertEqual((state["plan"], state["failed"]), (plan, failed), kw)
+            self.assertEqual(state["done"], list(range(failed[0])))
+        state = speedtest.new_progress()
+        with self.assertRaises(RuntimeError):
+            TestModeTests()._run([1024, 32768], progress=state, fail={1024: oom})
+        self.assertEqual((state["done"], state["failed"]), ([], [0]))
+
+    def test_similar_contexts_have_independent_rows(self):
+        state = speedtest.new_progress()
+        TestModeTests()._run(speedtest.parse_ctx_list("1k,1100"), progress=state)
+        self.assertEqual(state["plan"], ["1024", "代码", "1100"])
+        self.assertEqual(state["done"], [0, 1, 2])
+        self.assertIn("3/3", speedtest.progress_item(state))
+
+    def test_retry_has_own_live_row_and_preserves_original(self):
+        for invalid in (False, True):
+            state = speedtest.new_progress()
+            speeds = iter([30, 50, 12000 if invalid else 40])
+
+            def sample(*args, on_tokens, **kw):
+                on_tokens(128)
+                if state["current"] == 2:
+                    self.assertEqual(state["done"], [0, 1])
+                    self.assertEqual(state["phase"], "generate")
+                    self.assertEqual(state["frac"], 0.5)
+                    self.assertIn("3/3", speedtest.progress_item(state))
+                return MeasurementQualityTests().sample(tg_tps=next(speeds))
+
+            with mock.patch.object(speedtest, "run_single_completion", side_effect=sample), \
+                    mock.patch.object(speedtest, "server_busy", return_value=False), \
+                    mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None), \
+                    mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=4):
+                results = speedtest.run_benchmark_tiers("local", "m", [1024, 32768], 256, 1,
+                    code=False, warmup=False, drafter="test", log=lambda *args: None, progress=state)
+            self.assertEqual(state["plan"], ["1k", "32k", "复测 1k"])
+            self.assertEqual(state["done"], [0, 1] if invalid else [0, 1, 2])
+            self.assertEqual(state["failed"], [2] if invalid else [])
+            self.assertEqual(results[0]["tg_tps"], 30 if invalid else 40)

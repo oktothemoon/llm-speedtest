@@ -46,7 +46,7 @@ KNOWN_CTX_TIERS = [1024, 32768, 65536, 131072, 262144]
 # 默认只测到 128k：64k 夹在 32k 和 128k 之间，256k 一档就占全套约一半时间，都由用户在菜单里选「完整测速」才测
 DEFAULT_CTX_STR = "1k,32k,128k"
 FULL_CTX_STR = "1k,32k,64k,128k,256k"
-# 测试方式菜单选中的长档位，预计超过这么久就先问用户要不要继续
+# 测试方式菜单选中的长档位，内部估算超过这么久就先问用户要不要继续；估算值不准，不显示给用户
 STANDARD_CONFIRM_S = 180.0
 EXTENDED_CONFIRM_S = 600.0
 CLIENT_ID_RE = re.compile(r"^[0-9a-fA-F-]{16,64}$")
@@ -419,6 +419,9 @@ class _Spinner:
         self._thread: Optional[threading.Thread] = None
         self._width = 0
 
+    def _line(self, frame: str, tick: int, elapsed: str) -> str:
+        return f"   {frame} {self.text} · {T('已等待', 'waited')} {elapsed}"
+
     def _run(self) -> None:
         frames = self.FRAMES if (os.name != "nt" or os.environ.get("WT_SESSION")) else self.FRAMES_ASCII
         t0 = time.monotonic()
@@ -426,7 +429,7 @@ class _Spinner:
         while not self._stop.is_set():
             secs = int(time.monotonic() - t0)
             elapsed = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
-            line = f"   {_c(frames[i % len(frames)], '36')} {self.text} · {T('已等待', 'waited')} {elapsed}"
+            line = self._line(_c(frames[i % len(frames)], "36"), i, elapsed)
             pad = max(0, self._width - _display_width(line))
             self._width = _display_width(line)
             try:
@@ -453,6 +456,55 @@ class _Spinner:
             sys.stderr.flush()
         except Exception:
             pass
+
+
+def progress_bar(frac: float, width: int = 20, tick: Optional[int] = None) -> str:
+    """Fixed-width bar. tick animates a block over the empty part, for phases whose progress is unknown."""
+    full, empty, moving = ("█", "░", "▒") if (os.name != "nt" or os.environ.get("WT_SESSION")) else ("#", "-", "=")
+    filled = int(width * max(0.0, min(1.0, frac)))
+    cells = [full] * filled + [empty] * (width - filled)
+    if tick is not None and filled < width:
+        for k in range(min(3, width - filled)):
+            cells[filled + (tick + k) % (width - filled)] = moving
+    return "".join(cells)
+
+
+def new_progress(plan: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Live state of a benchmark, read by the terminal bar and the web page.
+
+    Plan labels are for display only. Current and completed items use zero-based row IDs."""
+    return {"plan": list(plan or []), "done": [], "failed": [], "current": 0 if plan else None,
+            "label": None, "phase": None, "run": 0, "runs": 0, "frac": 0.0}
+
+
+def start_progress_item(state: Dict[str, Any], row: int, runs: int) -> None:
+    state.update(current=row, label=state["plan"][row], phase="read", run=1, runs=runs, frac=0.0)
+
+
+def progress_item(state: Dict[str, Any]) -> str:
+    row = state["current"]
+    if row is None:
+        return ""
+    n, total = row + 1, len(state["plan"])
+    return T(f"第 {n}/{total} 项 ", f"Test {n}/{total} ")
+
+
+class _TierBar(_Spinner):
+    """Live bar of one test. Reading the prompt reports no progress, so the empty part is only animated;
+    the bar fills with finished runs and with the text generated in the current run."""
+
+    def __init__(self, state: Dict[str, Any], enabled: bool = True) -> None:
+        super().__init__("", enabled)
+        self.state = state
+        self.bar_width = max(6, min(20, _terminal_columns(80) - 56))
+
+    def _line(self, frame: str, tick: int, elapsed: str) -> str:
+        s = self.state
+        reading = s["phase"] == "read"
+        phase = T("读题中", "reading") if reading else T("生成中", "generating")
+        bar = _c(progress_bar(s["frac"], self.bar_width, tick if reading else None), "36")
+        runs = T(f"第 {s['run']}/{s['runs']} 轮", f"run {s['run']}/{s['runs']}")
+        return f"   {frame} {progress_item(s)}[{s['label']}] {bar} {runs} · {phase} {elapsed}"
 
 
 def _spinner_supported() -> bool:
@@ -4105,6 +4157,7 @@ def _run_ollama_native_completion(
     api_key: Optional[str] = None,
     timeout: float = 300.0,
     no_think: bool = False,
+    on_tokens: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, Any]:
     """Stream one request through Ollama's native /api/chat and convert its engine timings."""
     body: Dict[str, Any] = {
@@ -4125,6 +4178,7 @@ def _run_ollama_native_completion(
     final: Dict[str, Any] = {}
     content_parts: List[str] = []
     think_chars = 0
+    chunks = out_chars = 0
     try:
         resp_cm = _urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
@@ -4132,7 +4186,7 @@ def _run_ollama_native_completion(
         if "think" in body and e.code in (400, 422, 500):
             _NO_THINK_PARAM_ENDPOINTS.add(root)
             return _run_ollama_native_completion(root, model_name, prompt, gen_tokens, api_key=api_key,
-                                                 timeout=timeout, no_think=no_think)
+                                                 timeout=timeout, no_think=no_think, on_tokens=on_tokens)
         raise
     with resp_cm as resp:
         for raw_line in resp:
@@ -4158,6 +4212,10 @@ def _run_ollama_native_completion(
                 if t_first is None:
                     t_first = now
                 t_end = now
+                if on_tokens:
+                    chunks += 1
+                    out_chars += len(piece)
+                    on_tokens(max(chunks, out_chars // 4))
             if obj.get("done"):
                 final = obj
                 break
@@ -4216,12 +4274,15 @@ def run_single_completion(
     timeout: float = 300.0,
     ttft_overhead_s: float = 0.0,
     no_think: bool = False,
+    on_tokens: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, Any]:
+    """Stream one request and time it. on_tokens(n) gets the rough token count so far; it must return at once."""
     ollama_root = ollama_native_root(endpoint, api_key=api_key)
     if ollama_root:
         try:
             return _run_ollama_native_completion(
-                ollama_root, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout, no_think=no_think
+                ollama_root, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout, no_think=no_think,
+                on_tokens=on_tokens,
             )
         except urllib.error.HTTPError as e:
             if e.code not in (404, 405, 501):
@@ -4270,13 +4331,13 @@ def run_single_completion(
             _NO_THINK_PARAM_ENDPOINTS.add(ep_key)
             return run_single_completion(
                 endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
-                ttft_overhead_s=ttft_overhead_s, no_think=no_think,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens,
             )
         if use_ignore_eos and e.code in (400, 422):
             _NO_IGNORE_EOS_ENDPOINTS.add(ep_key)
             return run_single_completion(
                 endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
-                ttft_overhead_s=ttft_overhead_s, no_think=no_think,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens,
             )
         raise
 
@@ -4317,6 +4378,8 @@ def run_single_completion(
                     t_end = now
                     chunk_tokens += 1
                     out_chars += len(piece)
+                    if on_tokens:
+                        on_tokens(max(chunk_tokens, out_chars // 4))
 
     if t_end is None:
         t_end = time.perf_counter()
@@ -4744,28 +4807,6 @@ def quality_text(result: Dict[str, Any]) -> str:
             f"TG {fmt('tg_tps')} · PP {fmt('pp_tps')} · TTFT {fmt('ttft_ms')}")
 
 
-def duration_text(seconds: float) -> str:
-    if 0 < seconds < 1:
-        return "<1s"
-    seconds = max(0, round(seconds))
-    minutes, sec = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    if hours:
-        return f"{hours}h {minutes:02d}m {sec:02d}s"
-    return f"{minutes}m {sec:02d}s" if minutes else f"{sec}s"
-
-
-def tier_progress(done: int, total: int, elapsed: float) -> str:
-    filled = 20 * done // total
-    bar = "[" + "=" * filled + " " * (20 - filled) + "]"
-    spent = duration_text(elapsed)
-    text = f"   {bar} {done}/{total} · " + T(f"本档已用 {spent}", f"Tier elapsed {spent}")
-    if done < total:
-        left = duration_text(elapsed / done * (total - done))
-        text += T(f" · 预计还需 {left}", f" · ~{left} left")
-    return text
-
-
 def benchmark_context(
     endpoint: str,
     model_name: str,
@@ -4781,6 +4822,7 @@ def benchmark_context(
     drafter: Optional[str] = None,
     workload: str = "prose",
     pro: bool = False,
+    progress: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], float]:
     """Run one context tier (median of N runs). Shared by the CLI and the local WebUI.
 
@@ -4807,20 +4849,28 @@ def benchmark_context(
             f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
             f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
         ), "1;36")
-    started = time.monotonic()
+    state = progress if progress is not None else new_progress()
     for i in range(tier_runs):
         # 定长 nonce：各轮题目只差这几个数字，字符数不变
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000:05d}"
         prompt = build_code_prompt(nonce) if is_code else build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
         slow_hint = T("（长上下文读题较慢，请耐心等待）", " (long contexts take a while to read, please wait)") if ctx_prompt >= 16384 else ""
-        spin = _Spinner(T(f"第 {i + 1}/{tier_runs} 轮测速中{slow_hint}", f"Run {i + 1}/{tier_runs} in progress{slow_hint}"), enabled=log is None)
+        state.update(label=ctx_lbl, phase="read", run=i + 1, runs=tier_runs, frac=i / tier_runs)
+
+        def on_tokens(n: int, base: int = i) -> None:
+            # 封顶 99%：真正结束以服务端返回为准
+            state["frac"] = (base + min(0.99, n / max(1, gen_tokens))) / tier_runs
+            state["phase"] = "generate"
+
+        spin = _TierBar(state, enabled=log is None)
         if slow_hint and not spin.enabled:
             emit(T(f"   第 {i + 1}/{tier_runs} 轮进行中{slow_hint}...", f"   Run {i + 1}/{tier_runs} in progress{slow_hint}..."))
         with spin:
             r = run_single_completion(
                 endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout,
-                ttft_overhead_s=ttft_overhead_s, no_think=is_code,
+                ttft_overhead_s=ttft_overhead_s, no_think=is_code, on_tokens=on_tokens,
             )
+        state["frac"] = (i + 1) / tier_runs
         samples.append(r)
         if not is_code and not sample_timing_problem(r):
             measured = measured_chars_per_token(prompt, r)
@@ -4838,9 +4888,6 @@ def benchmark_context(
             + (draft_text(r, drafter) if r.get("draft_n") else "")
             + (T(" | 计时无效", " | invalid timing") if sample_timing_problem(r) else "")
         )
-
-        if pro:
-            emit(tier_progress(i + 1, tier_runs, time.monotonic() - started))
 
     quality = measurement_quality(samples)
     for item in quality["excluded_runs"]:
@@ -4883,6 +4930,8 @@ def benchmark_context(
                 res["draft_step_tokens"] = spt
     res.update(quality)
     res["mode"] = "pro" if pro else "standard"
+    if log is None and not res.get("code_invalid"):
+        emit(f"   ✓ {progress_item(state)}[{ctx_lbl}] {progress_bar(1.0)} {T('完成', 'done')}", "32")
     if pro and not res.get("code_invalid"):
         emit("   " + quality_text(res))
     return res, cpt
@@ -4936,7 +4985,7 @@ def estimate_tier_timeout(target_ctx: int, prev: Optional[Dict[str, Any]]) -> fl
 
 
 def estimate_run_seconds(target_ctx: int, gen_tokens: int, prev: Optional[Dict[str, Any]]) -> Optional[float]:
-    """Initial display estimate only. Add 15% to prefill, then budget the full output."""
+    """Rough estimate, only used to decide whether to ask before a long tier; never shown. Add 15% to prefill, then budget the full output."""
     if not prev or prev.get("timing_invalid"):
         return None
     pp = float(prev.get("pp_tps") or 0)
@@ -4960,9 +5009,10 @@ def run_benchmark_tiers(
     code: bool = True,
     pro: bool = False,
     adaptive: bool = False,
-    confirm: Optional[Callable[[str, float, List[Dict[str, Any]]], bool]] = None,
+    confirm: Optional[Callable[[str, List[Dict[str, Any]]], bool]] = None,
     keep_partial: bool = False,
     quick: bool = False,
+    progress: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Warm up, then benchmark each context tier in order. Shared by the CLI and the local WebUI.
 
@@ -4970,7 +5020,8 @@ def run_benchmark_tiers(
     when a long tier is skipped. It is returned as the last result with workload="code" and has its own board.
 
     adaptive=True (tiers come from a preset, not typed by the user): fall back to 64k when 128k does not fit, and
-    call confirm(label, seconds, results) when the estimated tier duration exceeds the preset threshold.
+    call confirm(label, results) when the estimated tier duration exceeds the preset threshold.
+    progress: a new_progress() dict to fill in while running (the web page polls it).
     keep_partial=True: Ctrl+C returns the finished tiers instead of raising.
 
     A failing tier after at least one success keeps the finished tiers and stops (usually the
@@ -5039,6 +5090,17 @@ def run_benchmark_tiers(
     def can_fall_back(failed_ctx: int) -> bool:
         return adaptive and failed_ctx == 131072 and 65536 not in ctx_list
 
+    state = progress if progress is not None else new_progress()
+    planned = [c for c in ctx_list if effective_ctx_target(c, gen_tokens, ctx_limit) is not None]
+    if 131072 in ctx_list and 131072 not in planned and can_fall_back(131072) \
+            and effective_ctx_target(65536, gen_tokens, ctx_limit) is not None:
+        planned.append(65536)
+    labels = [format_ctx_label(c) for c in planned]
+    state["plan"] = [str(c) if labels.count(label) > 1 else label for c, label in zip(planned, labels)]
+    if code and planned:
+        state["plan"].insert(1, T("代码", "code"))
+
+    rows = {c: i + int(code and i > 0) for i, c in enumerate(planned)}
     try:
         while queue:
             c = queue.pop(0)
@@ -5049,26 +5111,21 @@ def run_benchmark_tiers(
                 if can_fall_back(c):
                     queue.insert(0, 65536)
                 continue
+            row = rows[c]
+            lbl = state["plan"][row]
             previous = results[-1] if results else None
             req_timeout = estimate_tier_timeout(target, previous)
             per_run = estimate_run_seconds(target, gen_tokens, previous)
             tier_runs = effective_runs_for_ctx(c, runs, pro)
             if (adaptive and confirm and c >= 32768 and per_run is not None
                     and per_run * tier_runs > confirm_after
-                    and not confirm(lbl, per_run * tier_runs, results + ([code_res] if code_res else []))):
+                    and not confirm(lbl, results + ([code_res] if code_res else []))):
                 stopped = True
                 emit(T(f"▸ 已跳过 [{lbl}] 及更长的档位。", f"▸ Skipped [{lbl}] and longer tiers."))
                 break
-            if pro and per_run is not None:
-                single, total = duration_text(per_run), duration_text(per_run * tier_runs)
-                emit(T(f"▸ [{lbl}] 预计每轮约 {single} · 本档 {tier_runs} 轮约 {total}",
-                       f"▸ [{lbl}] ~{single}/run · ~{total} for {_runs_en(tier_runs)}"))
-                emit(T("  基于上一档性能估算，首轮完成后按实际耗时更新。",
-                       "  Based on the previous tier. Updates with measured times after the first run."))
-            elif per_run is not None and per_run >= 120:
-                emit(T(f"▸ [{lbl}] 预计每轮约 {per_run / 60:.0f} 分钟", f"▸ [{lbl}] about {per_run / 60:.0f} min per run expected"))
             tier_cpt = cpt * NEAR_LIMIT_SAFETY if calibrated and target < c else cpt
             try:
+                start_progress_item(state, row, tier_runs)
                 res, measured_cpt = benchmark_context(
                     endpoint,
                     model_name,
@@ -5081,23 +5138,29 @@ def run_benchmark_tiers(
                     log=log,
                     timeout=req_timeout,
                     ttft_overhead_s=overhead,
-                    drafter=drafter, pro=pro,
+                    drafter=drafter, pro=pro, progress=state,
                 )
                 if not calibrated:
                     cpt = measured_cpt  # 没能事先校准：退回逐档校准，用这一档的实测比例截下一档
                 results.append(res)
                 done.append((lbl, target, req_timeout, tier_cpt))
+                state["failed" if res.get("timing_invalid") else "done"].append(row)
                 if code and not code_tried and not res.get("timing_invalid"):
                     code_tried = True
                     code_res = run_code_tier(endpoint, model_name, [res], api_key=api_key, log=log,
-                                             ttft_overhead_s=overhead, drafter=drafter, pro_runs=runs if pro else None, quick=quick)
+                                             ttft_overhead_s=overhead, drafter=drafter, pro_runs=runs if pro else None, quick=quick,
+                                             progress=state)
+                    state["done" if code_res else "failed"].append(1)
             except KeyboardInterrupt:
                 raise
             except Exception as e:
                 if results and can_fall_back(c) and not isinstance(getattr(e, "reason", e), (TimeoutError, socket.timeout)):
                     emit(T(f"! [{lbl}] 测速失败（{e}），改测 64k。", f"! [{lbl}] failed ({e}); trying 64k instead."), "33")
+                    rows[65536] = row
+                    state["plan"][row] = "64k"
                     queue.insert(0, 65536)
                     continue
+                state["failed"].append(row)
                 if results:
                     emit(T(
                         f"! [{lbl}] 测速失败（可能超出当前上下文上限、显存不足或等待超时：{e}），已保留已完成档位成绩并停止更高档位。",
@@ -5126,17 +5189,23 @@ def run_benchmark_tiers(
                 f"\n▸ [{lbl}] generation ({cur['tg_tps']} tok/s) is slower than the longer [{ref_lbl}] ({ref_tg} tok/s), "
                 f"probably a one-off fluctuation; re-running this tier once...",
             ))
+            retry_label = T(f"复测 {lbl}", f"Retry {lbl}")
+            retry_row = len(state["plan"])
+            state["plan"].append(retry_label)
+            start_progress_item(state, retry_row, 1)
             try:
                 again, _ = benchmark_context(
                     endpoint, model_name, target, gen_tokens, 1,
-                    api_key=api_key, chars_per_token=tier_cpt, tier_label=lbl, log=log,
+                    api_key=api_key, chars_per_token=tier_cpt, tier_label=retry_label, log=log, progress=state,
                     timeout=req_timeout, ttft_overhead_s=overhead, drafter=drafter,
                 )
             except KeyboardInterrupt:
                 raise
             except Exception as e:
+                state["failed"].append(retry_row)
                 emit(T(f"! [{lbl}] 重测未完成（{e}），保留原成绩。", f"! [{lbl}] re-run did not finish ({e}); keeping the original result."), "33")
                 continue
+            state["failed" if again.get("timing_invalid") else "done"].append(retry_row)
             if again.get("timing_invalid"):
                 emit(T(f"   [{lbl}] 重测计时无效，保留原成绩。", f"   [{lbl}] Invalid retry timing, keeping original."))
                 continue
@@ -5171,16 +5240,20 @@ def run_code_tier(
     drafter: Optional[str] = None,
     pro_runs: Optional[int] = None,
     quick: bool = False,
+    progress: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """The code tier, after the first text tier. Never fails the run: problems only skip this tier."""
     emit = log or _stderr_log
     first = prose_results[0] if prose_results else {}
     # 慢机器（1k 档不到 20 tok/s）只跑 1 轮，免得多等几分钟
     runs = pro_runs or (1 if quick or float(first.get("tg_tps") or 0) < 20 else 2)
+    if progress is not None:
+        start_progress_item(progress, 1, runs)
     try:
         res, _ = benchmark_context(
             endpoint, model_name, 1024, CODE_GEN_TOKENS, runs, api_key=api_key, log=log,
             timeout=timeout_for_ctx(4096), ttft_overhead_s=ttft_overhead_s, drafter=drafter, workload="code", pro=pro_runs is not None,
+            progress=progress,
         )
     except KeyboardInterrupt:
         raise
@@ -5833,14 +5906,13 @@ def choose_test_mode(args: argparse.Namespace) -> str:
     return {2: "1k", 3: FULL_CTX_STR}.get(pick, DEFAULT_CTX_STR)
 
 
-def confirm_slow_tier(label: str, seconds: float, results: List[Dict[str, Any]]) -> bool:
+def confirm_slow_tier(label: str, results: List[Dict[str, Any]]) -> bool:
     """Ask before a long tier that would keep the user waiting; Enter = stop here and show the results."""
     speeds = " · ".join(f"{result_label(r)} {r['tg_tps']} tok/s" for r in results if not r.get("timing_invalid"))
-    minutes = max(1, round(seconds / 60))
     print(T(f"\n◆ 已测完：{speeds}", f"\n◆ Done so far: {speeds}"), file=sys.stderr)
     flush_pending_input()
-    ans = _ask(T(f"[{label}] 预计还要约 {minutes} 分钟，继续测吗？[y=继续 / 回车=不测了，看成绩]",
-                 f"[{label}] needs about {minutes} more minutes. Continue? [y=continue / Enter=stop and see results]"))
+    ans = _ask(T(f"[{label}] 这一档读题比较久，继续测吗？[y=继续 / 回车=不测了，看成绩]",
+                 f"[{label}] This tier takes a while. Continue? [y=continue / Enter=stop and see results]"))
     return ans.lower() in ("y", "yes", "是", "继续")
 
 

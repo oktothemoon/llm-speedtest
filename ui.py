@@ -86,11 +86,15 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("标准测速（推荐）", "Standard (recommended)"),
     ("完整测速（加测 64k 和 256k，时间约 3 倍）", "Full (adds 64k and 256k, about 3x the time)"),
     ("专业测速（多测几轮，显示波动率）", "Pro (more runs, shows variation)"),
-    ("标准和专业测 1k、代码、32k、128k。预计很久的档位会先问你要不要继续。",
-     "Standard and Pro test 1k, code, 32k and 128k. You are asked before any tier that would take very long."),
+    ("标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。",
+     "Standard and Pro test 1k, code, 32k and 128k. You are asked before a tier that takes a while."),
     ("自选档位", "Pick tiers"),
-    ("' 预计还要约 ' + st.ask.minutes + ' 分钟。\\n\\n点「确定」继续测，点「取消」不测了，直接看成绩。'",
-     "' needs about ' + st.ask.minutes + ' more minutes.\\n\\nOK to continue, Cancel to stop and see the results.'"),
+    ("'✓ 完成'", "'✓ Done'"),
+    ("'读题中' : '生成中'", "'Reading' : 'Generating'"),
+    ("'未通过'", "'Failed'"),
+    ("'等待中' : '未测'", "'Waiting' : 'Not tested'"),
+    ("' 这一档读题比较久，继续测吗？\\n\\n点「确定」继续测，点「取消」不测了，直接看成绩。'",
+     "' takes a while. Continue?\\n\\nOK to continue, Cancel to stop and see the results.'"),
     ("高级设置（自定义上下文、轮数、本地 API Key、匿名选项）", "Advanced settings (custom contexts, runs, local API key, anonymity)"),
     ("测试上下文（支持 k 缩写）", "Contexts to test (k suffix allowed)"),
     ("专业模式（32k 测 3 轮，更长档位 1 轮）", "Pro mode (3 runs at 32k, 1 for longer tiers)"),
@@ -347,6 +351,15 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .btn-primary {{ background: var(--accent); color: #fff; }}
   .btn-primary:hover {{ background: var(--accent-hover); }}
   .btn-primary:disabled {{ opacity: 0.55; cursor: not-allowed; }}
+  .progress-box {{ margin-top: 12px; display: grid; gap: 8px; }}
+  .progress-box.hidden {{ display: none; }}
+  .p-row {{ display: grid; grid-template-columns: minmax(48px, max-content) 1fr minmax(0, 150px); align-items: center; gap: 10px; font-size: 13px; }}
+  .p-row.wait {{ opacity: 0.55; }}
+  .p-track {{ height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; display: flex; }}
+  .p-fill {{ background: var(--accent); transition: width 0.4s; }}
+  .p-read {{ flex: 1; background: repeating-linear-gradient(90deg, var(--line) 0 20px, var(--accent) 20px 32px, var(--line) 32px 60px); opacity: 0.5; animation: p-move 1.2s linear infinite; }}
+  @keyframes p-move {{ to {{ background-position: 60px 0; }} }}
+  @media (prefers-reduced-motion: reduce) {{ .p-read {{ animation: none; }} }}
   .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
   .btn-primary.is-busy:disabled {{ opacity: 0.8; cursor: progress; }}
   .spinner {{
@@ -560,7 +573,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         <button type="button" class="chip" data-mode="full">完整测速（加测 64k 和 256k，时间约 3 倍）</button>
         <button type="button" class="chip" data-mode="pro">专业测速（多测几轮，显示波动率）</button>
       </div>
-      <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。预计很久的档位会先问你要不要继续。</div>
+      <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。</div>
     </div>
 
     <details>
@@ -602,6 +615,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   <!-- Step 3: Run & Upload -->
   <section class="card">
     <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
+    <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
     <div id="run-log" class="log hidden"></div>
 
     <div id="result-box" class="hidden" style="margin-top:14px;">
@@ -1030,6 +1044,38 @@ $('btn-run').onclick = async () => {{
   }}
 }};
 
+// 读题阶段服务端不报进度，只放滑动动画；已完成的轮次和正在生成的内容才会填满进度条
+function renderProgress(p, running) {{
+  const box = $('progress-box');
+  if (!p || !p.plan || !p.plan.length) {{ box.classList.add('hidden'); return; }}
+  const cur = p.current ?? -1;
+  box.replaceChildren(...p.plan.map((label, i) => {{
+    const done = p.done.includes(i), failed = p.failed.includes(i);
+    const active = running && !done && !failed && i === cur;
+    const row = document.createElement('div'), name = document.createElement('strong');
+    const track = document.createElement('div'), fill = document.createElement('div'), text = document.createElement('span');
+    row.className = 'p-row' + (done || active ? '' : ' wait');
+    track.className = 'p-track';
+    fill.className = 'p-fill';
+    fill.style.width = (done ? 100 : active ? Math.min(99, Math.round(p.frac * 100)) : 0) + '%';
+    track.append(fill);
+    name.textContent = label;
+    if (done) text.textContent = '✓ 完成';
+    else if (failed) text.textContent = '未通过';
+    else if (active) {{
+      text.textContent = (p.phase === 'read' ? '读题中' : '生成中') + ' · ' + p.run + '/' + p.runs;
+      if (p.phase === 'read') {{
+        const read = document.createElement('div');
+        read.className = 'p-read';
+        track.append(read);
+      }}
+    }} else text.textContent = running && i > cur ? '等待中' : '未测';
+    row.append(name, track, text);
+    return row;
+  }}));
+  box.classList.remove('hidden');
+}}
+
 let answering = false;
 async function pollStatus() {{
   if (answering) return;
@@ -1038,11 +1084,12 @@ async function pollStatus() {{
     if (st.ask && !answering) {{
       answering = true;
       try {{
-        const go = confirm(st.ask.label + ' 预计还要约 ' + st.ask.minutes + ' 分钟。\\n\\n点「确定」继续测，点「取消」不测了，直接看成绩。');
+        const go = confirm(st.ask.label + ' 这一档读题比较久，继续测吗？\\n\\n点「确定」继续测，点「取消」不测了，直接看成绩。');
         await api('/api/answer', {{ go }});
       }} finally {{ answering = false; }}
       return;
     }}
+    renderProgress(st.progress, st.state === 'running');
     if (st.logs && st.logs.length) $('run-log').textContent = st.logs.join('\\n');
     if (st.state === 'done') {{
       clearInterval(pollTimer);
@@ -1457,16 +1504,16 @@ def create_ui_server(
             pages[lang] = render_page(token, submit_url, lang, page_defaults, st_module.engine_options()).encode("utf-8")
         return pages[lang]
     lock = threading.Lock()
-    job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None, "ask": None}
+    job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None, "ask": None, "progress": None}
     answered = threading.Event()
     answer = {"go": False}
 
-    def confirm_slow_tier(label: str, seconds: float, _results: List[Dict[str, Any]]) -> bool:
+    def confirm_slow_tier(label: str, _results: List[Dict[str, Any]]) -> bool:
         """Let the page ask the user; no answer within 10 minutes (page closed) counts as no."""
         answered.clear()
         answer["go"] = False
         with lock:
-            job["ask"] = {"label": label, "minutes": max(1, round(seconds / 60))}
+            job["ask"] = {"label": label}
         answered.wait(600)
         with lock:
             job["ask"] = None
@@ -1531,6 +1578,7 @@ def create_ui_server(
                 code=not opts.get("no_code"), pro=bool(cfg.get("pro", opts.get("pro"))),
                 adaptive=bool(form.get("adaptive")), quick=bool(cfg.get("quick")) and ctx_list == [1024],
                 confirm=confirm_slow_tier,
+                progress=job["progress"],
             )
 
             if not results:
@@ -1735,6 +1783,7 @@ def create_ui_server(
                     job["payload"] = None
                     job["error"] = None
                     job["ask"] = None
+                    job["progress"] = st_module.new_progress()
                 t = threading.Thread(target=run_job, args=(body,), daemon=True)
                 t.start()
                 self._send_json(200, {"ok": True})
