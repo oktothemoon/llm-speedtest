@@ -35,7 +35,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.77"
+CLIENT_VERSION = "0.3.78"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1465,7 +1465,8 @@ KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
 
 # 天梯图网页目前真正有榜单展示的模型。服务端会收下所有模型的成绩，但这里之外的模型在网页上暂时看不到；
 # 网站开放新模型的榜单后在这里加上它的 id。服务端回了排名（ranking）也视为已有榜单。
-LIVE_BOARD_MODEL_IDS = ("qwen38-flash-next", "qwen38-27b", "qwen4-35b-a3b", "ds-v41-flash")
+LIVE_BOARD_MODEL_IDS = ("qwen38-flash-next", "qwen38-27b", "qwen4-35b-a3b", "ds-v41-flash",
+                        "mistral-5-nano", "muse-glimmer-15-30b", "inkling-2-mini", "mistral-5-flash")
 
 
 def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:

@@ -1401,6 +1401,8 @@ class BoardNoticeTests(unittest.TestCase):
         self.assertIsNone(speedtest.board_notice("qwen38-flash-next"))
         self.assertIsNone(speedtest.board_notice("qwen38-27b"))
         self.assertIsNone(speedtest.board_notice("qwen4-35b-a3b"))
+        for mid in ("mistral-5-nano", "muse-glimmer-15-30b", "inkling-2-mini", "mistral-5-flash"):
+            self.assertIsNone(speedtest.board_notice(mid))
 
     def test_gemma4_26b_is_off_the_live_board(self):
         n = speedtest.board_notice("gemma4-26b-a4b")
