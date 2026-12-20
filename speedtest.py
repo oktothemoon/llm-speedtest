@@ -35,7 +35,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.76"
+CLIENT_VERSION = "0.3.77"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1457,6 +1457,10 @@ KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
     ("gemma4-31b", "Gemma-4-31B"),
     ("gemma4-26b-a4b", "Gemma-4-26B-A4B"),
     ("gemma4-12b", "Gemma-4-12B"),
+    ("mistral-5-flash", "Mistral-5-Flash"),
+    ("mistral-5-nano", "Mistral-5-Nano"),
+    ("muse-glimmer-15-30b", "Muse-Glimmer-1.5-30B"),
+    ("inkling-2-mini", "Inkling-2-Mini"),
 ]
 
 # 天梯图网页目前真正有榜单展示的模型。服务端会收下所有模型的成绩，但这里之外的模型在网页上暂时看不到；
@@ -1519,6 +1523,11 @@ _MODEL_FAMILY_RES: List[Tuple[str, "re.Pattern[str]"]] = [
     ("glm", re.compile(r"glm[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
     ("kimi", re.compile(r"kimi[\s_-]*k(\d)(?:\.?(\d))?(?![\d.])")),
     ("gpt-oss", re.compile(r"gpt[\s_-]*oss()()")),
+    ("mistral", re.compile(r"mistral[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    # Mistral 5 的官方仓库名是 NemoChonk-Flash-422B-A24B / NemoChonk-Nano-95B-A7B，不带版本号，靠参数量区分
+    ("nemochonk", re.compile(r"nemochonk()()")),
+    ("muse-glimmer", re.compile(r"muse[\s_-]*glimmer[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    ("inkling", re.compile(r"inkling[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
 ]
 # Total parameter count like "27b" / "35b"; the active count of an MoE ("a3b") and "4bit" are not sizes
 _MODEL_SIZE_RE = re.compile(r"(?<![a-z\d.])(\d+(?:\.\d+)?)b(?![a-z\d])")
@@ -1544,6 +1553,12 @@ _MODEL_ID_RULES: List[Tuple[str, str, str, Optional[str], Tuple[str, ...]]] = [
     ("gemma4-31b", "gemma", "4", "31", ()),
     ("gemma4-26b-a4b", "gemma", "4", "26", ()),
     ("gemma4-12b", "gemma", "4", "12", ()),
+    ("mistral-5-flash", "mistral", "5", None, ("flash",)),
+    ("mistral-5-flash", "nemochonk", "", "422", ("flash",)),
+    ("mistral-5-nano", "mistral", "5", None, ("nano",)),
+    ("mistral-5-nano", "nemochonk", "", "95", ("nano",)),
+    ("muse-glimmer-15-30b", "muse-glimmer", "1.5", "30", ()),
+    ("inkling-2-mini", "inkling", "2", None, ("mini",)),
 ]
 
 
@@ -1592,9 +1607,26 @@ def map_model_id(raw: str) -> Optional[str]:
     return None
 
 
+# 模型名里的量化、打包格式部分；去掉后剩下的才是模型本身的名字
+_QUANT_TOKEN_RE = re.compile(
+    r"(?<![a-z0-9])(?:gsq[\s_-]*rco|ista[\s_-]*daslab|modelopt"
+    r"|(?:ud-)?(?:iq|tq|q)[1-8](?:r(?:-[sml])?(?:-(?:v\d|rtn))?|ks|k)?(?:_(?:k|xxs|xs|xl|s|m|l|nl|ks|[01]))*"
+    r"|iqr-v\d|w[48]nl\d*(?:a8h?|-i8(?:lm)?)?|exl3(?:-v\d)?"
+    r"|(?:mx|nv)?fp4(?:[-_]dq\d+)?|w\d+a\d+|b?fp?16|fp8|int[48]|awq|gptq|bnb|bitsandbytes|nf4"
+    r"|\d(?:\.\d+)?-?bits?|gguf|mlx)(?![a-z0-9])", re.I)
+
+
+def strip_quant_tokens(name: str) -> str:
+    """The model name without its quant / packaging parts; "" when nothing else was in it."""
+    s = _QUANT_TOKEN_RE.sub(" ", (name or "").replace("\\", "/"))
+    s = re.sub(r"\s+", " ", re.sub(r"[\s+_.-]*\s[\s+_.-]*", " ", s)).strip(" +_.-/")
+    words = [w for w in re.findall(r"[^\W\d_]{3,}", s) if w.lower() not in ("model", "models", "default", "unknown")]
+    return s if words else ""
+
+
 def unknown_model_reason(model_name: str) -> str:
     """Why the leaderboard model could not be told from what the server reported."""
-    if infer_quant(model_name) and not parse_model_name(model_name):
+    if infer_quant(model_name) and not strip_quant_tokens(model_name):
         return T(
             f"服务只报了「{model_name}」，这里面只有量化档位、没有模型名字，看不出是哪个模型",
             f"The server only reported \"{model_name}\", which is just a quant level with no model name",
@@ -5557,11 +5589,10 @@ def typed_model_id(text: str) -> Optional[str]:
     mid = map_model_id(s)
     if mid:
         return mid
-    norm = normalize_typed_model_id(s)
+    # 照抄服务报的名字时常带量化后缀，去掉再归一，免得同一个模型按量化拆成好几个
+    norm = normalize_typed_model_id(strip_quant_tokens(s))
     # 榜单之外的新模型名至少要同时有字母和版本号 / 大小数字；只有量化档位的名字不算模型名
     if not norm or len(norm) < 4 or not re.search(r"[a-z]", norm) or not re.search(r"\d", norm):
-        return None
-    if infer_quant(s) and not parse_model_name(s):
         return None
     return norm
 

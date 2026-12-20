@@ -1373,6 +1373,12 @@ class WizardModelPickTests(unittest.TestCase):
     def test_unknown_reason_tells_quant_only_names_apart(self):
         self.assertIn("只有量化档位", speedtest.unknown_model_reason("iq3_s"))
         self.assertIn("匹配不到", speedtest.unknown_model_reason("qwen4-27b"))
+        # 不认识的系列带着量化档位时，名字还在，不能说成「没有模型名字」
+        for name in ("Llama-4-Scout Q4_K_M", "MiniMax-M3 MXFP4 + Q8_0", "Foo-7B-UD-IQ3_XXS.gguf"):
+            self.assertIn("匹配不到", speedtest.unknown_model_reason(name), name)
+        for name in ("Q4_K_M", "MXFP4 + Q8_0", "UD-IQ2_M.gguf", "model-Q4_K_M.gguf", "IQ4R-S-V4", "W4NL64-I8",
+                     "GSQ-RCO IQ3_S", "NVFP4-DQ8", "bnb-4bit-nf4"):
+            self.assertIn("只有量化档位", speedtest.unknown_model_reason(name), name)
 
     def test_junk_input_is_asked_again_not_stored_as_a_model(self):
         for junk in ("n", "y", "q", "0", "99", "iq3_s", "不知道"):
@@ -1385,6 +1391,9 @@ class WizardModelPickTests(unittest.TestCase):
     def test_typed_name_is_mapped_or_normalized(self):
         self.assertEqual(self._run(["Qwen3.8 27B"]), "qwen38-27b")
         self.assertEqual(self._run(["Qwen4 27B"]), "qwen4-27b")
+        self.assertEqual(self._run(["Qwen4 27B Q4_K_M"]), "qwen4-27b")
+        self.assertEqual(self._run(["Llama-4-Scout Q4_K_M"]), "llama-4-scout")
+        self.assertEqual(self._run(["Mistral-5-Flash-Preview MXFP4 + Q8_0"]), "mistral-5-flash")
 
 
 class BoardNoticeTests(unittest.TestCase):
@@ -1474,6 +1483,10 @@ class StrictModelMatchTests(unittest.TestCase):
             ("Qwen3.5-9B-Q4", "qwen35-9b"), ("DeepSeek-V4.1-Flash", "ds-v41-flash"), ("GLM-5.3-Flash", "glm-53-flash"),
             ("Kimi-K3", "kimi-k3"), ("gpt-oss-20b-mxfp4", "gpt-oss-20b"), ("gpt-oss-120b", "gpt-oss-120b"),
             ("google_gemma-4-12b-it-Q4_K_M", "gemma4-12b"), ("Gemma-4-26B-A4B", "gemma4-26b-a4b"),
+            ("Mistral-5-Flash-Preview MXFP4 + Q8_0", "mistral-5-flash"), ("mistral-5-nano-Q4_K_M.gguf", "mistral-5-nano"),
+            ("mistralai/NemoChonk-Flash-422B-A24B-Preview", "mistral-5-flash"),
+            ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "mistral-5-nano"),
+            ("Muse-Glimmer-1.5-30B-UD-Q4_K_XL", "muse-glimmer-15-30b"), ("Inkling-2-Mini-Q4_K_M", "inkling-2-mini"),
         ):
             self.assertEqual(speedtest.map_model_id(name), mid, name)
         # every leaderboard id maps to itself
@@ -1488,6 +1501,7 @@ class StrictModelMatchTests(unittest.TestCase):
             "Qwen3.6-35B-A4B", "Qwen4.1-35B-A3B",
             "Qwen4-27B-Q4_K_M", "Qwen4-38B", "Qwen3.5-27B", "Qwen3-27B", "Qwen3.8-270B", "Qwen3.8-32B",
             "Kimi-K3.5", "GLM-4.5-Flash", "DeepSeek-V3-Flash",
+            "Mistral-7B-Instruct", "Mistral-Large-4-1T-A52B", "Mistral-Nemo-2407-12B", "Muse-Glimmer-1.0-30B", "Inkling-1-Mini",
         ):
             self.assertIsNone(speedtest.map_model_id(name), name)
 
