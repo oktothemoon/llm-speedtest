@@ -4764,12 +4764,31 @@ class TestModeTests(unittest.TestCase):
             self.assertEqual("网页版" in err.getvalue(), web)
         for platform_name, env, want in (
                 ("darwin", {}, True), ("win32", {}, True), ("linux", {}, False), ("linux", {"DISPLAY": ":0"}, True),
-                ("linux", {"WAYLAND_DISPLAY": "wayland-0"}, True), ("darwin", {"SSH_CONNECTION": "x"}, False)):
+                ("linux", {"WAYLAND_DISPLAY": "wayland-0"}, True), ("linux", {"SSH_CONNECTION": "x"}, True)):
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(speedtest.sys, "platform", platform_name):
                 self.assertEqual(speedtest.can_open_web_ui(), want, (platform_name, env))
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(speedtest.sys, "platform", "darwin"), \
                 mock.patch.object(speedtest.importlib.util, "find_spec", return_value=None):
             self.assertFalse(speedtest.can_open_web_ui())
+
+    def test_web_page_over_ssh_prints_the_forward_command(self):
+        import ui
+        for env, want in (
+                ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 22"}, "ssh -N -L 18998:127.0.0.1:18998 bob@10.0.0.9"),
+                ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 2222"}, "ssh -N -L 18998:127.0.0.1:18998 -p 2222 bob@10.0.0.9"),
+                ({"SSH_TTY": "/dev/pts/0"}, "ssh -N -L 18998:127.0.0.1:18998 bob@这台机器的地址"),
+                ({}, None)):
+            server = mock.Mock(server_address=("127.0.0.1", 18998))
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("getpass.getuser", return_value="bob"), \
+                    mock.patch.object(ui, "create_ui_server", return_value=(server, "t")), \
+                    mock.patch.object(ui.threading, "Timer") as timer, mock.patch("sys.stderr", err):
+                ui.serve_ui(speedtest, submit_url="", stats_url="")
+            self.assertEqual(timer.called, want is None, env)
+            if want:
+                self.assertIn(want + "\n", err.getvalue())
+            else:
+                self.assertNotIn("ssh -N", err.getvalue())
 
     def test_web_page_opens_with_the_connected_service_and_model(self):
         import ui

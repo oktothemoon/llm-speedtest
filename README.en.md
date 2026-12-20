@@ -127,7 +127,7 @@ Pick a test by number before it starts; no flags to remember:
 | **Full** | Standard plus 64k and 256k | About 3x standard |
 | **Pro** | Same sizes; 1k and code x5, 32k x3, 128k x1, with variation shown | About 1.5–2x standard |
 
-- On a computer with a desktop, the menu also offers the web page, where you pick settings and see progress and results in the browser. It is hidden over SSH or without a desktop.
+- The menu also offers the web page, where you pick settings and see progress and results in the browser. Over SSH it prints a port-forwarding command to run on your own computer so you can open the page there.
 - From 32k onward, you are asked before a tier that takes a while. Press Enter to keep completed results and skip all remaining tiers and retries.
 - Try `python3 speedtest.py --quick --dry-run` for a local quick test. Add `--no-code` to skip code.
 - Every test has a progress bar. Servers report no progress while reading the prompt, so it only animates then; during generation it estimates progress from streamed output. Only validated results show as complete. Automatic retries have their own rows.

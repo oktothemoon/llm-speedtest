@@ -1852,8 +1852,23 @@ def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, ope
     url = f"http://127.0.0.1:{actual_port}"
     print(f"\n{_t(st_module, PRIVACY_BANNER_CLI, PRIVACY_BANNER_CLI_EN)}\n", file=sys.stderr)
     print(_t(st_module, f"🌐 llm-speedtest 本地 WebUI 已启动：{url}", f"🌐 llm-speedtest local web UI is running: {url}"), file=sys.stderr)
-    print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
-             "👉 The browser opens automatically; press Ctrl+C to quit when done."), file=sys.stderr)
+    if st_module.in_ssh_session():
+        open_browser = False  # 远程机器上弹出的浏览器用户看不到
+        cmd = st_module.ssh_forward_command(actual_port)
+        print(_t(st_module,
+                 f"👉 你正通过 SSH 连接，请在自己的电脑上操作：\n"
+                 f"   1. 另开一个终端窗口，运行：\n\n      {cmd}\n\n"
+                 f"      地址连不上时，换成你平时 SSH 用的地址。登录后没有任何输出是正常的，窗口别关。\n"
+                 f"   2. 用浏览器打开 {url}\n"
+                 f"   测完后回到这里按 Ctrl+C 退出。",
+                 f"👉 You are connected over SSH. On your own computer:\n"
+                 f"   1. Open another terminal window and run:\n\n      {cmd}\n\n"
+                 f"      If that address does not work, use the one you normally SSH to. No output after login is normal; keep the window open.\n"
+                 f"   2. Open {url} in your browser\n"
+                 f"   When done, press Ctrl+C here to quit."), file=sys.stderr)
+    else:
+        print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
+                 "👉 The browser opens automatically; press Ctrl+C to quit when done."), file=sys.stderr)
     if (options or {}).get("dry_run"):
         print(_t(st_module, "🔒 --dry-run 模式：只测速，网页上的上传已禁用。", "🔒 --dry-run: benchmark only, uploading from the page is disabled."), file=sys.stderr)
     if (options or {}).get("ignored_flags"):

@@ -12,6 +12,7 @@ payload, and optionally uploads it to https://itbanana.com/api/llm-speedtest/sub
 from __future__ import annotations
 
 import argparse
+import getpass
 import importlib.util
 import concurrent.futures
 import csv
@@ -36,7 +37,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.81"
+CLIENT_VERSION = "0.3.82"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5893,11 +5894,27 @@ def ask_leaderboard_model() -> Optional[str]:
 OPEN_WEB_UI = "ui"  # choose_test_mode / run_interactive_wizard 返回它表示改用网页版
 
 
+def in_ssh_session() -> bool:
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+
+
+def ssh_forward_command(port: int) -> str:
+    """Command for the user's own computer that makes this machine's web page reachable there.
+
+    Both ports must match: the page rejects requests whose Host port differs from its own."""
+    conn = os.environ.get("SSH_CONNECTION", "").split()  # 客户端 IP、客户端端口、本机 IP、本机端口
+    host, ssh_port = (conn[2], conn[3]) if len(conn) == 4 else (T("这台机器的地址", "THIS_MACHINE"), "22")
+    try:
+        user = getpass.getuser()
+    except Exception:  # 容器里可能查不到用户名
+        user = T("用户名", "USER")
+    return f"ssh -N -L {port}:127.0.0.1:{port} {'' if ssh_port == '22' else f'-p {ssh_port} '}{user}@{host}"
+
+
 def can_open_web_ui() -> bool:
-    """False over SSH, on Linux without a desktop, or when the optional ui.py is missing."""
-    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-        return False
-    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    """False on Linux with neither a desktop nor SSH, or when the optional ui.py is missing."""
+    if sys.platform.startswith("linux") and not (
+            in_ssh_session() or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return False
     return importlib.util.find_spec("ui") is not None
 
@@ -5916,7 +5933,9 @@ def choose_test_mode(args: argparse.Namespace) -> str:
         print(line, file=sys.stderr)
     if web:
         print(T("   5) 打开网页版        在浏览器里点选设置、看进度和成绩",
-                "   5) Web page                pick settings and see progress and results in the browser"), file=sys.stderr)
+                "   5) Web page                pick settings and see progress and results in the browser")
+              + (T("（SSH 需多运行一条命令，选后会给出）", " (over SSH: one extra command, shown next)") if in_ssh_session() else ""),
+              file=sys.stderr)
     pick = _ask_int(T("请输入编号", "Enter a number"), 1)
     if web and pick == 5:
         return OPEN_WEB_UI
