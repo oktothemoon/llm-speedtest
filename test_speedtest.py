@@ -152,7 +152,7 @@ class MappingTests(unittest.TestCase):
             speedtest.parse_ctx_list("1k,32k,64k,128k,256k"),
             [1024, 32768, 65536, 131072, 262144],
         )
-        self.assertEqual(speedtest.parse_ctx_list(None), [1024, 32768, 65536, 131072, 262144])
+        self.assertEqual(speedtest.parse_ctx_list(None), [1024, 32768, 131072])
         self.assertEqual(speedtest.format_ctx_label(1024), "1k")
         self.assertEqual(speedtest.format_ctx_label(65536), "64k")
         self.assertEqual(speedtest.format_ctx_label(262144), "256k")
@@ -161,7 +161,8 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(speedtest.format_ctx_label(30420), "32k")
         self.assertEqual(speedtest.format_ctx_label(48000), "48000")  # 不在任何档位 ±10% 内，不强行归档
         self.assertEqual(speedtest.effective_runs_for_ctx(1024, 3), 3)
-        self.assertEqual(speedtest.effective_runs_for_ctx(32768, 3), 2)
+        self.assertEqual(speedtest.effective_runs_for_ctx(32768, 3), 1)
+        self.assertEqual([speedtest.effective_runs_for_ctx(c, 7, True) for c in (1024, 32768, 65536, 131072)], [7, 3, 1, 1])
         self.assertEqual(speedtest.effective_runs_for_ctx(65536, 3), 1)
         self.assertEqual(speedtest.effective_runs_for_ctx(262144, 3), 1)
         self.assertEqual(speedtest.normalize_kv_cache("FP16"), "f16")
@@ -4299,7 +4300,7 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(speedtest.parse_ctx_list("1K， 32k 8192,1k"), [1024, 32768, 8192])
         self.assertEqual(speedtest.parse_ctx_list("0.5k"), [512])
         for blank in (None, "", "  "):
-            self.assertEqual(speedtest.parse_ctx_list(blank), speedtest.DEFAULT_CTX_TIERS)
+            self.assertEqual(speedtest.parse_ctx_list(blank), [1024, 32768, 131072])
 
     def test_invalid_ctx_stops_before_anything_runs(self):
         import ui
@@ -4383,6 +4384,14 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(status["state"], "done", status)
         return run.call_args, status["payload"]
 
+    def test_webui_quick_distinct_from_custom_1k(self):
+        call = self._ui("--quick")
+        run, _ = self._run_job(call, {})
+        self.assertEqual(run.args[2], [1024])
+        self.assertTrue(run.kwargs["quick"])
+        run, _ = self._run_job(call, {"ctx": "1k", "quick": False})
+        self.assertFalse(run.kwargs["quick"])
+
     def test_webui_pro_mode_and_form_override(self):
         call = self._ui("--pro", "--runs", "7")
         page = call("/")[1]
@@ -4426,7 +4435,7 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_webui_without_options_keeps_the_defaults(self):
         run, payload = self._run_job(self._ui(), {})
-        self.assertEqual(run[0][2:5], (speedtest.DEFAULT_CTX_TIERS, 256, 3))
+        self.assertEqual(run[0][2:5], ([1024, 32768, 131072], 256, 3))
         self.assertEqual((run[1]["warmup"], run[1]["code"]), (True, True))
         self.assertIn("client_id", payload)
 
@@ -4634,20 +4643,22 @@ class MeasurementQualityTests(unittest.TestCase):
             with self.subTest(override=override):
                 self.assertEqual(quality([self.sample(), self.sample(), self.sample(**override)])["confidence"], grade)
 
-    def test_pro_fixed_rounds_without_best_of(self):
+    def test_pro_rounds_without_best_of(self):
         self.assertTrue(speedtest.parse_args(["--pro"]).pro)
         self.assertFalse(speedtest.parse_args([]).pro)
         for requested, n in [(3, 5), (7, 7), (12, 10)]:
-            samples = [self.sample(tg_tps=t) for t in [15]*n + [30]*n + [20]*n]
+            # 顺序：1k → 代码 → 32k → 64k；1k 比更长的档位慢也不重测
+            samples = [self.sample(tg_tps=v) for v in [15]*n + [20]*n + [30]*3 + [25]]
             with mock.patch.object(speedtest, "run_single_completion", side_effect=samples) as run, \
                     mock.patch.object(speedtest, "server_busy", return_value=False), \
                     mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None), \
                     mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=4):
-                results = speedtest.run_benchmark_tiers("local", "m", [1024, 65536], 256, requested,
-                    warmup=False, pro=True, drafter="test", log=lambda *args: None)
-            self.assertEqual(run.call_count, n*3)
-            self.assertEqual([r["sample_count"] for r in results], [n]*3)
-            self.assertEqual([r["tg_tps"] for r in results], [15, 30, 20])
+                results = speedtest.run_benchmark_tiers("local", "m", [1024, 32768, 65536], 256, requested,
+                    warmup=False, pro=True, ctx_limit=65536, drafter="test", log=lambda *args: None)
+            self.assertEqual(run.call_count, n*2 + 4)
+            self.assertEqual([r["sample_count"] for r in results], [n, 3, 1, n])
+            self.assertEqual([r["tg_tps"] for r in results], [15, 30, 25, 20])
+            self.assertEqual(results[-1]["workload"], "code")
             self.assertTrue(all(r["mode"] == "pro" for r in results))
 
     def test_native_estimated_count_warning(self):
@@ -4678,3 +4689,147 @@ class MeasurementQualityTests(unittest.TestCase):
         self.assertNotIn("预计还需", speedtest.tier_progress(5, 5, 960))
         self.assertEqual(speedtest.measurement_quality(samples[-2:])["confidence"], "N/A")
         self.assertEqual(speedtest.measurement_quality(samples[-1:])["sample_count"], 0)
+
+
+class TestModeTests(unittest.TestCase):
+    """Presets picked from a menu, slow-tier question, 64k fallback and keeping results on Ctrl+C."""
+
+    def _run(self, ctxs, fail=None, pp=3000.0, slow_first=False, **kw):
+        calls: List[int] = []
+
+        def fake_bc(endpoint, model, target, gen, runs, **k):
+            calls.append("code" if k.get("workload") == "code" else target)
+            if fail and target in fail and k.get("workload") != "code":
+                raise fail[target]
+            res = {"ctx_prompt": target, "tg_tps": 30.0 if slow_first and target == 1024 else 50.0, "pp_tps": pp, "gen_tokens": gen, "runs": 1}
+            return (dict(res, workload="code") if k.get("workload") == "code" else res), 4.0
+
+        with mock.patch.object(speedtest, "benchmark_context", side_effect=fake_bc), \
+                mock.patch.object(speedtest, "server_busy", return_value=False), \
+                mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None), \
+                mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=4.0):
+            res = speedtest.run_benchmark_tiers("local", "m", ctxs, 256, 3, warmup=False, drafter="x",
+                                                log=lambda *a: None, **kw)
+        return calls, [r.get("workload") or r["ctx_prompt"] for r in res]
+
+    STD = [1024, 32768, 131072]
+
+    def test_menu_choices(self):
+        for answer, ctx, pro in (("", "1k,32k,128k", False), ("1", "1k,32k,128k", False), ("乱输", "1k,32k,128k", False),
+                                 ("2", "1k", False), ("3", "1k,32k,64k,128k,256k", False), ("4", "1k,32k,128k", True)):
+            args = speedtest.parse_args([])
+            with mock.patch("builtins.input", return_value=answer), mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual((speedtest.choose_test_mode(args), args.pro), (ctx, pro), answer)
+
+            self.assertEqual(args.quick, answer == "2")
+
+    def test_quick_cli_and_web(self):
+        import ui
+        args = speedtest.parse_args(["--quick"])
+        self.assertEqual(args.ctx, "1k")
+        self.assertTrue(ui.options_from_args(speedtest, args)["quick"])
+        self.assertIn('data-mode="quick"', ui.render_page("token", "local"))
+        for extra in (["--pro"], ["--ctx", "32k"]):
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                speedtest.parse_args(["--quick"] + extra)
+
+    def test_quick_sample_counts(self):
+        with mock.patch.object(speedtest, "run_single_completion", return_value=MeasurementQualityTests().sample()), \
+                mock.patch.object(speedtest, "server_busy", return_value=False), \
+                mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None), \
+                mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=4):
+            res = speedtest.run_benchmark_tiers("local", "m", [1024], 256, 3, warmup=False, quick=True,
+                                                drafter="test", log=lambda *args: None)
+        self.assertEqual([r["sample_count"] for r in res], [3, 1])
+        self.assertEqual([r["mode"] for r in res], ["quick", "quick"])
+        self.assertEqual(res[-1]["workload"], "code")
+
+    def test_declining_long_tier_also_stops_retries(self):
+        calls, results = self._run(self.STD, pp=300, adaptive=True, slow_first=True, confirm=lambda *_: False)
+        self.assertEqual(calls, [1024, "code", 32768])
+        self.assertEqual(results, [1024, 32768, "code"])
+
+    def test_confirmation_thresholds_include_32k(self):
+        for tiers, pro, pp, expected in [
+                (self.STD, False, 200, ["32k"]), (self.STD, False, 300, ["128k"]),
+                (speedtest.KNOWN_CTX_TIERS, False, 300, ["256k"]),
+                (self.STD, True, 200, ["128k"]), (self.STD, True, 180, ["32k"])]:
+            asked = []
+            self._run(tiers, pp=pp, adaptive=True, pro=pro, confirm=lambda label, *_: asked.append(label) or False)
+            self.assertEqual(asked, expected)
+
+    def test_code_runs_before_long_tiers_and_is_reported_last(self):
+        calls, res = self._run(self.STD)
+        self.assertEqual(calls, [1024, "code", 32768, 131072])
+        self.assertEqual(res, self.STD + ["code"])
+
+    def test_slow_tier_is_asked_about(self):
+        asked = []
+        for go in (False, True):
+            calls, res = self._run(self.STD, pp=300.0, adaptive=True,
+                                   confirm=lambda lbl, s, r: asked.append((lbl, s)) or go)
+            self.assertEqual(131072 in res, go)
+            self.assertIn("code", res)
+        self.assertEqual([a[0] for a in asked], ["128k", "128k"])
+        self.assertGreater(asked[0][1], 180)
+
+    def test_fast_machine_or_typed_tiers_are_not_asked(self):
+        def never(*_a):
+            raise AssertionError("should not ask")
+        self.assertIn(131072, self._run(self.STD, adaptive=True, confirm=never)[1])
+        self.assertIn(131072, self._run(self.STD, pp=200.0, adaptive=False, confirm=never)[1])
+
+    def test_falls_back_to_64k(self):
+        self.assertEqual(self._run(self.STD, adaptive=True, ctx_limit=100000)[1], [1024, 32768, 65536, "code"])
+        self.assertEqual(self._run(self.STD, adaptive=True, ctx_limit=40000)[1], [1024, 32768, "code"])
+        self.assertEqual(self._run(self.STD, adaptive=True, fail={131072: RuntimeError("oom")})[1],
+                         [1024, 32768, 65536, "code"])
+        calls, _ = self._run(self.STD, adaptive=True, fail={131072: TimeoutError("slow")})
+        self.assertNotIn(65536, calls)
+        self.assertEqual(self._run(self.STD, ctx_limit=100000)[1], [1024, 32768, "code"])
+
+    def test_interrupt_keeps_finished_tiers(self):
+        stop = {131072: KeyboardInterrupt()}
+        self.assertEqual(self._run(self.STD, fail=stop, keep_partial=True)[1], [1024, 32768, "code"])
+        with self.assertRaises(KeyboardInterrupt):
+            self._run(self.STD, fail=stop)
+        with self.assertRaises(KeyboardInterrupt):
+            self._run(self.STD, fail={1024: KeyboardInterrupt()}, keep_partial=True)
+
+    def test_webui_asks_the_page(self):
+        import ui
+        import urllib.request
+        srv, tok = ui.create_ui_server(speedtest, "http://127.0.0.1:9/x", "", options={})
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def call(path, body=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}{path}",
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"X-Speedtest-Token": tok})
+            with opener.open(req, timeout=10) as resp:
+                return json.loads(resp.read())
+
+        for go in (True, False):
+            got = []
+
+            def fake(*_a, **kw):
+                got.append((kw["adaptive"], kw["confirm"]("128k", 900, [])))
+                return [{"ctx_prompt": 1024, "tg_tps": 50}]
+
+            with mock.patch.object(speedtest, "run_benchmark_tiers", side_effect=fake), \
+                    mock.patch.object(speedtest, "detect_hardware", return_value={"kind": "gpu"}), \
+                    mock.patch.object(speedtest, "detect_server_ctx_limit", return_value=None), \
+                    mock.patch.object(speedtest, "probe_server", return_value={}):
+                call("/api/start", {"endpoint": "http://127.0.0.1:9/v1", "model": "m", "adaptive": True})
+                deadline, status = time.time() + 20, {}
+                while time.time() < deadline and status.get("state") not in ("done", "error"):
+                    status = call("/api/status")
+                    if status["ask"]:
+                        self.assertEqual(status["ask"], {"label": "128k", "minutes": 15})
+                        call("/api/answer", {"go": go})
+                    time.sleep(0.02)
+            self.assertEqual(status["state"], "done", status)
+            self.assertEqual(got, [(True, go)])

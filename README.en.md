@@ -21,7 +21,7 @@
 </div>
 
 > 🏆 **Get on the leaderboard as soon as you finish!**
-> Want to know how your GPU / Mac ranks among the same hardware, how many `tok/s` you are behind the top result for your card, or how others squeeze out maximum speed? Run this tool once. It automatically runs a standardized benchmark across `1k / 32k / 64k / 128k / 256k` context sizes, and once you confirm the upload you appear **in real time** on the [Local LLM Speed Leaderboard (itbanana.com/en/llm-speed)](https://itbanana.com/en/llm-speed) and the [Local LLM Hardware Picker (itbanana.com/en/llm-hardware)](https://itbanana.com/en/llm-hardware):
+> Want to know how your GPU / Mac ranks among the same hardware, how many `tok/s` you are behind the top result for your card, or how others squeeze out maximum speed? Run this tool once. It automatically runs a standardized benchmark across `1k / 32k / 128k` context sizes plus a coding task (`64k / 256k` optional), and once you confirm the upload you appear **in real time** on the [Local LLM Speed Leaderboard (itbanana.com/en/llm-speed)](https://itbanana.com/en/llm-speed) and the [Local LLM Hardware Picker (itbanana.com/en/llm-hardware)](https://itbanana.com/en/llm-hardware):
 > - 🏅 **See your rank among the same GPU and overall right away** (reaching #1 earns a dedicated champion card and a direct highlighted link)
 > - 🏷️ **Optional display name and a one-line tuning recipe** (engine version, KV cache precision, MTP on/off, etc.) so you can show off your setup and let others copy it
 > - 🔒 **100% measured on your own machine with hardware locked in**: credible, no fakes, no personal data collected
@@ -76,7 +76,7 @@ Or click **Code → Download ZIP** at the top of the GitHub page, unzip, and run
 
 On first run it asks for the UI language (`1` 简体中文 / `2` English; press Enter for your system language). The choice is remembered. Picked the wrong one? Right after you choose, the screen shows how to switch, in the other language. On macOS / Linux add the option to the one-line command, e.g. `curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.sh | bash -s -- --lang en`. On Windows set the environment variable first, e.g. `$env:LLM_SPEEDTEST_LANG="en"; irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex`. Either way the new choice is remembered.
 
-Then you get a guided terminal flow (works locally or over SSH): it detects your hardware, scans ports and models (and prompts for an API key if the server needs one) → runs the `1k / 32k / 64k / 128k / 256k` benchmarks → shows the scorecard and the plain-text JSON → optional display name / tuning note → confirm to upload and get your personal result card and a direct leaderboard link.
+Then you get a guided terminal flow (works locally or over SSH): it detects your hardware, scans ports and models (and prompts for an API key if the server needs one) → lets you pick a test by number (Enter = standard) → runs it → shows the scorecard and the plain-text JSON → optional display name / tuning note → confirm to upload and get your personal result card and a direct leaderboard link.
 
 > 💡 **No model running on this machine?** Before exiting, the tool prints a link to the [Hardware Picker](https://itbanana.com/en/llm-hardware) so you can check estimated speeds first, then come back and run a real test once a model is installed. (It only prints the link and sends no data. In a local terminal, press Enter to open it in your browser; over SSH and with `--non-interactive` it only prints.)
 
@@ -88,11 +88,12 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 | `--cli` | Go straight to terminal CLI mode (this is already the default) |
 | `--endpoint URL` | Local OpenAI-compatible URL or port (e.g. `8080` or `http://127.0.0.1:8080/v1`); auto-scans if omitted |
 | `--api-key KEY` | API key for the local server (optional, never uploaded; in interactive mode a 401 also triggers a prompt) |
-| `--ctx 1k,32k,64k,128k,256k` | Input context sizes to test, comma-separated, `k` suffix supported (default: all; sizes beyond the server limit are skipped; an invalid value stops with an error before testing) |
-| `--no-code` | Skip the code tier. After the text tiers a fixed coding task runs by default (thinking off, up to 512 tokens a run): with speculative decoding such as MTP / DFlash2, code is much faster, so this tier has its own board on the leaderboard and is never mixed with the text tiers |
+| `--ctx 1k,32k,128k` | Choose input context sizes, comma-separated, `k` suffix supported (default `1k,32k,128k`; `64k` and `256k` can be added; sizes beyond the server limit are skipped; an invalid value stops with an error before testing) |
+| `--no-code` | Skip the code tier. A fixed coding task runs by default after the first text tier (thinking off, up to 512 tokens a run): with speculative decoding such as MTP / DFlash2, code is much faster, so this tier has its own board on the leaderboard and is never mixed with the text tiers |
 | `--gen-tokens 256` | Max generated tokens per run (default `256`, same for every context size) |
-| `--pro` | Pro mode runs every tier 5 times by default. Use --runs for 5–10 rounds. No best-of retries. |
-| `--runs 3` | Runs per short-context size, median is reported (default `3`; sizes ≥64k always run once) |
+| `--quick` | Quick test with three 1k runs by default and one code run. Use `--runs` to adjust 1k. Incompatible with `--ctx` and `--pro`. |
+| `--pro` | Pro mode: 5 runs for 1k and code (`--runs` sets 5–10), 3 for 32k, 1 for longer sizes. Shows variation, no best-of retries |
+| `--runs 3` | Runs for contexts under 16k, median is reported (default `3`; 1 run at 32k and above) |
 | `--engine` / `--quant` / `--kv-cache` / `--mtp` / `--drafter` | Inference engine, quantization, KV cache precision (`f16`/`bf16`/`fp8`/`int8`/`q8_0`/`q4_0`), whether speculative decoding is on (`--mtp`, whichever drafter: MTP, DFlash2, Hybrid, etc.), and which drafter runs (`mtp`/`dflash2`/`hybrid`/`dspark`/`eagle`/`lookup`/`off`). When left out, the server's own report is used first |
 | `--name` / `--note` | Optional public display name (≤20 chars) and one-line tuning note (≤120 chars) for the leaderboard; anonymous by default |
 | `--anonymous` / `--client-id ID` | Do not attach the local random anonymous `client_id` / set a `client_id` manually (reuse your old record on a new machine) |
@@ -117,7 +118,20 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 
 ## Methodology
 
-Run `python3 speedtest.py --pro --ctx 1k,64k --runs 7 --dry-run` for seven rounds per available tier including code, reporting medians without uploading. Use `--no-code` to skip code. Pro mode clamps rounds to 5–10 even for long contexts. Standard mode retains adaptive rounds and retries.
+Pick a test by number before it starts; no flags to remember:
+
+| Test | What runs | Rough time |
+|---|---|---|
+| **Standard** (recommended, just press Enter) | 1k x3, code x1–2, 32k and 128k x1 | A few minutes on most machines |
+| **Quick** (menu 2 or `--quick`) | Three 1k runs by default and one code run | Skips long contexts for faster tuning |
+| **Full** | Standard plus 64k and 256k | About 3x standard |
+| **Pro** | Same sizes; 1k and code x5, 32k x3, 128k x1, with variation shown | About 1.5–2x standard |
+
+- From 32k onward, you are asked before a tier whose total estimated time exceeds 3 minutes in Standard or 10 minutes in Full and Pro. Press Enter to keep completed results and skip all remaining tiers and retries.
+- Try `python3 speedtest.py --quick --dry-run` for a local quick test. Add `--no-code` to skip code.
+- If 128k does not fit, 64k is tested instead.
+- In the terminal, Ctrl+C stops early and keeps finished results. Uploading is still your choice.
+- No questions are asked when you choose sizes with `--ctx` or use `--non-interactive`.
 
 Pro mode estimates a new tier using the previous tier’s speeds when available, adding 15% to prefill time plus the time to generate the full output limit. After each run, the ETA uses the mean elapsed time per completed run in this tier. The first tier and code task start estimating after one run.
 

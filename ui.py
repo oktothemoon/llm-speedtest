@@ -81,14 +81,22 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ('data-val="">不确定</button>', 'data-val="">Not sure</button>'),
     ('data-val="true">开启</button>', 'data-val="true">On</button>'),
     ('data-val="false">关闭</button>', 'data-val="false">Off</button>'),
-    ("测试上下文档位（默认全选 1k / 32k / 64k / 128k / 256k，超出服务端上限会自动跳过）",
-     "Context tiers (all of 1k / 32k / 64k / 128k / 256k by default; tiers above the server limit are skipped)"),
+    ("测试方式（超出服务端上限的档位会自动跳过）", "Test type (tiers above the server limit are skipped)"),
+    ("快速测速（仅 1k 和 1 轮代码题）", "Quick (1k and one code run only)"),
+    ("标准测速（推荐）", "Standard (recommended)"),
+    ("完整测速（加测 64k 和 256k，时间约 3 倍）", "Full (adds 64k and 256k, about 3x the time)"),
+    ("专业测速（多测几轮，显示波动率）", "Pro (more runs, shows variation)"),
+    ("标准和专业测 1k、代码、32k、128k。预计很久的档位会先问你要不要继续。",
+     "Standard and Pro test 1k, code, 32k and 128k. You are asked before any tier that would take very long."),
+    ("自选档位", "Pick tiers"),
+    ("' 预计还要约 ' + st.ask.minutes + ' 分钟。\\n\\n点「确定」继续测，点「取消」不测了，直接看成绩。'",
+     "' needs about ' + st.ask.minutes + ' more minutes.\\n\\nOK to continue, Cancel to stop and see the results.'"),
     ("高级设置（自定义上下文、轮数、本地 API Key、匿名选项）", "Advanced settings (custom contexts, runs, local API key, anonymity)"),
     ("测试上下文（支持 k 缩写）", "Contexts to test (k suffix allowed)"),
-    ("专业模式（每档 5–10 轮，耗时更长）", "Pro mode (5–10 runs per tier, takes longer)"),
-    ("专业模式每档轮数", "Runs per tier in pro mode"),
+    ("专业模式（32k 测 3 轮，更长档位 1 轮）", "Pro mode (3 runs at 32k, 1 for longer tiers)"),
+    ("1k 和代码档轮数（5–10）", "Runs for 1k and code (5–10)"),
     ("可信度 / 波动率", "Confidence / CV"),
-    ("短上下文轮数（≥64k 自动 1 轮）", "Runs per short context (≥64k always 1 run)"),
+    ("短上下文轮数（32k 及以上 1 轮）", "Runs per short context (1 run at 32k and above)"),
     ("本地服务 API Key（绝不上传）", "Local server API key (never uploaded)"),
     ('placeholder="选填"', 'placeholder="optional"'),
     ("完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）",
@@ -545,26 +553,36 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     </div>
 
     <div style="margin-top:10px;">
-      <label>测试上下文档位（默认全选 1k / 32k / 64k / 128k / 256k，超出服务端上限会自动跳过）</label>
-      <div class="chips" id="ctx-chips">
-        <button type="button" class="chip active" data-ctx="1k">1k</button>
-        <button type="button" class="chip active" data-ctx="32k">32k</button>
-        <button type="button" class="chip active" data-ctx="64k">64k</button>
-        <button type="button" class="chip active" data-ctx="128k">128k</button>
-        <button type="button" class="chip active" data-ctx="256k">256k</button>
+      <label>测试方式（超出服务端上限的档位会自动跳过）</label>
+      <div class="chips" id="mode-chips">
+        <button type="button" class="chip active" data-mode="standard">标准测速（推荐）</button>
+        <button type="button" class="chip" data-mode="quick">快速测速（仅 1k 和 1 轮代码题）</button>
+        <button type="button" class="chip" data-mode="full">完整测速（加测 64k 和 256k，时间约 3 倍）</button>
+        <button type="button" class="chip" data-mode="pro">专业测速（多测几轮，显示波动率）</button>
       </div>
+      <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。预计很久的档位会先问你要不要继续。</div>
     </div>
 
     <details>
       <summary>高级设置（自定义上下文、轮数、本地 API Key、匿名选项）</summary>
+      <div style="margin-top:10px;">
+        <label>自选档位</label>
+        <div class="chips" id="ctx-chips">
+          <button type="button" class="chip active" data-ctx="1k">1k</button>
+          <button type="button" class="chip active" data-ctx="32k">32k</button>
+          <button type="button" class="chip" data-ctx="64k">64k</button>
+          <button type="button" class="chip active" data-ctx="128k">128k</button>
+          <button type="button" class="chip" data-ctx="256k">256k</button>
+        </div>
+      </div>
       <div class="row row-3" style="margin-top:10px;">
         <div>
           <label for="ctx-input">测试上下文（支持 k 缩写）</label>
-          <input id="ctx-input" value="1k,32k,64k,128k,256k" placeholder="1k,32k,64k,128k,256k" />
+          <input id="ctx-input" value="1k,32k,128k" placeholder="1k,32k,128k" />
         </div>
         <div>
-          <label><input type="checkbox" id="pro-input" /> 专业模式（每档 5–10 轮，耗时更长）</label>
-          <label for="runs-input" id="runs-label">短上下文轮数（≥64k 自动 1 轮）</label>
+          <label><input type="checkbox" id="pro-input" /> 专业模式（32k 测 3 轮，更长档位 1 轮）</label>
+          <label for="runs-input" id="runs-label">短上下文轮数（32k 及以上 1 轮）</label>
           <input id="runs-input" type="number" min="1" max="10" value="3" />
         </div>
         <div>
@@ -622,7 +640,7 @@ const $ = (id) => document.getElementById(id);
 // 投机解码开关对成绩影响很大、必须选开没开的引擎（来自 speedtest.py 的 ENGINES 表）
 const MTP_ENGINES = __MTP_ENGINES__;
 // 启动命令里带的参数（--ctx、--runs、--anonymous 等），作为页面各项的初始值
-const DEFAULTS = Object.assign({{ ctx: '1k,32k,64k,128k,256k', ctx_tiers: [1024, 32768, 65536, 131072, 262144], runs: 3 }}, {defaults_js});
+const DEFAULTS = Object.assign({{ ctx: '1k,32k,128k', ctx_tiers: [1024, 32768, 131072], runs: 3 }}, {defaults_js});
 
 let localHw = null;
 let mtpVal = '';
@@ -742,6 +760,36 @@ function ensureOption(sel, value, label) {{
   sel.value = value;
 }}
 
+const MODES = {{
+  standard: {{ ctx: '1k,32k,128k', pro: false }},
+  quick: {{ ctx: '1k', pro: false }},
+  full: {{ ctx: '1k,32k,64k,128k,256k', pro: false }},
+  pro: {{ ctx: '1k,32k,128k', pro: true }},
+}};
+let customContext = !!DEFAULTS.custom_context;
+function currentMode() {{
+  if (customContext) return '';
+  const ctx = $('ctx-input').value.replace(/\\s/g, '').toLowerCase();
+  return Object.keys(MODES).find((m) => MODES[m].ctx === ctx && MODES[m].pro === $('pro-input').checked) || '';
+}}
+function showMode() {{
+  const mode = currentMode();
+  document.querySelectorAll('#mode-chips .chip').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+}}
+function setMode(mode) {{
+  customContext = false;
+  const ctx = MODES[mode].ctx.split(',');
+  $('ctx-input').value = MODES[mode].ctx;
+  document.querySelectorAll('#ctx-chips .chip').forEach((b) => b.classList.toggle('active', ctx.includes(b.dataset.ctx)));
+  if ($('pro-input').checked !== MODES[mode].pro) {{
+    $('pro-input').checked = MODES[mode].pro;
+    $('pro-input').onchange();
+  }}
+  showMode();
+}}
+document.querySelectorAll('#mode-chips .chip').forEach((b) => b.onclick = () => setMode(b.dataset.mode));
+$('ctx-input').oninput = () => {{ customContext = true; showMode(); }};
+
 function applyDefaults() {{
   $('ctx-input').value = DEFAULTS.ctx;
   document.querySelectorAll('#ctx-chips .chip').forEach((b) =>
@@ -755,7 +803,8 @@ function applyDefaults() {{
     if (pro.checked) standardRuns = count.value;
     count.min = pro.checked ? 5 : 1;
     count.value = pro.checked ? Math.max(5, standardRuns) : standardRuns;
-    label.textContent = pro.checked ? '专业模式每档轮数' : standardLabel;
+    label.textContent = pro.checked ? '1k 和代码档轮数（5–10）' : standardLabel;
+    showMode();
   }};
   pro.onchange();
   $('anonymous-toggle').checked = Boolean(DEFAULTS.anonymous);
@@ -898,7 +947,9 @@ document.querySelectorAll('#ctx-chips .chip').forEach((b) => {{
     const active = document.querySelectorAll('#ctx-chips .chip.active');
     if (b.classList.contains('active') && active.length <= 1) return;
     b.classList.toggle('active');
+    customContext = true;
     syncCtxFromChips();
+    showMode();
   }};
 }});
 
@@ -951,6 +1002,8 @@ $('btn-run').onclick = async () => {{
     mtp: mtpVal === '' ? null : mtpVal === 'true',
     ctx: $('ctx-input').value.trim() || DEFAULTS.ctx,
     pro: $('pro-input').checked,
+    quick: currentMode() === 'quick',
+    adaptive: currentMode() !== '',
     runs: Number($('runs-input').value) || DEFAULTS.runs,
     ram_type: ramType || null,
     ram_channels: ramCh ? Number(ramCh) : null,
@@ -977,9 +1030,19 @@ $('btn-run').onclick = async () => {{
   }}
 }};
 
+let answering = false;
 async function pollStatus() {{
+  if (answering) return;
   try {{
     const st = await api('/api/status');
+    if (st.ask && !answering) {{
+      answering = true;
+      try {{
+        const go = confirm(st.ask.label + ' 预计还要约 ' + st.ask.minutes + ' 分钟。\\n\\n点「确定」继续测，点「取消」不测了，直接看成绩。');
+        await api('/api/answer', {{ go }});
+      }} finally {{ answering = false; }}
+      return;
+    }}
     if (st.logs && st.logs.length) $('run-log').textContent = st.logs.join('\\n');
     if (st.state === 'done') {{
       clearInterval(pollTimer);
@@ -1040,7 +1103,8 @@ function renderResult(p) {{
     <div class="metric"><div class="v">${{r.pp_tps || '-'}}</div><div class="k">读题速度 (${{fmtCtx(r.ctx_prompt)}} · tok/s)</div></div>
     <div class="metric"><div class="v">${{r.ttft_ms || '-'}} ms</div><div class="k">首字延迟 (${{fmtSrc(r.source)}})</div></div>
   `;
-  if (p.results.length) {{
+  const pro = p.results.some((x) => x.mode === 'pro');
+  if (p.results.length > 1 || pro) {{
     const rows = p.results.map((x) => `
       <tr>
         <td><strong>${{x.workload === 'code' ? '代码' : fmtCtx(x.ctx_prompt)}}</strong> (${{x.ctx_prompt}})</td>
@@ -1048,12 +1112,12 @@ function renderResult(p) {{
         <td>${{x.pp_tps || '-'}} tok/s</td>
         <td>${{x.ttft_ms || '-'}} ms</td>
         <td>${{x.runs}} 轮（${{fmtSrc(x.source)}}）</td>
-        <td><b>${{['S','A','B','C','N/A'].includes(x.confidence) ? x.confidence : '—'}}</b> (${{Number(x.sample_count ?? x.runs)}}/${{Number(x.sample_total ?? x.runs)}})<br>${{['tg_tps','pp_tps','ttft_ms'].map(k => x.cv_pct?.[k] == null ? '—' : Number(x.cv_pct[k]).toFixed(2)+'%').join(' · ')}}</td>
+        ${{!pro ? '' : `<td><b>${{['S','A','B','C','N/A'].includes(x.confidence) ? x.confidence : '—'}}</b> (${{Number(x.sample_count ?? x.runs)}}/${{Number(x.sample_total ?? x.runs)}})<br>${{['tg_tps','pp_tps','ttft_ms'].map(k => x.cv_pct?.[k] == null ? '—' : Number(x.cv_pct[k]).toFixed(2)+'%').join(' · ')}}</td>`}}
       </tr>
     `).join('');
     $('tier-table-wrap').innerHTML = `
       <table class="tier-table">
-        <thead><tr><th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th><th>可信度 / 波动率<br>TG · PP · TTFT</th></tr></thead>
+        <thead><tr><th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th>${{pro ? '<th>可信度 / 波动率<br>TG · PP · TTFT</th>' : ''}}</tr></thead>
         <tbody>${{rows}}</tbody>
       </table>
     `;
@@ -1347,7 +1411,7 @@ def options_from_args(st_module: Any, args: Any) -> Dict[str, Any]:
         "kv_cache": st_module.normalize_kv_cache(args.kv_cache), "mtp": mtp, "drafter": drafter,
         "ctx_limit": args.ctx_limit, "fit": args.fit,
         "ram_type": args.ram_type, "ram_channels": args.ram_channels,
-        "pro": getattr(args, "pro", False), "ctx": args.ctx, "runs": max(1, min(10, int(args.runs or 3))),
+        "quick": getattr(args, "quick", False), "pro": getattr(args, "pro", False), "ctx": args.ctx, "runs": max(1, min(10, int(args.runs or 3))),
         "gen_tokens": max(16, min(4096, int(args.gen_tokens or 256))),
         "no_warmup": args.no_warmup, "no_code": args.no_code, "dry_run": args.dry_run,
         "anonymous": args.anonymous, "client_id": args.client_id,
@@ -1383,6 +1447,7 @@ def create_ui_server(
     page_defaults = {k: opts[k] for k in _PAGE_DEFAULT_KEYS if k in opts}
     if opts.get("ctx"):
         page_defaults["ctx_tiers"] = st_module.parse_ctx_list(opts["ctx"])
+        page_defaults["custom_context"] = not opts.get("quick")
     if opts.get("api_key"):
         page_defaults["has_api_key"] = True
     pages: Dict[str, bytes] = {}
@@ -1392,7 +1457,20 @@ def create_ui_server(
             pages[lang] = render_page(token, submit_url, lang, page_defaults, st_module.engine_options()).encode("utf-8")
         return pages[lang]
     lock = threading.Lock()
-    job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None}
+    job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None, "ask": None}
+    answered = threading.Event()
+    answer = {"go": False}
+
+    def confirm_slow_tier(label: str, seconds: float, _results: List[Dict[str, Any]]) -> bool:
+        """Let the page ask the user; no answer within 10 minutes (page closed) counts as no."""
+        answered.clear()
+        answer["go"] = False
+        with lock:
+            job["ask"] = {"label": label, "minutes": max(1, round(seconds / 60))}
+        answered.wait(600)
+        with lock:
+            job["ask"] = None
+        return answer["go"]
 
     def with_cli_model(models: List[str]) -> List[str]:
         """Put the --model choice first: the page selects the first model."""
@@ -1451,6 +1529,8 @@ def create_ui_server(
                 log=lambda msg, color=None: log(st_module.strip_ansi(msg).strip()),
                 drafter=drafter if mtp != "false" else None,
                 code=not opts.get("no_code"), pro=bool(cfg.get("pro", opts.get("pro"))),
+                adaptive=bool(form.get("adaptive")), quick=bool(cfg.get("quick")) and ctx_list == [1024],
+                confirm=confirm_slow_tier,
             )
 
             if not results:
@@ -1654,8 +1734,16 @@ def create_ui_server(
                     job["logs"] = [_t(st_module, "开始测速...", "Starting benchmark...")]
                     job["payload"] = None
                     job["error"] = None
+                    job["ask"] = None
                 t = threading.Thread(target=run_job, args=(body,), daemon=True)
                 t.start()
+                self._send_json(200, {"ok": True})
+            elif path == "/api/answer":
+                with lock:
+                    if job["ask"]:
+                        job["ask"] = None
+                        answer["go"] = body.get("go") is True
+                        answered.set()
                 self._send_json(200, {"ok": True})
             elif path == "/api/upload":
                 if opts.get("dry_run"):
