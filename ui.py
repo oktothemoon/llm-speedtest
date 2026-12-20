@@ -17,7 +17,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.83"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.84"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -42,6 +42,26 @@ def _t(st_module: Any, zh: str, en: str) -> str:
 # 网页英文版：把中文页面里的文案片段逐个替换成英文（按顺序替换，长片段在前）。
 # 页面只维护一份中文模板，新增中文文案时在这里补上对应英文；测试会检查英文页面里没有漏掉的中文。
 _EN_PAIRS: List[Tuple[str, str]] = [
+    ("failed.join('、') + ' 未通过，没有计入成绩。原因见上方「运行日志」。'",
+     "failed.join(', ') + ' failed and is not in the results. See the run log above for the reason.'"),
+    ("数据与隐私 · 确认后才上传", "Privacy · Upload only after confirmation"),
+    ("本地模型测速", "Local LLM benchmark"),
+    ("服务与模型", "Server and model"),
+    (">硬件与推理<", ">Hardware and inference<"),
+    ("本机接口地址或端口", "Local endpoint or port"),
+    ("量化格式", "Quantization"),
+    ("天梯对应模型", "Leaderboard model"),
+    ("KV Cache 精度", "KV cache precision"),
+    ("本机设备", "Local device"),
+    ("<b>标准测速</b>推荐 · 四档测试", "<b>Standard</b>Recommended · 4 workloads"),
+    ("<b>快速测速</b>1k 和一轮代码题", "<b>Quick</b>1k and one code run"),
+    ("<b>完整测速</b>加测 64k、256k · 约 3 倍耗时", "<b>Full</b>Adds 64k and 256k · ~3× time"),
+    ("<b>专业测速</b>多轮采样 · 显示波动率", "<b>Pro</b>Multiple runs with variability"),
+    ("测速配置", "Test settings"),
+    ("运行日志", "Run log"),
+    ("查看上传内容", "Review upload"),
+    ("署名与调优备注（选填）", "Nickname and tuning notes (optional)"),
+    ("测速成绩", "Test results"),
     ("const SITE = 'https://itbanana.com/';", "const SITE = 'https://itbanana.com/en/';"),
     ('<html lang="zh-CN">', '<html lang="en">'),
     ("llm-speedtest · 本地大模型速度天梯图实测", "llm-speedtest · Local LLM Speed Leaderboard Benchmark"),
@@ -239,6 +259,10 @@ def render_page(token: str, default_submit_url: str, lang: str = "zh", defaults:
 def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[str, Any]] = None) -> str:
     # 写进 <script> 里，"<" 要转义，防止备注之类的内容提前结束脚本
     defaults_js = json.dumps(defaults or {}).replace("<", "\\u003c")
+    wave = "".join(
+        f'<path d="M0 {135-i*2} C175 {155-i*5} 185 {-90+i*7} 330 {55+i*3} S490 {-10+i*6} 560 {-15+i*3}" opacity=".55"/>'
+        for i in range(28)
+    )
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -274,7 +298,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     line-height: 1.5;
   }}
-  .wrap {{ max-width: 780px; margin: 24px auto 60px; padding: 0 16px; }}
+  .wrap {{ max-width: 1100px; margin: 24px auto 60px; padding: 0 16px; }}
   .lang-switch {{ font-size: 13px; color: inherit; opacity: .75; }}
   header {{ display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; gap: 12px; flex-wrap: wrap; }}
   h1 {{ margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }}
@@ -391,7 +415,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .tier-table td.num {{ font-variant-numeric: tabular-nums; font-weight: 600; color: var(--accent); }}
   pre {{
     background: #111827; color: #e5e7eb; padding: 12px 14px; border-radius: 10px;
-    font-size: 12px; overflow-x: auto; max-height: 280px; margin: 10px 0 12px;
+    font-size: 12px; overflow-x: auto; max-height: 128px; margin: 10px 0 12px;
   }}
   .log {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 10px; }}
   .actions {{ display: flex; gap: 10px; flex-wrap: wrap; }}
@@ -439,35 +463,132 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     position: fixed; inset: 0; width: 100vw; height: 100vh;
     pointer-events: none; z-index: 9999;
   }}
+  body {{ background: #f2f5f6; color: #162c38; }}
+  header {{ align-items: center; }}
+  header > div {{ flex: 1 1 380px; }}
+  h1 {{ letter-spacing: -.035em; }}
+  .card {{ box-shadow: 0 5px 18px #19384a08; border-color: #dce5ea; }}
+  .card-title {{ font-size: 16px; }}
+  .card-title > span:first-child {{ border-left: 3px solid var(--accent); padding-left: 9px; }}
+  summary {{ padding: 8px 0; color: var(--accent-hover); font-weight: 600; }}
+  summary:focus-visible, button:focus-visible {{ outline: 3px solid #38bdf8; outline-offset: 2px; }}
+  #settings {{ margin: 0 0 10px; }}
+  #settings[open] > summary {{ margin-bottom: 4px; }}
+  #settings:not([open]) > summary {{ padding: 11px 16px; background: white; border: 1px solid var(--line); border-radius: 10px; }}
+  #mode-chips {{ display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }}
+  #mode-chips .chip {{ text-align: left; border-radius: 9px; padding: 9px 12px; white-space: normal; }}
+  .log {{ max-height: 180px; overflow: auto; overflow-wrap: anywhere; padding: 12px; margin: 0; background: #f5f7fa; border-radius: 8px; }}
+  #result-box {{ font-variant-numeric: tabular-nums; }}
+  #tier-table-wrap {{ overflow: auto; max-height: 300px; }}
+  .tier-table {{ margin: 0; white-space: nowrap; }}
+  .tier-table th {{ position: sticky; top: 0; background: #edf3f6; }}
+  .metric {{ text-align: left; background: #f1f6f8; border: 0; padding: 14px 18px; }}
+  .metric:first-child {{ background: #105752; }}
+  .metric:first-child .v {{ color: white; }}
+  .metric:first-child .k {{ color: #b8eee5; }}
+  .metric .v {{ font-size: 28px; letter-spacing: -.03em; overflow-wrap: anywhere; }}
+  #review {{ border-top: 1px solid var(--line); margin-bottom: 10px; }}
+  .actions button {{ padding: 12px; }}
+  @media (max-width: 640px) {{
+    .wrap {{ margin-top: 14px; padding: 0 10px; }}
+    .card {{ padding: 14px; }}
+    h1 {{ font-size: 18px; }}
+    #mode-chips {{ grid-template-columns: 1fr; }}
+    .score-grid {{ gap: 5px; }}
+    .metric {{ padding: 10px 6px; }}
+    .metric .v {{ font-size: clamp(15px,4vw,21px); }}
+    .metric .k {{ font-size: 11px; }}
+    .row > *, select, input {{ min-width: 0; max-width: 100%; }}
+    .wrap {{ overflow-wrap: anywhere; }}
+  }}
+  header {{
+    position: relative; isolation: isolate; overflow: hidden; padding: 22px 30px;
+    background: linear-gradient(110deg,#101c26 35%,#103f43); color: white;
+    border-radius: 18px; margin-bottom: 0;
+  }}
+  .wave {{ position: absolute; right: 0; top: 0; height: 100%; width: 51%; z-index: -1; }}
+  .brand {{ color: #7bf3cc; font: bold 11px ui-monospace, monospace; letter-spacing: .17em; }}
+  h1 {{ font-size: 29px; margin: 4px 0; letter-spacing: -.02em; }}
+  header .sub {{ color: #bfd1da; max-width: 54%; font-size: 12px; }}
+  .lang-switch {{ align-self: flex-start; background: #102934; border: 1px solid #ffffff40; padding: 5px 12px; border-radius: 20px; text-decoration: none; opacity: 1; }}
+  .wrap > details:first-of-type {{ margin: 2px 0; }}
+  .wrap > details:first-of-type summary {{ color: #536773; font-weight: 400; font-size: 12px; }}
+  #settings[open]:has(~ section #result-box.hidden) > summary {{ display: none; }}
+  .setup {{ display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }}
+  .setup .card {{ min-width: 0; }}
+  .setup .card-title {{ margin-bottom: 16px; }}
+  .setup .card-title span:first-child {{ border: 0; padding: 0; }}
+  .setup .card-title span:first-child::before {{
+    content: '01'; color: var(--accent); background: #e6f6f1; padding: 5px 7px;
+    border-radius: 6px; margin-right: 10px; font: bold 13px monospace;
+  }}
+  .setup section + section .card-title span:first-child::before {{ content: '02'; }}
+  .setup .row:last-child {{ margin-bottom: 0; }}
+  .setup label {{ font-weight: 500; color: #506171; }}
+  .locked-box {{ background: #f3f7f8; padding: 10px 14px; border: none; }}
+  .locked-head .badge {{ background: transparent; padding: 0; }}
+  .locked-main {{ margin-top: 2px; }}
+  input:not([type=checkbox]), select {{ min-height: 39px; background-color: #fbfcfd; border-color: #dce3e7; }}
+  .btn-primary {{ background: #10685e; }}
+  .btn-lg {{ box-shadow: 0 4px 10px #09625620; }}
+  .modes {{ padding-bottom: 10px; }}
+  #mode-chips {{ grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }}
+  #mode-chips .chip {{ line-height: 1.6; color: #526370; background: #f6f8fa; border-color: transparent; }}
+  #mode-chips .chip:hover {{ border-color: #8dbdb2; }}
+  #mode-chips .active {{ background: #edf9f5; border-color: var(--accent); color: #095f54; }}
+  #mode-chips b {{ display: block; font-size: 14px; color: #152f39; }}
+  #mode-chips b::before {{ content:''; display:inline-block; width:9px; height:9px; border: 2px solid #bbc8ce; border-radius:50%; margin-right:7px; }}
+  #mode-chips .active b::before {{ background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 2px white; }}
+  .metric:first-child {{ background: linear-gradient(115deg,#102431,#115950); }}
+  .metric .v {{ font-family: ui-monospace, monospace; }}
+  @media (max-width: 860px) {{
+    .setup {{ grid-template-columns: minmax(0,1fr); gap: 0; }}
+    #mode-chips {{ grid-template-columns: repeat(2,minmax(0,1fr)); }}
+    header {{ padding: 18px; flex-wrap: nowrap; }}
+    header .sub {{ max-width: none; }}
+    .wave {{ opacity: .25; }}
+    h1 {{ font-size: 23px; }}
+    .lang-switch {{ white-space: nowrap; }}
+  }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
+    <svg class="wave" viewBox="0 0 540 140" preserveAspectRatio="none" aria-hidden="true" fill="none" stroke="url(#mint)">
+      <defs><linearGradient id="mint"><stop stop-color="#50e9bc" stop-opacity="0"/><stop offset=".55" stop-color="#43e6ac"/><stop offset="1" stop-color="#bbffe9"/></linearGradient></defs>
+      {wave}
+    </svg>
     <div>
-      <h1>llm-speedtest · 本地大模型速度天梯图实测</h1>
+      <div class="brand">/// &nbsp; LLM SPEEDTEST</div>
+      <h1>本地模型测速</h1>
       <div class="sub">测完实时上榜 itbanana.com/llm-speed · 对比同款硬件真实速度与调优上限</div>
     </div>
-    <span class="badge">🔒 仅限本机实测认证</span>
+
     <!--LANG_SWITCH-->
   </header>
 
+  <details><summary>数据与隐私 · 确认后才上传</summary>
   <div class="trust">
     <strong>🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：</strong>
     本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，点击确认才会上传。
   </div>
 
+  </details>
+  <details id="settings" open>
+    <summary>测速配置</summary>
+  <div class="setup">
   <!-- Step 1: Server & Model -->
   <section class="card">
     <div class="card-title">
-      <span>1. 本机推理服务与模型</span>
+      <span>服务与模型</span>
       <span id="conn-badge" class="sub">检测中...</span>
     </div>
 
     <div id="local-bar">
       <div class="row row-1">
         <div>
-          <label for="local-endpoint">本机接口地址（已自动扫描，如有自定义端口可直接填端口号如 8080 或完整地址后点重新检测）</label>
+          <label for="local-endpoint">本机接口地址或端口</label>
           <div class="inline">
             <input id="local-endpoint" placeholder="http://127.0.0.1:8080/v1 或端口号 8080" />
             <button id="btn-local-probe" class="btn btn-ghost" type="button" disabled>重新检测</button>
@@ -484,14 +605,14 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         <select id="model-select"></select>
       </div>
       <div>
-        <label for="quant-input">量化版本（自动识别，可按需修改）</label>
+        <label for="quant-input">量化格式</label>
         <input id="quant-input" list="quant-options" autocomplete="off" placeholder="点击选择或直接输入，例如 Q4_K_M" />
         <datalist id="quant-options"></datalist>
       </div>
     </div>
-    <div class="row" style="margin-top:10px;">
+    <div class="row row-1" style="margin-top:10px;">
       <div>
-        <label for="lb-model-select">天梯模型（自动识别，可按需修改）</label>
+        <label for="lb-model-select">天梯对应模型</label>
         <select id="lb-model-select"></select>
         <div id="lb-model-hint" class="sub hidden" style="margin-top:6px;color:#b45309;"></div>
       </div>
@@ -501,7 +622,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   <!-- Step 2: Hardware & Software -->
   <section class="card">
     <div class="card-title">
-      <span>2. 本机硬件与推理配置</span>
+      <span>硬件与推理</span>
       <span id="hw-hint" class="sub">本机硬件已锁定</span>
     </div>
 
@@ -509,7 +630,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     <div id="local-hw-view">
       <div class="locked-box">
         <div class="locked-head">
-          <span class="badge">🔒 本机自动采集并锁定（不可篡改）</span>
+          <span class="badge">本机设备</span>
           <span class="sub" id="local-hw-os"></span>
         </div>
         <div class="locked-main" id="local-hw-main"><span class="spinner spinner-dark" aria-hidden="true"></span> 正在识别本机硬件...</div>
@@ -527,7 +648,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         </select>
       </div>
       <div>
-        <label for="kv-select">KV Cache 精度（选填，长上下文关键参数）</label>
+        <label for="kv-select">KV Cache 精度</label>
         <select id="kv-select">
           <option value="">不确定 / 跳过</option>
           <option value="f16">F16 / FP16（默认不量化）</option>
@@ -566,13 +687,16 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
       </div>
     </div>
 
-    <div style="margin-top:10px;">
+  </section>
+  </div>
+  <section class="card modes">
+    <div>
       <label>测试方式（超出服务端上限的档位会自动跳过）</label>
       <div class="chips" id="mode-chips">
-        <button type="button" class="chip active" data-mode="standard">标准测速（推荐）</button>
-        <button type="button" class="chip" data-mode="quick">快速测速（仅 1k 和 1 轮代码题）</button>
-        <button type="button" class="chip" data-mode="full">完整测速（加测 64k 和 256k，时间约 3 倍）</button>
-        <button type="button" class="chip" data-mode="pro">专业测速（多测几轮，显示波动率）</button>
+        <button type="button" class="chip active" data-mode="standard"><b>标准测速</b>推荐 · 四档测试</button>
+        <button type="button" class="chip" data-mode="quick"><b>快速测速</b>1k 和一轮代码题</button>
+        <button type="button" class="chip" data-mode="full"><b>完整测速</b>加测 64k、256k · 约 3 倍耗时</button>
+        <button type="button" class="chip" data-mode="pro"><b>专业测速</b>多轮采样 · 显示波动率</button>
       </div>
       <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。</div>
     </div>
@@ -613,15 +737,23 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     </details>
   </section>
 
+  </details>
   <!-- Step 3: Run & Upload -->
   <section class="card">
     <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
     <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
-    <div id="run-log" class="log hidden"></div>
+    <details id="logs" class="hidden">
+      <summary>运行日志</summary>
+      <div id="run-log" class="log"></div>
+    </details>
 
     <div id="result-box" class="hidden" style="margin-top:14px;">
+      <div class="card-title"><span>测速成绩</span><span class="sub" id="tested-model"></span></div>
+      <div id="failed-note" class="banner banner-warn hidden" role="status"></div>
       <div class="score-grid" id="score-grid"></div>
       <div id="tier-table-wrap" class="hidden"></div>
+      <details id="metadata">
+        <summary>署名与调优备注（选填）</summary>
       <div class="row" style="margin-top:12px;">
         <div>
           <label for="nickname-input">天梯署名（选填，≤20字，留空匿名，不可含网址）</label>
@@ -632,11 +764,15 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
           <input id="note-input" maxlength="120" placeholder="如：Strata 0.2.15 + fa=on + DDR5-6400" />
         </div>
       </div>
+      </details>
+      <details id="review" open>
+      <summary>查看上传内容 · JSON</summary>
       <div class="card-title" style="margin-top:10px;">
         <span>完整明文 JSON（含上方自愿填写的署名/备注，无任何隐私采集）</span>
         <button id="btn-copy" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" type="button">复制 JSON</button>
       </div>
       <pre id="json-preview"></pre>
+      </details>
       <div id="upload-msg" class="banner hidden"></div>
       <div id="celeb-box" class="celeb hidden"></div>
       <div class="actions">
@@ -1031,13 +1167,17 @@ $('btn-run').onclick = async () => {{
   $('result-box').classList.add('hidden');
   $('upload-msg').classList.add('hidden');
   $('run-log').textContent = '正在预热并执行测速，请稍候，进度会实时显示在这里...';
-  $('run-log').classList.remove('hidden');
+  $('celeb-box').classList.add('hidden');
+  $('tested-model').textContent = model;
+  $('logs').classList.remove('hidden');
+  $('logs').open = true;
 
   try {{
     await api('/api/start', body);
     clearInterval(pollTimer);
     pollTimer = setInterval(pollStatus, 700);
   }} catch (e) {{
+    $('logs').open = true;
     $('run-log').textContent = '启动失败：' + e.message;
     setRunning(false);
     $('btn-run').disabled = false;
@@ -1091,7 +1231,10 @@ async function pollStatus() {{
       return;
     }}
     renderProgress(st.progress, st.state === 'running');
-    if (st.logs && st.logs.length) $('run-log').textContent = st.logs.join('\\n');
+    const log = $('run-log');
+    const atEnd = log.scrollHeight - log.scrollTop <= log.clientHeight + 8;
+    if (st.logs?.length) log.textContent = st.logs.join('\\n');
+    if (atEnd) log.scrollTop = log.scrollHeight;
     if (st.state === 'done') {{
       clearInterval(pollTimer);
       setRunning(false);
@@ -1099,12 +1242,15 @@ async function pollStatus() {{
       stopRunTicker('重新测速');
       lastPayload = st.payload;
       renderResult(st.payload);
+      renderFailed(st.progress);
     }} else if (st.state === 'error') {{
       clearInterval(pollTimer);
       setRunning(false);
       $('btn-run').disabled = false;
       stopRunTicker('重新测速');
+      $('logs').open = true;
       $('run-log').textContent = (st.logs || []).join('\\n') + '\\n错误：' + st.error;
+      log.scrollTop = log.scrollHeight;
     }}
   }} catch {{}}
 }}
@@ -1140,12 +1286,20 @@ function fmtSrc(s) {{
   return s === 'timings' ? '服务端精确计时' : '客户端流式计时';
 }}
 
+// 测完后进度条会收起，未通过的档位要在成绩上方单独说明
+function renderFailed(p) {{
+  const failed = p ? p.failed.map(i => p.plan[i]) : [];
+  $('failed-note').textContent = failed.length ? failed.join('、') + ' 未通过，没有计入成绩。原因见上方「运行日志」。' : '';
+  $('failed-note').classList.toggle('hidden', !failed.length);
+}}
+
 function renderResult(p) {{
   const r = p.results[0];
   try {{
     const savedNick = localStorage.getItem('llm-speedtest:nickname') || '';
     if (savedNick && !$('nickname-input').value) $('nickname-input').value = savedNick;
   }} catch {{}}
+  $('metadata').open = Boolean($('nickname-input').value || $('note-input').value);
   $('score-grid').innerHTML = `
     <div class="metric"><div class="v">${{r.tg_tps}}</div><div class="k">生成速度 (${{fmtCtx(r.ctx_prompt)}} · tok/s)</div></div>
     <div class="metric"><div class="v">${{r.pp_tps || '-'}}</div><div class="k">读题速度 (${{fmtCtx(r.ctx_prompt)}} · tok/s)</div></div>
@@ -1174,7 +1328,12 @@ function renderResult(p) {{
     $('tier-table-wrap').classList.add('hidden');
   }}
   syncPublicMetaToPayload();
+  $('settings').open = false;
+  $('logs').open = false;
+  $('review').open = true;  // 承诺过上传前展示完整明文 JSON
+  $('progress-box').classList.add('hidden');
   $('result-box').classList.remove('hidden');
+  $('settings').scrollIntoView({{ block: 'start' }});
   $('btn-upload').disabled = Boolean(DEFAULTS.dry_run);
   $('btn-upload').textContent = DEFAULTS.dry_run ? '仅测速模式（--dry-run），不上传' : '确认上传至 itbanana.com';
 }}

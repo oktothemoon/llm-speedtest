@@ -4951,6 +4951,18 @@ class TestModeTests(unittest.TestCase):
             self.assertEqual(got, [(True, go)])
 
 
+class ResultPageTests(unittest.TestCase):
+    def test_failed_tiers_and_upload_json_stay_visible(self):
+        import ui
+        html = ui._render_html("tok", "https://example.com/submit")
+        self.assertIn('<details id="review" open>', html)
+        self.assertNotIn("$('review').open = false", html)
+        self.assertIn("$('review').open = true", html)
+        self.assertIn('id="failed-note"', html)
+        self.assertIn("renderFailed(st.progress)", html)
+        self.assertIn(" 未通过，没有计入成绩", html)
+
+
 class ProgressTests(unittest.TestCase):
     def test_bar(self):
         with mock.patch.dict(os.environ, {"WT_SESSION": "1"}):
