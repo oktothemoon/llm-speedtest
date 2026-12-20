@@ -35,7 +35,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.78"
+CLIENT_VERSION = "0.3.79"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1487,6 +1487,40 @@ def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
         f"成绩已保存。天梯图目前只展示 {live}，{name} 的榜单开放后就能在天梯图上看到这条成绩。",
         f"Result saved. The leaderboard currently shows only {live}; this result will appear "
         f"once a {name} board opens.",
+    )
+
+
+def unranked_notice(payload: Dict[str, Any], resp: Any) -> Optional[str]:
+    """The model has a board but the server sent no ranking: say why when we can tell, and never claim "上榜".
+    None when there is a ranking, the model has no board (board_notice covers it) or results await review."""
+    resp = resp if isinstance(resp, dict) else {}
+    if isinstance(resp.get("ranking"), dict) or (payload.get("model") or {}).get("model_id") not in LIVE_BOARD_MODEL_IDS:
+        return None
+    saved = [r for r in resp.get("results") or [] if isinstance(r, dict)]
+    if any(r.get("status") == "flagged" for r in saved):
+        return None
+
+    def gen_lengths(rows: Any) -> List[float]:
+        return [r["gen_tokens"] for r in rows or []
+                if isinstance(r, dict) and isinstance(r.get("gen_tokens"), (int, float))]
+
+    # 服务端没带生成长度时，用本地这次测的
+    gens = gen_lengths(saved) or gen_lengths(payload.get("results"))
+    if gens and max(gens) < LADDER_MIN_GEN_TOKENS:
+        return T(
+            f"成绩已保存，但每轮生成不足 {LADDER_MIN_GEN_TOKENS} 个 token，太短测不准，不计入天梯。",
+            f"Result saved, but each run generated fewer than {LADDER_MIN_GEN_TOKENS} tokens, too short to be accurate, "
+            f"so it does not count on the leaderboard.",
+        )
+    if (payload.get("hardware") or {}).get("gpu_mix"):
+        return T(
+            "成绩已保存。多卡混搭不和单卡一起排名，按速度列在天梯图的「多卡混搭」分区。",
+            "Result saved. Mixed multi-GPU setups are not ranked with single-card setups; "
+            "they are listed by speed in the \"Mixed multi-GPU\" section.",
+        )
+    return T(
+        "成绩已保存，但这次没拿到排名结果，可以稍后打开链接查看。",
+        "Result saved, but no ranking came back this time. Open the link later to check.",
     )
 
 
@@ -6142,7 +6176,7 @@ def print_upload_ceremony(
     has_flagged = any(
         isinstance(r, dict) and r.get("status") == "flagged" for r in (resp.get("results") or [])
     ) if isinstance(resp.get("results"), list) else False
-    not_on_board = board_notice(mdl.get("model_id"), ranking)
+    not_on_board = board_notice(mdl.get("model_id"), ranking) or unranked_notice(payload, resp)
     is_low = bool(ranking and ranking.get("low_quant"))
     # 显卡还没收录进网站硬件库：成绩已先列在天梯的「暂未收录的显卡」分区，不参与同配置排名
     is_unlisted = bool(ranking and ranking.get("unlisted_hw"))
@@ -6169,7 +6203,7 @@ def print_upload_ceremony(
     elif ranking:
         title = T("★ 恭喜上榜！实测成绩已载入速度天梯图 ★", "★ Congrats! Your result is on the speed leaderboard ★")
     else:
-        title = T("★ 恭喜！你的本机实测已成功上榜 ★", "★ Congrats! Your local benchmark made the leaderboard ★")
+        title = T("★ 实测已提交，成绩收到啦！ ★", "★ Submitted, result received! ★")
 
     verified = T("[本机实采认证]", "[verified local run]")
     badge = f"{T('实测编号', 'Record')} #{rec_id} · {verified}" if rec_id else verified

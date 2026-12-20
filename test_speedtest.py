@@ -1431,8 +1431,29 @@ class BoardNoticeTests(unittest.TestCase):
         self.assertNotIn("成功上榜", card)
         self.assertIn("highlight=210", card)
         card = self._card("qwen38-flash-next")
-        self.assertIn("成功上榜", card)
+        self.assertNotIn("上榜", card)  # 服务端没回排名：不声称已上榜
+        self.assertIn("没拿到排名结果", card)
         self.assertIn("highlight=210", card)
+
+    def test_unranked_notice_says_why(self):
+        def note(gen=256, model="qwen38-flash-next", status="approved", ranking=None, **hw):
+            return speedtest.unranked_notice(
+                {"model": {"model_id": model}, "hardware": hw},
+                {"ranking": ranking, "results": [{"status": status, "gen_tokens": gen}]})
+
+        self.assertIn("不足 64", note(gen=63))
+        self.assertIn("没拿到排名结果", note(gen=64))
+        self.assertIn("多卡混搭", note(gpu_mix=[{"name": "RTX 5090", "count": 1}, {"name": "RTX 3090", "count": 1}]))
+        # 有排名、待审核、模型没有榜单：各有自己的提示
+        self.assertIsNone(note(ranking={"same_hw_rank": 1}))
+        self.assertIsNone(note(status="flagged"))
+        self.assertIsNone(note(model="qwen4-27b"))
+        with mock.patch.object(speedtest, "LANG", "en"):
+            self.assertIn("fewer than 64", note(gen=63))
+        # 服务端的 results 只有 id 和状态、或根本没有 results：改看本地数据
+        local = {"model": {"model_id": "qwen38-flash-next"}, "results": [{"gen_tokens": 32}]}
+        for resp in ({"results": [{"id": 1, "status": "approved"}]}, {}):
+            self.assertIn("不足 64", speedtest.unranked_notice(local, resp))
 
 
 class OneBitQuantTests(unittest.TestCase):

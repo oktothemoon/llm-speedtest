@@ -144,8 +144,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("'已复制'", "'Copied'"),
     ("'上传中...'", "'Uploading...'"),
     ("'🔒 本机实采'", "'🔒 Verified local run'"),
-    ("'🏆 恭喜！你已登上速度天梯图' : '🎉 恭喜！你的实测已成功上榜'",
-     "'🏆 Congrats! You are on the speed leaderboard' : '🎉 Congrats! Your benchmark made the leaderboard'"),
+    ("'🏆 恭喜！你已登上速度天梯图' : '📮 实测已提交，成绩收到啦！'",
+     "'🏆 Congrats! You are on the speed leaderboard' : '📮 Submitted, result received!'"),
     ("'🧪 已收录！1-bit 极限量化成绩单独排名，不计入主榜'", "'🧪 Recorded! 1-bit quants are ranked separately, not on the main board'"),
     ("`1-bit 极限量化分区排名第 ${ranking.low_rank} / ${ranking.low_total} 名（2-bit 及以上才计入主榜和同配置排名）`",
      "`#${ranking.low_rank} of ${ranking.low_total} in the 1-bit extreme quant section (only 2-bit and above count for the main board and same-setup ranking)`"),
@@ -1083,7 +1083,7 @@ $('btn-upload').onclick = async () => {{
 
     let extraLine = '';
     let bestRecId = null;
-    let celebTitle = ranking ? '🏆 恭喜！你已登上速度天梯图' : '🎉 恭喜！你的实测已成功上榜';
+    let celebTitle = ranking ? '🏆 恭喜！你已登上速度天梯图' : '📮 实测已提交，成绩收到啦！';
     if (ranking && ranking.low_quant) {{
       // 1-bit 极限量化：单独分区排名，不计入主榜 / 同配置排名
       celebTitle = '🧪 已收录！1-bit 极限量化成绩单独排名，不计入主榜';
@@ -1676,7 +1676,7 @@ def create_ui_server(
                     "review_notes": st_module.review_notice(resp) if isinstance(resp, dict) else [],
                     "board_notice": st_module.board_notice(
                         model_id, resp.get("ranking") if isinstance(resp, dict) else None
-                    ),
+                    ) or st_module.unranked_notice(payload, resp),
                     "code_note": st_module.code_tier_note(payload),
                     "prompt_note": st_module.prompt_change_note(
                         payload, resp.get("ranking") if isinstance(resp, dict) else None
