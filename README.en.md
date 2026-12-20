@@ -91,6 +91,7 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 | `--ctx 1k,32k,64k,128k,256k` | Input context sizes to test, comma-separated, `k` suffix supported (default: all; sizes beyond the server limit are skipped; an invalid value stops with an error before testing) |
 | `--no-code` | Skip the code tier. After the text tiers a fixed coding task runs by default (thinking off, up to 512 tokens a run): with speculative decoding such as MTP / DFlash2, code is much faster, so this tier has its own board on the leaderboard and is never mixed with the text tiers |
 | `--gen-tokens 256` | Max generated tokens per run (default `256`, same for every context size) |
+| `--pro` | Pro mode runs every tier 5 times by default. Use --runs for 5–10 rounds. No best-of retries. |
 | `--runs 3` | Runs per short-context size, median is reported (default `3`; sizes ≥64k always run once) |
 | `--engine` / `--quant` / `--kv-cache` / `--mtp` / `--drafter` | Inference engine, quantization, KV cache precision (`f16`/`bf16`/`fp8`/`int8`/`q8_0`/`q4_0`), whether speculative decoding is on (`--mtp`, whichever drafter: MTP, DFlash2, Hybrid, etc.), and which drafter runs (`mtp`/`dflash2`/`hybrid`/`dspark`/`eagle`/`lookup`/`off`). When left out, the server's own report is used first |
 | `--name` / `--note` | Optional public display name (≤20 chars) and one-line tuning note (≤120 chars) for the leaderboard; anonymous by default |
@@ -115,6 +116,18 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 ---
 
 ## Methodology
+
+Run `python3 speedtest.py --pro --ctx 1k,64k --runs 7 --dry-run` for seven rounds per available tier including code, reporting medians without uploading. Use `--no-code` to skip code. Pro mode clamps rounds to 5–10 even for long contexts. Standard mode retains adaptive rounds and retries.
+
+Pro mode estimates a new tier using the previous tier’s speeds when available, adding 15% to prefill time plus the time to generate the full output limit. After each run, the ETA uses the mean elapsed time per completed run in this tier. The first tier and code task start estimating after one run.
+
+CV is sample standard deviation divided by the mean, in percent, for TG, PP and TTFT. Lower is steadier. A single sample or zero mean gives —.
+
+- **S** requires native TG and PP timings, reported input and output counts, at least three clean runs and no exclusions. TG and PP CV must each be ≤5%. TTFT needs CV ≤10% or sample standard deviation ≤10ms.
+- **A** meets the native timing and count requirements but misses an S condition. **B** includes client timing. **C** includes estimated counts even when generation speed is native.
+- Only invalid timings (buffered bursts or implausible speeds) are excluded. Normal variability remains. Any exclusion caps the grade at A. If at least half the runs are invalid, the tier is discarded before saving or uploading.
+
+Each tier includes `mode`, `confidence`, `cv_pct`, valid `sample_count`, batch size `sample_total` and `excluded_runs`. A winning single retry in standard mode shows 1/1 while `runs` includes earlier attempts.
 
 - One short warm-up request is sent first (not counted) so cold starts do not skew results.
 - Each run's prompt starts with a different random run marker, preventing the engine from hitting its KV prefix cache and inflating prompt-processing speed.

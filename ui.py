@@ -85,6 +85,9 @@ _EN_PAIRS: List[Tuple[str, str]] = [
      "Context tiers (all of 1k / 32k / 64k / 128k / 256k by default; tiers above the server limit are skipped)"),
     ("高级设置（自定义上下文、轮数、本地 API Key、匿名选项）", "Advanced settings (custom contexts, runs, local API key, anonymity)"),
     ("测试上下文（支持 k 缩写）", "Contexts to test (k suffix allowed)"),
+    ("专业模式（每档 5–10 轮，耗时更长）", "Pro mode (5–10 runs per tier, takes longer)"),
+    ("专业模式每档轮数", "Runs per tier in pro mode"),
+    ("可信度 / 波动率", "Confidence / CV"),
     ("短上下文轮数（≥64k 自动 1 轮）", "Runs per short context (≥64k always 1 run)"),
     ("本地服务 API Key（绝不上传）", "Local server API key (never uploaded)"),
     ('placeholder="选填"', 'placeholder="optional"'),
@@ -560,7 +563,8 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
           <input id="ctx-input" value="1k,32k,64k,128k,256k" placeholder="1k,32k,64k,128k,256k" />
         </div>
         <div>
-          <label for="runs-input">短上下文轮数（≥64k 自动 1 轮）</label>
+          <label><input type="checkbox" id="pro-input" /> 专业模式（每档 5–10 轮，耗时更长）</label>
+          <label for="runs-input" id="runs-label">短上下文轮数（≥64k 自动 1 轮）</label>
           <input id="runs-input" type="number" min="1" max="10" value="3" />
         </div>
         <div>
@@ -742,7 +746,18 @@ function applyDefaults() {{
   $('ctx-input').value = DEFAULTS.ctx;
   document.querySelectorAll('#ctx-chips .chip').forEach((b) =>
     b.classList.toggle('active', DEFAULTS.ctx_tiers.includes(parseInt(b.dataset.ctx, 10) * 1024)));
-  $('runs-input').value = DEFAULTS.runs;
+  const pro = $('pro-input'), count = $('runs-input'), label = $('runs-label');
+  const standardLabel = label.textContent;
+  let standardRuns = DEFAULTS.runs;
+  count.value = standardRuns;
+  pro.checked = !!DEFAULTS.pro;
+  pro.onchange = () => {{
+    if (pro.checked) standardRuns = count.value;
+    count.min = pro.checked ? 5 : 1;
+    count.value = pro.checked ? Math.max(5, standardRuns) : standardRuns;
+    label.textContent = pro.checked ? '专业模式每档轮数' : standardLabel;
+  }};
+  pro.onchange();
   $('anonymous-toggle').checked = Boolean(DEFAULTS.anonymous);
   if (DEFAULTS.has_api_key) $('apikey-input').placeholder = '已通过 --api-key 提供';
   if (DEFAULTS.endpoint) $('local-endpoint').value = DEFAULTS.endpoint;
@@ -935,6 +950,7 @@ $('btn-run').onclick = async () => {{
     kv_cache: $('kv-select').value || null,
     mtp: mtpVal === '' ? null : mtpVal === 'true',
     ctx: $('ctx-input').value.trim() || DEFAULTS.ctx,
+    pro: $('pro-input').checked,
     runs: Number($('runs-input').value) || DEFAULTS.runs,
     ram_type: ramType || null,
     ram_channels: ramCh ? Number(ramCh) : null,
@@ -1024,7 +1040,7 @@ function renderResult(p) {{
     <div class="metric"><div class="v">${{r.pp_tps || '-'}}</div><div class="k">读题速度 (${{fmtCtx(r.ctx_prompt)}} · tok/s)</div></div>
     <div class="metric"><div class="v">${{r.ttft_ms || '-'}} ms</div><div class="k">首字延迟 (${{fmtSrc(r.source)}})</div></div>
   `;
-  if (p.results.length > 1) {{
+  if (p.results.length) {{
     const rows = p.results.map((x) => `
       <tr>
         <td><strong>${{x.workload === 'code' ? '代码' : fmtCtx(x.ctx_prompt)}}</strong> (${{x.ctx_prompt}})</td>
@@ -1032,11 +1048,12 @@ function renderResult(p) {{
         <td>${{x.pp_tps || '-'}} tok/s</td>
         <td>${{x.ttft_ms || '-'}} ms</td>
         <td>${{x.runs}} 轮（${{fmtSrc(x.source)}}）</td>
+        <td><b>${{['S','A','B','C','N/A'].includes(x.confidence) ? x.confidence : '—'}}</b> (${{Number(x.sample_count ?? x.runs)}}/${{Number(x.sample_total ?? x.runs)}})<br>${{['tg_tps','pp_tps','ttft_ms'].map(k => x.cv_pct?.[k] == null ? '—' : Number(x.cv_pct[k]).toFixed(2)+'%').join(' · ')}}</td>
       </tr>
     `).join('');
     $('tier-table-wrap').innerHTML = `
       <table class="tier-table">
-        <thead><tr><th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th></tr></thead>
+        <thead><tr><th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th><th>可信度 / 波动率<br>TG · PP · TTFT</th></tr></thead>
         <tbody>${{rows}}</tbody>
       </table>
     `;
@@ -1330,7 +1347,7 @@ def options_from_args(st_module: Any, args: Any) -> Dict[str, Any]:
         "kv_cache": st_module.normalize_kv_cache(args.kv_cache), "mtp": mtp, "drafter": drafter,
         "ctx_limit": args.ctx_limit, "fit": args.fit,
         "ram_type": args.ram_type, "ram_channels": args.ram_channels,
-        "ctx": args.ctx, "runs": max(1, min(10, int(args.runs or 3))),
+        "pro": getattr(args, "pro", False), "ctx": args.ctx, "runs": max(1, min(10, int(args.runs or 3))),
         "gen_tokens": max(16, min(4096, int(args.gen_tokens or 256))),
         "no_warmup": args.no_warmup, "no_code": args.no_code, "dry_run": args.dry_run,
         "anonymous": args.anonymous, "client_id": args.client_id,
@@ -1346,7 +1363,7 @@ def options_from_args(st_module: Any, args: Any) -> Dict[str, Any]:
 
 # 写进网页的启动参数；api_key 和 client_id 只留在服务端，不写进页面
 _PAGE_DEFAULT_KEYS = ("endpoint", "model_id", "quant", "engine", "kv_cache", "mtp", "ram_type", "ram_channels", "ctx",
-                      "runs", "dry_run", "anonymous", "nickname", "note")
+                      "runs", "pro", "dry_run", "anonymous", "nickname", "note")
 
 
 def create_ui_server(
@@ -1433,7 +1450,7 @@ def create_ui_server(
                 warmup=not (no_warmup or opts.get("no_warmup")),
                 log=lambda msg, color=None: log(st_module.strip_ansi(msg).strip()),
                 drafter=drafter if mtp != "false" else None,
-                code=not opts.get("no_code"),
+                code=not opts.get("no_code"), pro=bool(cfg.get("pro", opts.get("pro"))),
             )
 
             if not results:

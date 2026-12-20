@@ -2007,17 +2007,20 @@ class HardwareSelectionTests(unittest.TestCase):
 
 class TierRunnerTests(unittest.TestCase):
     def test_long_context_timeout_scales_with_measured_prefill_speed(self):
-        base, est = speedtest.estimate_tier_timeout(262144, None)
-        self.assertEqual(base, 900.0)
-        self.assertIsNone(est)
-        # Slow box: 300 tok/s prefill at 128k → 256k needs far more than the fixed 900 s
-        t, est = speedtest.estimate_tier_timeout(262144, {"ctx_prompt": 131072, "pp_tps": 300})
-        self.assertGreater(est, 1500)
-        self.assertGreater(t, est)
-        self.assertLessEqual(t, speedtest.MAX_REQUEST_TIMEOUT)
-        # Fast box keeps the default
-        t, _ = speedtest.estimate_tier_timeout(262144, {"ctx_prompt": 131072, "pp_tps": 20000})
-        self.assertEqual(t, 900.0)
+        self.assertEqual(speedtest.estimate_tier_timeout(262144, None), 900.0)
+        prev = {"ctx_prompt": 131072, "pp_tps": 300}
+        self.assertAlmostEqual(speedtest.estimate_tier_timeout(262144, prev), 2741.44)
+        self.assertEqual(speedtest.estimate_tier_timeout(262144, dict(prev, pp_tps=20000)), 900.0)
+        self.assertEqual(speedtest.estimate_tier_timeout(262144, dict(prev, pp_tps=1)),
+                         speedtest.MAX_REQUEST_TIMEOUT)
+
+    def test_display_estimate_is_independent_of_socket_timeout(self):
+        prev = {"ctx_prompt": 131072, "pp_tps": 300, "tg_tps": 50}
+        seconds = speedtest.estimate_run_seconds(262144, 256, prev)
+        self.assertAlmostEqual(seconds, 262144 / 300 * 1.15 + 256 / 50)
+        self.assertEqual(speedtest.duration_text(seconds * 5), "1h 24m 10s")
+        for invalid in (None, {}, dict(prev, pp_tps=0), dict(prev, tg_tps=0), dict(prev, timing_invalid="burst")):
+            self.assertIsNone(speedtest.estimate_run_seconds(262144, 256, invalid))
 
     def test_shared_runner_keeps_finished_tiers_and_uses_log_callback(self):
         lines: List[str] = []
@@ -4380,6 +4383,21 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(status["state"], "done", status)
         return run.call_args, status["payload"]
 
+    def test_webui_pro_mode_and_form_override(self):
+        call = self._ui("--pro", "--runs", "7")
+        page = call("/")[1]
+        self.assertIn('id="pro-input"', page)
+        self.assertIn("pro: $('pro-input').checked", page)
+        self.assertIn("x.sample_total", page)
+        run, _ = self._run_job(call, {})
+        self.assertTrue(run.kwargs["pro"])
+        self.assertEqual(run.args[4], 7)
+        run, _ = self._run_job(call, {"pro": False})
+        self.assertFalse(run.kwargs["pro"])
+        run, _ = self._run_job(self._ui(), {"pro": True, "runs": 8})
+        self.assertTrue(run.kwargs["pro"])
+        self.assertEqual(run.args[4], 8)
+
     def test_webui_uses_command_line_options(self):
         call = self._ui("--ctx", "1k,8k", "--runs", "5", "--gen-tokens", "99", "--no-warmup", "--no-code", "--anonymous",
                         "--api-key", "sk-local", "--engine", "Strata", "--engine-version", "0.2.15", "--backend", "cuda",
@@ -4593,3 +4611,70 @@ class EngineUpgradeTests(unittest.TestCase):
         self.assertIn("http://127.0.0.1:1337/v1", speedtest.COMMON_ENDPOINTS)
         self.assertIn(1337, speedtest.COMMON_PORTS)
         self.assertEqual(speedtest.infer_engine_from_text("Atomic Chat"), "llamacpp")
+
+
+class MeasurementQualityTests(unittest.TestCase):
+    def sample(self, **override):
+        return dict({"tg_tps": 100, "pp_tps": 1000, "ttft_ms": 200, "source": "timings",
+                     "tokens_estimated": False, "prompt_tokens_reported": 1024, "pp_native": True,
+                     "prompt_tokens": 1024, "gen_tokens": 256, "sse_tg_tps": 100,
+                     "content_head": "import os\nimport sys\nimport math"}, **override)
+
+    def test_grades_and_cv(self):
+        quality = speedtest.measurement_quality
+        one = quality([self.sample()])
+        self.assertEqual(one["confidence"], "A")
+        self.assertTrue(all(v is None for v in one["cv_pct"].values()))
+        stable = quality([self.sample(tg_tps=v) for v in (95, 100, 105)])
+        self.assertEqual(stable["confidence"], "S")
+        self.assertEqual(stable["cv_pct"]["tg_tps"], 5)
+        for grade, override in [("A", dict(ttft_ms=250)), ("B", dict(source="sse")),
+                                ("B", dict(pp_native=False)), ("C", dict(tokens_estimated=True)),
+                                ("C", dict(prompt_tokens_reported=None)), ("A", dict(burst=True))]:
+            with self.subTest(override=override):
+                self.assertEqual(quality([self.sample(), self.sample(), self.sample(**override)])["confidence"], grade)
+
+    def test_pro_fixed_rounds_without_best_of(self):
+        self.assertTrue(speedtest.parse_args(["--pro"]).pro)
+        self.assertFalse(speedtest.parse_args([]).pro)
+        for requested, n in [(3, 5), (7, 7), (12, 10)]:
+            samples = [self.sample(tg_tps=t) for t in [15]*n + [30]*n + [20]*n]
+            with mock.patch.object(speedtest, "run_single_completion", side_effect=samples) as run, \
+                    mock.patch.object(speedtest, "server_busy", return_value=False), \
+                    mock.patch.object(speedtest, "measure_ttft_overhead", return_value=None), \
+                    mock.patch.object(speedtest, "calibrate_chars_per_token", return_value=4):
+                results = speedtest.run_benchmark_tiers("local", "m", [1024, 65536], 256, requested,
+                    warmup=False, pro=True, drafter="test", log=lambda *args: None)
+            self.assertEqual(run.call_count, n*3)
+            self.assertEqual([r["sample_count"] for r in results], [n]*3)
+            self.assertEqual([r["tg_tps"] for r in results], [15, 30, 20])
+            self.assertTrue(all(r["mode"] == "pro" for r in results))
+
+    def test_native_estimated_count_warning(self):
+        samples = [self.sample(tokens_estimated=True)]
+        text = "".join(speedtest.tier_quality_warnings(samples, 256))
+        self.assertIn("服务端原生计时", text)
+        self.assertNotIn("估算生成速度", text)
+        self.assertEqual(speedtest.measurement_quality(samples)["confidence"], "C")
+
+    def test_ttft_relative_and_absolute_limits(self):
+        for center, step, expected in [(20, 10, "S"), (20, 11, "A"), (200, 20, "S"), (200, 21, "A")]:
+            samples = [self.sample(ttft_ms=center + offset) for offset in (-step, 0, step)]
+            self.assertEqual(speedtest.measurement_quality(samples)["confidence"], expected)
+
+    def test_invalid_round_excluded_from_all_stats(self):
+        samples = [self.sample(tg_tps=t) for t in (98, 99, 101, 102, 12000)]
+        lines = []
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=samples):
+            result, _ = speedtest.benchmark_context("local", "m", 1024, 256, 5, pro=True,
+                                                    log=lambda msg, *args: lines.append(msg))
+        self.assertEqual(result["tg_tps"], 100)
+        self.assertEqual(result["confidence"], "A")
+        self.assertEqual(result["cv_pct"]["tg_tps"], 1.83)
+        self.assertEqual(result["excluded_runs"], [{"run": 5, "reason": "implausible_tg"}])
+        self.assertIn("有效 4/5", speedtest.quality_text(result))
+        self.assertTrue(any("预计还需" in line for line in lines))
+        self.assertIn("24m 00s", speedtest.tier_progress(2, 5, 960))
+        self.assertNotIn("预计还需", speedtest.tier_progress(5, 5, 960))
+        self.assertEqual(speedtest.measurement_quality(samples[-2:])["confidence"], "N/A")
+        self.assertEqual(speedtest.measurement_quality(samples[-1:])["sample_count"], 0)

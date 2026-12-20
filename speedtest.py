@@ -4189,6 +4189,7 @@ def _run_ollama_native_completion(
         "ttft_ms": round(ttft_s * 1000.0, 1),
         "source": source,
         "tokens_estimated": eval_n <= 0,
+        "pp_native": source == "timings" and prompt_n > 0 and prompt_ns > 0,
         # 服务端报的输入 token 数；没报（上面是按 4 字符估的）时为 None，不能拿来校准分词比例
         "prompt_tokens_reported": prompt_n or None,
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
@@ -4364,7 +4365,8 @@ def run_single_completion(
         "sse_tg_tps": round(sse_tg_tps, 2),
         "ttft_ms": round(ttft_s * 1000.0, 1),
         "source": source,
-        "tokens_estimated": tokens_estimated and source != "timings",
+        "tokens_estimated": tokens_estimated,
+        "pp_native": source == "timings" and bool(timings.get("prompt_per_second")),
         # 服务端报的输入 token 总数，校准分词比例用。优先 usage：llama.cpp 的 timings.prompt_n 不含命中缓存的那几个 token
         "prompt_tokens_reported": int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0) or None,
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
@@ -4654,6 +4656,7 @@ def tier_quality_warnings(samples: List[Dict[str, Any]], gen_tokens_cap: int) ->
             f"not really run on the GPU, or a proxy buffered the response. This tier will not be saved or uploaded.",
         ))
         return warns
+    samples = [s for s in samples if not sample_timing_problem(s)]
     med_gen = int(round(statistics.median(s["gen_tokens"] for s in samples)))
     if med_gen < LADDER_MIN_GEN_TOKENS:
         warns.append(T(
@@ -4668,13 +4671,14 @@ def tier_quality_warnings(samples: List[Dict[str, Any]], gen_tokens_cap: int) ->
             f"模型每轮只生成了约 {med_gen} 个 token（上限 {gen_tokens_cap}），样本偏短，成绩波动可能较大。",
             f"The model generated only about {med_gen} tokens per run (limit {gen_tokens_cap}); short samples may make results noisy.",
         ))
-    if any(s.get("tokens_estimated") for s in samples):
-        warns.append(T(
-            "推理服务未返回生成 token 数（usage），已按输出字数估算生成速度，结果可能有偏差；"
-            "建议升级推理服务或使用支持 stream_options.include_usage 的版本。",
-            "The server did not report generated token counts (usage), so generation speed was estimated from output "
-            "length and may be off. Consider upgrading to a version that supports stream_options.include_usage.",
-        ))
+    missing = [s for s in samples if s.get("tokens_estimated")]
+    if missing:
+        if all(s.get("source") == "timings" for s in missing):
+            warns.append(T("推理服务未返回生成 token 数，数量为估算值。生成速度仍采用服务端原生计时。",
+                           "Generated token counts are estimated. Generation speed uses native server timings."))
+        else:
+            warns.append(T("推理服务未返回生成 token 数，相关轮次的客户端生成速度使用估算数量，可能有偏差。",
+                           "Generated token counts are unavailable. Client speeds based on estimated counts may be inaccurate."))
     return warns
 
 
@@ -4693,6 +4697,70 @@ def source_label(source: Optional[str]) -> str:
     return T("服务端精确计时", "server timings") if source == "timings" else T("客户端流式计时", "client stream timing")
 
 
+def measurement_quality(samples: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Sample CV in percent over the same rounds used for the medians."""
+    total = len(samples)
+    excluded = [{"run": i, "reason": reason} for i, s in enumerate(samples, 1)
+                if (reason := sample_timing_problem(s))]
+    samples = [s for s in samples if not sample_timing_problem(s)]
+    cv = {}
+    for key in ("tg_tps", "pp_tps", "ttft_ms"):
+        values = [s[key] for s in samples]
+        mean = statistics.mean(values) if values else 0
+        cv[key] = 100 * statistics.stdev(values) / mean if len(values) > 1 and mean > 0 else None
+    estimated = any(s.get("tokens_estimated", True) or not s.get("prompt_tokens_reported") for s in samples)
+    native = all(s.get("source") == "timings" and s.get("pp_native") for s in samples)
+    if len(excluded) * 2 >= total:
+        grade = "N/A"
+    elif estimated:
+        grade = "C"
+    elif not native:
+        grade = "B"
+    elif (not excluded and total >= 3
+          and all(cv[k] is not None and cv[k] <= 5 for k in ("tg_tps", "pp_tps"))
+          and cv["ttft_ms"] is not None
+          and (cv["ttft_ms"] <= 10 or statistics.stdev(s["ttft_ms"] for s in samples) <= 10)):
+        grade = "S"
+    else:
+        grade = "A"
+    return {"confidence": grade, "cv_pct": {k: round(v, 2) if v is not None else None for k, v in cv.items()},
+            "sample_count": len(samples), "sample_total": total, "excluded_runs": excluded}
+
+
+def quality_text(result: Dict[str, Any]) -> str:
+    cv = result["cv_pct"]
+    def fmt(key: str) -> str:
+        return "—" if cv[key] is None else f"{cv[key]:.2f}%"
+    title = T("可信度", "Confidence")
+    label = T("波动率", "CV")
+    valid = T("有效", "valid")
+    count = f"{result['sample_count']}/{result['sample_total']}"
+    return (f"{title} {result['confidence']} | {valid} {count} | {label} "
+            f"TG {fmt('tg_tps')} · PP {fmt('pp_tps')} · TTFT {fmt('ttft_ms')}")
+
+
+def duration_text(seconds: float) -> str:
+    if 0 < seconds < 1:
+        return "<1s"
+    seconds = max(0, round(seconds))
+    minutes, sec = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {sec:02d}s"
+    return f"{minutes}m {sec:02d}s" if minutes else f"{sec}s"
+
+
+def tier_progress(done: int, total: int, elapsed: float) -> str:
+    filled = 20 * done // total
+    bar = "[" + "=" * filled + " " * (20 - filled) + "]"
+    spent = duration_text(elapsed)
+    text = f"   {bar} {done}/{total} · " + T(f"本档已用 {spent}", f"Tier elapsed {spent}")
+    if done < total:
+        left = duration_text(elapsed / done * (total - done))
+        text += T(f" · 预计还需 {left}", f" · ~{left} left")
+    return text
+
+
 def benchmark_context(
     endpoint: str,
     model_name: str,
@@ -4707,6 +4775,7 @@ def benchmark_context(
     ttft_overhead_s: float = 0.0,
     drafter: Optional[str] = None,
     workload: str = "prose",
+    pro: bool = False,
 ) -> Tuple[Dict[str, Any], float]:
     """Run one context tier (median of N runs). Shared by the CLI and the local WebUI.
 
@@ -4714,7 +4783,7 @@ def benchmark_context(
     emit = log or _stderr_log
     is_code = workload == "code"
     samples: List[Dict[str, Any]] = []
-    tier_runs = max(1, runs) if is_code else effective_runs_for_ctx(ctx_prompt, runs)
+    tier_runs = max(1, runs) if is_code or pro else effective_runs_for_ctx(ctx_prompt, runs)
     req_timeout = timeout or timeout_for_ctx(ctx_prompt)
     ctx_lbl = tier_label or (T("代码", "code") if is_code else format_ctx_label(ctx_prompt))
     # 同一档的几轮用同一个分词比例，输入长度完全一样；测完这一档再按实测更新，交给下一档
@@ -4732,6 +4801,7 @@ def benchmark_context(
             f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
             f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
         ), "1;36")
+    started = time.monotonic()
     for i in range(tier_runs):
         # 定长 nonce：各轮题目只差这几个数字，字符数不变
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000:05d}"
@@ -4746,7 +4816,7 @@ def benchmark_context(
                 ttft_overhead_s=ttft_overhead_s, no_think=is_code,
             )
         samples.append(r)
-        if not is_code:
+        if not is_code and not sample_timing_problem(r):
             measured = measured_chars_per_token(prompt, r)
             if measured:
                 measured_cpts.append(measured)
@@ -4763,8 +4833,19 @@ def benchmark_context(
             + (T(" | 计时无效", " | invalid timing") if sample_timing_problem(r) else "")
         )
 
+        if pro:
+            emit(tier_progress(i + 1, tier_runs, time.monotonic() - started))
+
+    quality = measurement_quality(samples)
+    for item in quality["excluded_runs"]:
+        reason = timing_problem_text(item["reason"])
+        emit(T(f"   ! 已排除第 {item['run']} 轮，{reason}", f"   ! Excluded run {item['run']} — {reason}"), "33")
     for w in tier_quality_warnings(samples, gen_tokens):
         emit(f"   ! {w}", "33")
+    prob = tier_timing_problem(samples)
+    if prob:
+        return dict(quality, timing_invalid=prob, runs=tier_runs, ctx_prompt=ctx_prompt), cpt
+    samples = [s for s in samples if not sample_timing_problem(s)]
     if measured_cpts:
         cpt = statistics.median(measured_cpts)
 
@@ -4778,9 +4859,6 @@ def benchmark_context(
         "runs": tier_runs,
         "source": "timings" if all(s["source"] == "timings" for s in samples) else "sse",
     }
-    prob = tier_timing_problem(samples)
-    if prob:
-        res["timing_invalid"] = prob
     draft_n = sum(int(s.get("draft_n") or 0) for s in samples)
     if is_code:
         res["workload"] = "code"
@@ -4797,6 +4875,10 @@ def benchmark_context(
                                     sum(int(s.get("draft_accepted") or 0) for s in with_gen))
             if spt:
                 res["draft_step_tokens"] = spt
+    res.update(quality)
+    res["mode"] = "pro" if pro else "standard"
+    if not res.get("code_invalid"):
+        emit("   " + quality_text(res))
     return res, cpt
 
 
@@ -4837,20 +4919,25 @@ def draft_text(r: Dict[str, Any], drafter: Optional[str] = None) -> str:
 MAX_REQUEST_TIMEOUT = 7200.0
 
 
-def estimate_tier_timeout(target_ctx: int, prev: Optional[Dict[str, Any]]) -> Tuple[float, Optional[float]]:
-    """Return (socket timeout, estimated prefill seconds) for a tier, scaled by the previous tier's speed.
-
-    Most servers send nothing until the whole prompt is processed, so the read timeout must cover
-    the prefill. Prefill speed drops at long context (attention cost), hence the 0.5 safety factor.
-    """
+def estimate_tier_timeout(target_ctx: int, prev: Optional[Dict[str, Any]]) -> float:
+    """Socket timeout only. Allow for a 50% prefill slowdown at long contexts."""
     base = timeout_for_ctx(target_ctx)
-    if not prev or not prev.get("pp_tps") or not prev.get("ctx_prompt"):
-        return base, None
-    pp = float(prev["pp_tps"])
-    if pp <= 0:
-        return base, None
-    est = target_ctx / (pp * 0.5)
-    return min(MAX_REQUEST_TIMEOUT, max(base, est * 1.5 + 120.0)), est
+    pp = float((prev or {}).get("pp_tps") or 0)
+    if pp <= 0 or not prev or not prev.get("ctx_prompt"):
+        return base
+    slow_prefill = target_ctx / (pp * 0.5)
+    return min(MAX_REQUEST_TIMEOUT, max(base, slow_prefill * 1.5 + 120.0))
+
+
+def estimate_run_seconds(target_ctx: int, gen_tokens: int, prev: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Initial display estimate only. Add 15% to prefill, then budget the full output."""
+    if not prev or prev.get("timing_invalid"):
+        return None
+    pp = float(prev.get("pp_tps") or 0)
+    tg = float(prev.get("tg_tps") or 0)
+    if pp <= 0 or tg <= 0:
+        return None
+    return target_ctx / pp * 1.15 + gen_tokens / tg
 
 
 def run_benchmark_tiers(
@@ -4865,6 +4952,7 @@ def run_benchmark_tiers(
     log: Optional[LogFn] = None,
     drafter: Optional[str] = None,
     code: bool = True,
+    pro: bool = False,
 ) -> List[Dict[str, Any]]:
     """Warm up, then benchmark each context tier in order. Shared by the CLI and the local WebUI.
 
@@ -4875,6 +4963,10 @@ def run_benchmark_tiers(
     server's context/VRAM limit); a failure on the very first tier is raised to the caller.
     """
     emit = log or _stderr_log
+    if pro:
+        runs = max(5, min(10, runs))
+        emit(T(f"专业模式 · 每档 {runs} 轮，取中位数，不重测取优。每档首轮后更新剩余时间。",
+               f"Pro mode · {runs} runs per tier, median without best-of retries. Remaining time updates after each run."))
     # 先备好文字档题目：缺文件时在这里下载并提示，失败也在开测前报错，而不是混在预热里看起来像模型加载慢
     load_corpus(log=emit)
     show_prompt_change_notice(emit)
@@ -4930,9 +5022,17 @@ def run_benchmark_tiers(
         if target is None:
             emit(T(f"▸ 跳过 [{lbl}]（当前服务上下文上限 {ctx_limit} tokens）", f"▸ Skipping [{lbl}] (server context limit is {ctx_limit} tokens)"))
             continue
-        req_timeout, est = estimate_tier_timeout(target, results[-1] if results else None)
-        if est is not None and est >= 120:
-            emit(T(f"▸ [{lbl}] 预计每轮约 {est / 60:.0f} 分钟", f"▸ [{lbl}] about {est / 60:.0f} min per run expected"))
+        previous = results[-1] if results else None
+        req_timeout = estimate_tier_timeout(target, previous)
+        per_run = estimate_run_seconds(target, gen_tokens, previous)
+        if pro and per_run is not None:
+            single, total = duration_text(per_run), duration_text(per_run * runs)
+            emit(T(f"▸ [{lbl}] 预计每轮约 {single} · 本档 {runs} 轮约 {total}",
+                   f"▸ [{lbl}] ~{single}/run · ~{total} for {runs} runs"))
+            emit(T("  基于上一档性能估算，首轮完成后按实际耗时更新。",
+                   "  Based on the previous tier. Updates with measured times after the first run."))
+        elif per_run is not None and per_run >= 120:
+            emit(T(f"▸ [{lbl}] 预计每轮约 {per_run / 60:.0f} 分钟", f"▸ [{lbl}] about {per_run / 60:.0f} min per run expected"))
         tier_cpt = cpt * NEAR_LIMIT_SAFETY if calibrated and target < c else cpt
         try:
             res, measured_cpt = benchmark_context(
@@ -4947,7 +5047,7 @@ def run_benchmark_tiers(
                 log=log,
                 timeout=req_timeout,
                 ttft_overhead_s=overhead,
-                drafter=drafter,
+                drafter=drafter, pro=pro,
             )
             if not calibrated:
                 cpt = measured_cpt  # 没能事先校准：退回逐档校准，用这一档的实测比例截下一档
@@ -4966,7 +5066,7 @@ def run_benchmark_tiers(
 
     # 异常重测：上下文越长生成越慢是常态；若某档比任何一个更长的档位还慢 3% 以上，多半是那一轮碰上了偶发波动
     # （后台任务、降频等）。全部测完后只重测这一档一次，取较好的一次。256k 等最长档只作参照、不重测。
-    for i in range(len(results) - 1):
+    for i in range(0 if pro else len(results) - 1):
         cur = results[i]
         lbl, target, req_timeout, tier_cpt = done[i]
         if target >= REMEASURE_MAX_CTX or not cur.get("tg_tps") or cur.get("timing_invalid"):
@@ -4995,7 +5095,10 @@ def run_benchmark_tiers(
         except Exception as e:
             emit(T(f"! [{lbl}] 重测未完成（{e}），保留原成绩。", f"! [{lbl}] re-run did not finish ({e}); keeping the original result."), "33")
             continue
-        if again["tg_tps"] > cur["tg_tps"] and not again.get("timing_invalid"):
+        if again.get("timing_invalid"):
+            emit(T(f"   [{lbl}] 重测计时无效，保留原成绩。", f"   [{lbl}] Invalid retry timing, keeping original."))
+            continue
+        if again["tg_tps"] > cur["tg_tps"]:
             again["runs"] = int(cur.get("runs") or 1) + 1
             results[i] = again
             emit(T(f"   [{lbl}] 采用重测成绩 {again['tg_tps']} tok/s（原 {cur['tg_tps']} tok/s）",
@@ -5006,7 +5109,7 @@ def run_benchmark_tiers(
     good = drop_invalid_tiers(results, [d[0] for d in done], emit)
     if code and good:
         code_res = run_code_tier(endpoint, model_name, good, api_key=api_key, log=log,
-                                 ttft_overhead_s=overhead, drafter=drafter)
+                                 ttft_overhead_s=overhead, drafter=drafter, pro_runs=runs if pro else None)
         if code_res:
             good.append(code_res)
     return good
@@ -5020,16 +5123,17 @@ def run_code_tier(
     log: Optional[LogFn] = None,
     ttft_overhead_s: float = 0.0,
     drafter: Optional[str] = None,
+    pro_runs: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     """The code tier, after the text tiers. Never fails the run: problems only skip this tier."""
     emit = log or _stderr_log
     first = prose_results[0] if prose_results else {}
     # 慢机器（1k 档不到 20 tok/s）只跑 1 轮，免得多等几分钟
-    runs = 1 if float(first.get("tg_tps") or 0) < 20 else 2
+    runs = pro_runs or (1 if float(first.get("tg_tps") or 0) < 20 else 2)
     try:
         res, _ = benchmark_context(
             endpoint, model_name, 1024, CODE_GEN_TOKENS, runs, api_key=api_key, log=log,
-            timeout=timeout_for_ctx(4096), ttft_overhead_s=ttft_overhead_s, drafter=drafter, workload="code",
+            timeout=timeout_for_ctx(4096), ttft_overhead_s=ttft_overhead_s, drafter=drafter, workload="code", pro=pro_runs is not None,
         )
     except KeyboardInterrupt:
         raise
@@ -5117,7 +5221,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     # Benchmark parameters
     p.add_argument("--ctx", default=None, help=T(f"测试上下文档位，逗号分隔，支持 k 缩写（默认 {DEFAULT_CTX_STR}）", f"Context tiers to test, comma-separated, k suffix allowed (default {DEFAULT_CTX_STR})"))
     p.add_argument("--gen-tokens", type=int, default=256, help=T("每轮生成 token 上限（默认 256，各上下文档位统一）", "Max tokens generated per run (default 256, same for every context tier)"))
-    p.add_argument("--runs", type=int, default=3, help=T("短上下文每档测速轮数，取中位数（默认 3；≥64k 自动 1 轮）", "Runs per short-context tier, median taken (default 3; ≥64k always 1 run)"))
+    p.add_argument("--pro", action="store_true", help=T("专业模式：每档 5–10 轮（--runs 默认提升到 5），关闭重测取优", "Pro mode: 5–10 runs per tier (--runs raised to at least 5), no best-of retries"))
+    p.add_argument("--runs", type=int, default=3, help=T("标准模式短上下文默认 3 轮，≥64k 自动 1 轮；--pro 每档 5–10 轮", "Standard: 3 short-context runs by default, 1 at ≥64k. Pro: 5–10 per tier"))
     p.add_argument("--no-warmup", action="store_true", help=T("跳过预热请求", "Skip the warm-up request"))
     p.add_argument("--no-code", action="store_true", help=T(
         "跳过代码档（文字档测完后默认加测一道固定编程题，关闭思考，单独成榜）",
@@ -5816,7 +5921,19 @@ def print_summary(payload: Dict[str, Any]) -> None:
             f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → generation {tg_txt} | "
             f"prompt {r.get('pp_tps') or '-'} tok/s | TTFT {r.get('ttft_ms') or '-'} ms ({_runs_en(r['runs'])}, {src_lbl})",
         ))
+        if r.get("confidence"):
+            lines.append("      " + quality_text(r))
+    if any(r.get("confidence") for r in payload["results"]):
+        lines.extend([
+            T("  S 原生且稳定 · A 原生 · B 含客户端计时 · C 含估算 token",
+              "  S stable native · A native · B client timing · C estimated tokens"),
+            T("  S 要求至少 3 轮且无异常，TG 和 PP 波动率 ≤5%，TTFT 波动率 ≤10% 或标准差 ≤10ms。",
+              "  S requires ≥3 clean runs, TG/PP CV ≤5%, TTFT CV ≤10% or SD ≤10ms."),
+            T("  波动率 = 样本标准差 / 均值，越低越稳定。— 表示无法计算。",
+              "  CV = sample SD / mean. Lower is steadier. — unavailable.")])
     header_label = T(" 测速成绩单 ", " Results ")
+    if any(r.get("mode") == "pro" for r in payload["results"]):
+        header_label = T(" 专业测速成绩单 ", " Pro results ")
     label_w = _display_width(header_label)
     inner_width = max(58, max((_display_width(line) for line in lines), default=0) + 1, label_w + 4)
     dash_total = inner_width - label_w
@@ -6658,7 +6775,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ctx_limit=effective_ctx_limit,
         warmup=not args.no_warmup,
         drafter=getattr(args, "drafter", None) if getattr(args, "mtp", None) != "false" else None,
-        code=not getattr(args, "no_code", False),
+        code=not getattr(args, "no_code", False), pro=args.pro,
     )
 
     if not results:
