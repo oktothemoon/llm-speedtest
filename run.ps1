@@ -213,6 +213,18 @@ function Invoke-LlmSpeedtest {
         Write-Host ""
     }
 
+    # 读出文件里的版本号；文件不存在或读不到时返回空字符串
+    function Get-FileVersion {
+        param(
+            [string]$Path,
+            [string]$Name
+        )
+        if (-not (Test-Path $Path)) { return "" }
+        $hit = Select-String -Path $Path -Pattern ('^' + $Name + ' = "([^"]+)"') | Select-Object -First 1
+        if ($hit) { return $hit.Matches[0].Groups[1].Value }
+        return ""
+    }
+
     function Download-FileSafe {
         param(
             [string]$Url,
@@ -321,19 +333,34 @@ function Invoke-LlmSpeedtest {
     if (-not $syncedByGit) {
         Write-Info (Tr "正在下载最新测速脚本到 $InstallDir ..." "Downloading the latest script to $InstallDir ...")
         # speedtest.py 是必需的；ui.py（网页界面）和 prompt-corpus.txt（测速题目）从同一个源顺带下载，
-        # 失败不中断：题目文件缺失时 speedtest.py 会自己再下载一次
+        # 失败不中断：题目文件缺失时 speedtest.py 会自己再下载一次。
+        # 镜像更新有先后，可能一个文件是新版、另一个还是旧版，混用会报错：版本一致才安装，否则换下一个源；
+        # 都不一致时用第一个源的 speedtest.py，不装网页版
         $downloaded = $false
+        $fallback = "$speedtestPath.fallback"
+        Remove-Item -Path $fallback -Force -ErrorAction SilentlyContinue
         foreach ($base in $BaseUrls) {
             $srcHost = ([Uri]$base).Host
             Write-Info ((Tr "尝试下载源：" "Trying mirror: ") + $srcHost)
+            $version = ""
             if (Download-FileSafe -Url "$base/speedtest.py" -Dest "$speedtestPath.new") {
-                Move-Item -Path "$speedtestPath.new" -Destination $speedtestPath -Force
-                if (Download-FileSafe -Url "$base/ui.py" -Dest "$uiPath.new") {
-                    Move-Item -Path "$uiPath.new" -Destination $uiPath -Force
-                } else {
-                    # 旧版 ui.py 可能和新 speedtest.py 不匹配，删掉比混用安全
-                    Remove-Item -Path "$uiPath.new", $uiPath -Force -ErrorAction SilentlyContinue
+                $version = Get-FileVersion -Path "$speedtestPath.new" -Name "CLIENT_VERSION"
+            }
+            # 读不到版本号说明下到的不是脚本（如网络登录页），按下载失败处理
+            if ($version) {
+                Download-FileSafe -Url "$base/ui.py" -Dest "$uiPath.new" | Out-Null
+                if ((Get-FileVersion -Path "$uiPath.new" -Name "UI_VERSION") -ne $version) {
+                    Remove-Item -Path "$uiPath.new" -Force -ErrorAction SilentlyContinue
+                    if (Test-Path $fallback) {
+                        Remove-Item -Path "$speedtestPath.new" -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Move-Item -Path "$speedtestPath.new" -Destination $fallback -Force
+                    }
+                    Write-Warn ("$srcHost " + (Tr "上的文件不完整或版本不一致（可能还没更新完），换下一个下载源..." "has missing or mismatched files (it may still be updating), trying the next mirror..."))
+                    continue
                 }
+                Move-Item -Path "$speedtestPath.new" -Destination $speedtestPath -Force
+                Move-Item -Path "$uiPath.new" -Destination $uiPath -Force
                 # 题目文件内容固定（约 1 MB），已有就不再重复下载；内容不对时 speedtest.py 按 sha256 校验后自己重新下载
                 $corpusPath = Join-Path $InstallDir "prompt-corpus.txt"
                 if (-not ((Test-Path $corpusPath) -and ((Get-Item $corpusPath).Length -gt 0))) {
@@ -349,6 +376,13 @@ function Invoke-LlmSpeedtest {
             Remove-Item -Path "$speedtestPath.new" -Force -ErrorAction SilentlyContinue
             Write-Warn ("$srcHost " + (Tr "连接失败，换下一个下载源..." "failed, trying the next mirror..."))
         }
+        if (-not $downloaded -and (Test-Path $fallback)) {
+            Move-Item -Path $fallback -Destination $speedtestPath -Force
+            Remove-Item -Path $uiPath -Force -ErrorAction SilentlyContinue
+            $downloaded = $true
+            Write-Warn (Tr "没有找到版本一致的网页版文件，这次只装终端测速。想用网页版，请过几小时重新运行同一条命令。" "No matching web UI file was found, so only the terminal benchmark is installed. To get the web UI, run the same command again in a few hours.")
+        }
+        Remove-Item -Path $fallback -Force -ErrorAction SilentlyContinue
         if (-not $downloaded) {
             if (Test-Path $speedtestPath) {
                 Write-Warn (Tr "所有下载源都连接失败，将继续使用本地已有版本。" "All mirrors failed; using the version already on disk.")

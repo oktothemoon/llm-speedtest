@@ -346,6 +346,12 @@ download_file() {
   return 0
 }
 
+# 读出文件里的版本号，如 file_version speedtest.py CLIENT_VERSION；读不到时输出空
+file_version() {
+  [ -f "$1" ] || return 0
+  sed -n "/^$2 = \"/{s/^[^\"]*\"\([^\"]*\)\".*/\1/p;q;}" "$1" 2>/dev/null || true
+}
+
 sync_files() {
   mkdir -p "$INSTALL_DIR"
 
@@ -372,19 +378,33 @@ sync_files() {
 
   info "$(t "正在下载最新测速脚本到 $INSTALL_DIR ..." "Downloading the latest script to $INSTALL_DIR ...")"
   # speedtest.py 是必需的；ui.py（网页界面）和 prompt-corpus.txt（测速题目）从同一个源顺带下载，
-  # 失败不中断：题目文件缺失时 speedtest.py 会自己再下载一次
-  local base="" host="" downloaded=0
+  # 失败不中断：题目文件缺失时 speedtest.py 会自己再下载一次。
+  # 镜像更新有先后，可能一个文件是新版、另一个还是旧版，混用会报错：版本一致才安装，否则换下一个源；
+  # 都不一致时用第一个源的 speedtest.py，不装网页版
+  local base="" host="" downloaded=0 version="" fallback="$INSTALL_DIR/speedtest.py.fallback"
+  rm -f "$fallback"
   for base in "${BASE_URLS[@]}"; do
     host="${base#https://}"; host="${host#http://}"; host="${host%%/*}"
     info "$(t "尝试下载源：" "Trying mirror: ")$host"
+    version=""
     if download_file "$base/speedtest.py" "$INSTALL_DIR/speedtest.py.new"; then
-      mv -f "$INSTALL_DIR/speedtest.py.new" "$INSTALL_DIR/speedtest.py"
-      if download_file "$base/ui.py" "$INSTALL_DIR/ui.py.new" 2>/dev/null; then
-        mv -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
-      else
-        # 旧版 ui.py 可能和新 speedtest.py 不匹配，删掉比混用安全
-        rm -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
+      version="$(file_version "$INSTALL_DIR/speedtest.py.new" CLIENT_VERSION)"
+    fi
+    # 读不到版本号说明下到的不是脚本（如网络登录页），按下载失败处理
+    if [ -n "$version" ]; then
+      download_file "$base/ui.py" "$INSTALL_DIR/ui.py.new" 2>/dev/null || true
+      if [ "$(file_version "$INSTALL_DIR/ui.py.new" UI_VERSION)" != "$version" ]; then
+        rm -f "$INSTALL_DIR/ui.py.new"
+        if [ -f "$fallback" ]; then
+          rm -f "$INSTALL_DIR/speedtest.py.new"
+        else
+          mv -f "$INSTALL_DIR/speedtest.py.new" "$fallback"
+        fi
+        warn "$host $(t "上的文件不完整或版本不一致（可能还没更新完），换下一个下载源..." "has missing or mismatched files (it may still be updating), trying the next mirror...")"
+        continue
       fi
+      mv -f "$INSTALL_DIR/speedtest.py.new" "$INSTALL_DIR/speedtest.py"
+      mv -f "$INSTALL_DIR/ui.py.new" "$INSTALL_DIR/ui.py"
       # 题目文件内容固定（约 1 MB），已有就不再重复下载；内容不对时 speedtest.py 按 sha256 校验后自己重新下载
       if [ ! -s "$INSTALL_DIR/prompt-corpus.txt" ]; then
         if download_file "$base/prompt-corpus.txt" "$INSTALL_DIR/prompt-corpus.txt.new" 2>/dev/null; then
@@ -399,6 +419,13 @@ sync_files() {
     rm -f "$INSTALL_DIR/speedtest.py.new"
     warn "$host $(t "连接失败，换下一个下载源..." "failed, trying the next mirror...")"
   done
+  if [ "$downloaded" -ne 1 ] && [ -f "$fallback" ]; then
+    mv -f "$fallback" "$INSTALL_DIR/speedtest.py"
+    rm -f "$INSTALL_DIR/ui.py"
+    downloaded=1
+    warn "$(t "没有找到版本一致的网页版文件，这次只装终端测速。想用网页版，请过几小时重新运行同一条命令。" "No matching web UI file was found, so only the terminal benchmark is installed. To get the web UI, run the same command again in a few hours.")"
+  fi
+  rm -f "$fallback"
   if [ "$downloaded" -ne 1 ]; then
     if [ -f "$INSTALL_DIR/speedtest.py" ]; then
       warn "$(t "所有下载源都连接失败，将继续使用本地已有版本。" "All mirrors failed; using the version already on disk.")"

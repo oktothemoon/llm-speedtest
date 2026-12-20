@@ -7,11 +7,14 @@ import http.server
 import io
 import json
 import os
+import re
+import shutil
+import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
-import struct
-import tempfile
 import unittest
 from typing import Any, Dict, List, Tuple
 from unittest import mock
@@ -4686,6 +4689,67 @@ class MeasurementQualityTests(unittest.TestCase):
         self.assertFalse(any("预计" in line for line in lines))
         self.assertEqual(speedtest.measurement_quality(samples[-2:])["confidence"], "N/A")
         self.assertEqual(speedtest.measurement_quality(samples[-1:])["sample_count"], 0)
+
+
+class InstallerVersionTests(unittest.TestCase):
+    """镜像更新有先后：一键脚本只安装版本一致的 speedtest.py 和 ui.py。"""
+
+    def test_ui_version_matches_client_version(self):
+        import ui
+        self.assertEqual(ui.UI_VERSION, speedtest.CLIENT_VERSION)
+
+    def test_mismatched_ui_is_refused_with_a_message(self):
+        import ui
+        err = io.StringIO()
+        with mock.patch.object(ui, "UI_VERSION", "0.0.1"), mock.patch("sys.stderr", err):
+            self.assertIsNone(speedtest._import_ui_module())
+        self.assertIn("版本不一致", err.getvalue())
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("bash") or not shutil.which("curl"), "needs bash and curl")
+    def test_run_sh_only_installs_matching_files(self):
+        here = os.path.dirname(os.path.abspath(speedtest.__file__))
+        with open(os.path.join(here, "run.sh"), encoding="utf-8") as f:
+            script = f.read()
+        st = lambda v: f'CLIENT_VERSION = "{v}"\nprint("RAN", CLIENT_VERSION)\n'
+        ui_ = lambda v: f'UI_VERSION = "{v}"\n'
+        html = "<html>login</html>"
+        # (每个源的 speedtest.py 和 ui.py, 已安装的, 最终 speedtest.py 版本, 最终 ui.py 版本)
+        for name, sources, want_st, want_ui in (
+                ("第一个源就一致", [(st(3), ui_(3)), (st(2), ui_(2))], "3", "3"),
+                ("第一个源混搭，换下一个", [(st(2), ui_(3)), (st(3), ui_(3))], "3", "3"),
+                ("旧 ui.py 没有版本号", [(st(3), "x = 1\n"), (st(3), ui_(3))], "3", "3"),
+                ("都不一致，只装终端测速", [(st(3), ui_(2)), (st(2), ui_(3))], "3", None),
+                ("登录页不算脚本", [(html, html), (st(3), ui_(3))], "3", "3"),
+                ("缺 ui.py", [(st(3), None)], "3", None),
+                ("全部失败，保留本地", [(html, html), (None, None)], "1", "1")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                web, inst = os.path.join(tmp, "web"), os.path.join(tmp, "inst")
+                os.makedirs(inst)
+                for i, files in enumerate(sources):
+                    os.makedirs(os.path.join(web, str(i)))
+                    for fname, text in zip(("speedtest.py", "ui.py"), files):
+                        if text is not None:
+                            with open(os.path.join(web, str(i), fname), "w", encoding="utf-8") as f:
+                                f.write(text)
+                for fname, text in (("speedtest.py", st(1)), ("ui.py", ui_(1)), ("prompt-corpus.txt", "x")):
+                    with open(os.path.join(inst, fname), "w", encoding="utf-8") as f:
+                        f.write(text)
+                urls = "\n".join(f'    "file://{web}/{i}"' for i in range(len(sources)))
+                patched, n = re.subn(r"  BASE_URLS=\(\n.*?\n  \)", lambda _: f"  BASE_URLS=(\n{urls}\n  )", script, flags=re.S)
+                self.assertEqual(n, 1)
+                run = os.path.join(tmp, "run.sh")
+                with open(run, "w", encoding="utf-8") as f:
+                    f.write(patched)
+                env = {k: v for k, v in os.environ.items() if not k.startswith("LLM_SPEEDTEST_")}
+                env.update(HOME=tmp, LLM_SPEEDTEST_DIR=inst, LLM_SPEEDTEST_LANG="zh")
+                p = subprocess.run(["bash", run, "--lang", "zh"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, encoding="utf-8", timeout=60, start_new_session=True)
+                self.assertEqual((p.returncode, p.stdout.split()[-2:]), (0, ["RAN", want_st]), p.stdout + p.stderr)
+                left = sorted(f for f in os.listdir(inst) if f != "__pycache__")
+                self.assertEqual(left, ["prompt-corpus.txt", "speedtest.py"] + (["ui.py"] if want_ui else []))
+                if want_ui:
+                    with open(os.path.join(inst, "ui.py"), encoding="utf-8") as f:
+                        self.assertEqual(f.read(), ui_(want_ui))
 
 
 class TestModeTests(unittest.TestCase):

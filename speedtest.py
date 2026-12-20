@@ -37,7 +37,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.82"
+CLIENT_VERSION = "0.3.83"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -6726,6 +6726,11 @@ def _import_ui_module():
                 "The web UI file ui.py is missing (the installer skips it if its download fails)."), file=sys.stderr)
         print(T("请直接运行命令行测速（去掉 --ui），或重新运行安装命令后再试。",
                 "Run the terminal benchmark instead (without --ui), or re-run the install command."), file=sys.stderr)
+        return None
+    if getattr(ui_mod, "UI_VERSION", None) != CLIENT_VERSION:
+        print(T("网页界面文件 ui.py 与 speedtest.py 版本不一致，网页版暂时打不开。请重新运行安装命令；终端测速不受影响。",
+                "ui.py and speedtest.py are different versions, so the web UI cannot open. Re-run the install command; "
+                "the terminal benchmark still works."), file=sys.stderr)
         return None
     return ui_mod
 
