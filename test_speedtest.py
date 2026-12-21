@@ -4852,7 +4852,13 @@ class TestModeTests(unittest.TestCase):
             if want:
                 self.assertIn("ssh -N -o ConnectTimeout=10 -o ExitOnForwardFailure=yes", err.getvalue())
                 self.assertIn('-o PermitLocalCommand=yes -o "LocalCommand=echo ', err.getvalue())
-                self.assertIn(want + "\n", err.getvalue())
+                lines = speedtest.strip_ansi(err.getvalue()).splitlines()
+                idx = next(
+                    i for i, line in enumerate(lines) if line.startswith("ssh -N "))
+                self.assertTrue(lines[idx].endswith(want))
+                self.assertIn("▼", lines[idx - 1])
+                self.assertIn("▲", lines[idx + 1])
+                self.assertIn("http://127.0.0.1:18998", lines)
             else:
                 self.assertNotIn("ssh -N", err.getvalue())
 

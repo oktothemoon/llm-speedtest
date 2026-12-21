@@ -17,7 +17,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.85"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.86"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -2015,17 +2015,28 @@ def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, ope
     if st_module.in_ssh_session():
         open_browser = False  # 远程机器上弹出的浏览器用户看不到
         cmd = st_module.ssh_forward_command(actual_port)
+        target = cmd.rsplit(" ", 1)[-1]
         print(_t(st_module,
-                 f"👉 你正通过 SSH 连接，请在自己的电脑上操作：\n"
-                 f"   1. 在浏览器所在电脑另开本地终端（不要进入 SSH），运行：\n\n      {cmd}\n\n"
-                 f"      若连接超时，请改用平时登录的 SSH 地址或别名，检查端口和跳板机设置。\n"
-                 f"   2. 看到 SSH 已连接后，保持两个窗口打开，访问 {url}\n"
-                 f"   测完后回到这里按 Ctrl+C 退出。",
-                 f"👉 You are connected over SSH. On your own computer:\n"
-                 f"   1. Open a local terminal on the browser computer (outside SSH) and run:\n\n      {cmd}\n\n"
-                 f"      On timeout, use your usual SSH host or alias and check the port and jump host.\n"
-                 f"   2. Once SSH connects, keep both windows open and visit {url}\n"
-                 f"   When done, press Ctrl+C here to quit."), file=sys.stderr)
+                 f"\n👉 你正通过 SSH 连接，这里打不开浏览器，请按下面两步操作：\n\n"
+                 f"1. 在自己的电脑上另开本地终端，粘贴并运行以下命令。\n"
+                 f"   从 ssh 复制到 {target}，自动换行的部分也要复制。\n\n"
+                 "━━━━ ▼ 复制开始 ▼ ━━━━",
+                 f"\n👉 You are connected over SSH, so no browser can open here. Follow these two steps:\n\n"
+                 f"1. Open a local terminal on your computer and run the command below.\n"
+                 f"   Copy from ssh through {target}, including any wrapped lines.\n\n"
+                 "━━━━ ▼ START COPYING ▼ ━━━━"), file=sys.stderr)
+        print(st_module._c(cmd, "30;106"), file=sys.stderr)
+        print(_t(st_module,
+                 "━━━━ ▲ 复制结束 ▲ ━━━━\n\n"
+                 "2. 看到 SSH 已连接后，保持两个窗口打开，在浏览器中访问",
+                 "━━━━ ▲ END COPYING ▲ ━━━━\n\n"
+                 "2. Once SSH connects, keep both windows open and visit this URL in your browser"), file=sys.stderr)
+        print(st_module._c(url, "1;4;36"), file=sys.stderr)
+        print(_t(st_module,
+                 "\n连接超时？请改用平时登录的 SSH 地址或别名，检查端口和跳板机设置。\n"
+                 "测完后回到这里按 Ctrl+C 退出。",
+                 "\nOn timeout, use your usual SSH host or alias and check the port and jump host.\n"
+                 "When done, press Ctrl+C here to quit."), file=sys.stderr)
     else:
         print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
                  "👉 The browser opens automatically; press Ctrl+C to quit when done."), file=sys.stderr)
