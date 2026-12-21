@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.93"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.94"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -786,11 +786,11 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     .hardware .locked-main {{ font-size:14px; margin:0; }}
     .hardware .locked-meta {{ font-size:12px; margin:0; }}
     #dial {{ padding:8px 0; }}
-    #dial svg {{ max-width:210px; }}
+    #dial svg {{ max-width:clamp(310px,calc(100vh - 340px),400px); }}
     #dial-title {{ display:flex; align-items:baseline; gap:10px; }}
     #dial-label {{ flex:none; }}
     #tested-model {{ min-width:0; margin:0; font-size:17px; }}
-    #speed {{ font-size:36px; }}
+    #speed {{ font-size:44px; }}
     #controls {{ margin-top:8px; }}
     #controls .progress-box {{ margin:8px 0; gap:4px; }}
     #todo {{ margin:8px 0; padding:5px 10px 8px; }}
