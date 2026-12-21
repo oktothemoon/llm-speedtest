@@ -15,6 +15,7 @@ import argparse
 import getpass
 import importlib.util
 import concurrent.futures
+import contextlib
 import csv
 import datetime
 import gzip
@@ -37,7 +38,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.90"
+CLIENT_VERSION = "0.3.91"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -2277,7 +2278,93 @@ def detect_non_nvidia_gpus(os_name: str) -> List[Tuple[str, Optional[int]]]:
     return []
 
 
-_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class BenchmarkStopped(KeyboardInterrupt):
+    """The web page asked to stop. Handled like Ctrl+C, so nothing along the way swallows it."""
+
+
+class StopSignal:
+    """Stops a benchmark from another thread.
+
+    While the server reads a long prompt the benchmark thread is blocked on the socket, so stop() also shuts that
+    socket down: the thread wakes up at once and the server sees the client leave and can drop the request."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sock: Optional[socket.socket] = None
+        self._stop = False
+        self.raised = False   # 真的打断了测速；刚好测完才点停止时为 False
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop = True
+            self._shutdown()
+
+    def watch(self, sock: Optional[socket.socket]) -> None:
+        with self._lock:
+            self._sock = sock
+            if self._stop:
+                self._shutdown()
+
+    def _shutdown(self) -> None:
+        try:
+            if self._sock is not None:
+                self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass   # 连接已经关了
+
+    def check(self) -> None:
+        if self._stop:
+            self.raised = True
+            raise BenchmarkStopped()
+
+
+_STOP = threading.local()   # 只管当前测速线程发出的请求
+
+
+@contextlib.contextmanager
+def stoppable(signal: StopSignal) -> Any:
+    signal.check()
+    _STOP.signal = signal
+    try:
+        yield
+    finally:
+        _STOP.signal = None
+
+
+def _check_stop() -> None:
+    signal = getattr(_STOP, "signal", None)
+    if signal:
+        signal.check()
+
+
+class _WatchedConnections:
+    """urllib handler mixin: lets the current StopSignal see each socket as soon as it is connected."""
+
+    def do_open(self, http_class: Any, req: Any, **kwargs: Any) -> Any:
+        signal = getattr(_STOP, "signal", None)
+
+        def connection(host: str, **kw: Any) -> Any:
+            conn = http_class(host, **kw)
+            connect = conn.connect
+
+            def watched() -> None:
+                connect()
+                signal.watch(conn.sock)
+            conn.connect = watched
+            return conn
+        return super().do_open(connection if signal else http_class, req, **kwargs)  # type: ignore[misc]
+
+
+class _WatchedHTTPHandler(_WatchedConnections, urllib.request.HTTPHandler):
+    pass
+
+
+class _WatchedHTTPSHandler(_WatchedConnections, urllib.request.HTTPSHandler):
+    pass
+
+
+_NO_PROXY_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _WatchedHTTPHandler(), _WatchedHTTPSHandler())
 
 
 def _urlopen(req: urllib.request.Request, timeout: float = 15.0) -> Any:
@@ -4282,6 +4369,25 @@ def run_single_completion(
     on_tokens: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, Any]:
     """Stream one request and time it. on_tokens(n) gets the rough token count so far; it must return at once."""
+    _check_stop()
+    try:
+        return _stream_completion(endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
+                                  ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens)
+    finally:
+        _check_stop()   # 停止时连接是被切断的：读到一半的结果和随之而来的报错都不算数
+
+
+def _stream_completion(
+    endpoint: str,
+    model_name: str,
+    prompt: str,
+    gen_tokens: int,
+    api_key: Optional[str] = None,
+    timeout: float = 300.0,
+    ttft_overhead_s: float = 0.0,
+    no_think: bool = False,
+    on_tokens: Optional[Callable[[int], None]] = None,
+) -> Dict[str, Any]:
     ollama_root = ollama_native_root(endpoint, api_key=api_key)
     if ollama_root:
         try:
@@ -5014,6 +5120,20 @@ def estimate_run_seconds(target_ctx: int, gen_tokens: int, prev: Optional[Dict[s
     return target_ctx / pp * 1.15 + gen_tokens / tg
 
 
+def plan_tiers(ctx_list: List[int], gen_tokens: int, ctx_limit: Optional[int],
+               adaptive: bool = False, code: bool = True) -> Tuple[List[int], List[str]]:
+    """Text tiers that fit the server, and the progress rows to show (the code tier is the second row)."""
+    planned = [c for c in ctx_list if effective_ctx_target(c, gen_tokens, ctx_limit) is not None]
+    if adaptive and 131072 in ctx_list and 131072 not in planned and 65536 not in ctx_list \
+            and effective_ctx_target(65536, gen_tokens, ctx_limit) is not None:
+        planned.append(65536)
+    names = [format_ctx_label(c) for c in planned]
+    labels = [str(c) if names.count(name) > 1 else name for c, name in zip(planned, names)]
+    if code and planned:
+        labels.insert(1, T("代码", "code"))
+    return planned, labels
+
+
 def run_benchmark_tiers(
     endpoint: str,
     model_name: str,
@@ -5041,7 +5161,7 @@ def run_benchmark_tiers(
     adaptive=True (tiers come from a preset, not typed by the user): fall back to 64k when 128k does not fit, and
     call confirm(label, results) when the estimated tier duration exceeds the preset threshold.
     progress: a new_progress() dict to fill in while running (the web page polls it).
-    keep_partial=True: Ctrl+C returns the finished tiers instead of raising.
+    keep_partial=True: Ctrl+C (or a StopSignal) returns the finished tiers instead of raising.
 
     A failing tier after at least one success keeps the finished tiers and stops (usually the
     server's context/VRAM limit); a failure on the very first tier is raised to the caller.
@@ -5110,14 +5230,7 @@ def run_benchmark_tiers(
         return adaptive and failed_ctx == 131072 and 65536 not in ctx_list
 
     state = progress if progress is not None else new_progress()
-    planned = [c for c in ctx_list if effective_ctx_target(c, gen_tokens, ctx_limit) is not None]
-    if 131072 in ctx_list and 131072 not in planned and can_fall_back(131072) \
-            and effective_ctx_target(65536, gen_tokens, ctx_limit) is not None:
-        planned.append(65536)
-    labels = [format_ctx_label(c) for c in planned]
-    state["plan"] = [str(c) if labels.count(label) > 1 else label for c, label in zip(planned, labels)]
-    if code and planned:
-        state["plan"].insert(1, T("代码", "code"))
+    planned, state["plan"] = plan_tiers(ctx_list, gen_tokens, ctx_limit, adaptive=adaptive, code=code)
 
     measured_targets: List[int] = []
     rows = {c: i + int(code and i > 0) for i, c in enumerate(planned)}

@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.90"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.91"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -112,6 +112,12 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("生成图片失败，请重试。", "Image generation failed. Try again."),
     ("本地实测", "LOCAL TEST"),
     ("正在预热模型", "Warming up"),
+    ("已停止测速，只保留测完的档位，没有自动发布。", "Stopped. Only finished tiers are kept, and nothing was published."),
+    ("已停止测速，只保留测完的档位。", "Stopped. Only finished tiers are kept."),
+    ("停止测速", "Stop"),
+    ("正在停止…", "Stopping…"),
+    ("'已停止'", "'Stopped'"),
+    ("p.counts[i] + ' 轮'", "'×' + p.counts[i]"),
     ("实时估算", "Live estimate"),
     ("本档成绩", "Result"),
     ("测速中断", "Test interrupted"),
@@ -595,9 +601,11 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     h1 {{ font-size: 23px; }}
     .lang-switch {{ white-space: nowrap; }}
   }}
-  #controls {{ min-width:0; margin-top:16px; }}
-  #todo {{ margin:12px 0; padding:10px 12px; background:var(--warn-bg); border-radius:10px; color:var(--warn-text); font-size:13px; }}
-  #todo button {{ display:block; width:100%; margin-top:6px; padding:8px 10px; border:1px solid var(--warn-border); border-radius:8px; background:#fff; color:inherit; font:inherit; font-weight:600; text-align:left; cursor:pointer; }}
+  #controls {{ min-width:0; margin-top:12px; }}
+  #btn-stop {{ flex:0 1 auto; padding:12px 18px; background:#fdeceb; color:#a52a20; font-size:15px; }}
+  #btn-stop:not(:disabled):hover {{ background:#fbdcd9; }}
+  #todo {{ margin:10px 0; padding:7px 10px; background:var(--warn-bg); border-radius:10px; color:var(--warn-text); font-size:13px; }}
+  #todo button {{ display:block; width:100%; margin-top:4px; padding:6px 10px; border:1px solid var(--warn-border); border-radius:8px; background:#fff; color:inherit; font:inherit; font-weight:600; text-align:left; cursor:pointer; }}
   #todo button::after {{ content:'→'; float:right; }}
   #todo button:hover {{ border-color:currentColor; }}
   .attention {{ border-radius:10px; animation:attention 1.8s ease-out; }}
@@ -611,16 +619,16 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   #quant-options div {{ padding:7px 10px; border-radius:7px; font-size:14px; cursor:pointer; }}
   #quant-options div:hover, #quant-options .on {{ background:#e6f6f1; }}
   #quant-options [aria-selected=true] {{ color:var(--accent-hover); font-weight:700; }}
-  #dial {{ background:radial-gradient(ellipse at bottom,#105155,#101e2b 85%); border-radius:16px; text-align:center; padding:18px 0; color:#fff; }}
-  #dial svg {{ display:block; width:100%; max-width:395px; margin:auto; overflow:visible; }}
+  #dial {{ background:radial-gradient(ellipse at bottom,#105155,#101e2b 85%); border-radius:16px; text-align:center; padding:12px 0; color:#fff; }}
+  #dial svg {{ display:block; width:100%; max-width:280px; margin:auto; overflow:visible; }}
   #dial-phase {{ color:#87f6d8; font-size:16px; font-weight:600; }}
   #needle {{ transform-origin:200px 178px; filter:drop-shadow(0 1px 4px #55e9da66); }}
   #arc {{ filter:drop-shadow(0 0 6px #35e7ce88); }}
-  #speed {{ font:750 50px/1.1 -apple-system, sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.045em; }}
-  #units {{ font-size:14px; color:#c1dce3; margin-top:4px; }}
+  #speed {{ font:750 42px/1.1 -apple-system, sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.045em; }}
+  #units {{ font-size:14px; color:#c1dce3; margin-top:0; }}
   #dial-label {{ color:#117669; font-size:14px; font-weight:650; }}
   #dial-label::before {{ content:''; display:inline-block; width:8px; height:8px; border-radius:50%; background:#17b992; margin:0 10px 2px 4px; box-shadow:0 0 0 4px #d9f7ef; }}
-  #tested-model {{ display:block; margin-top:8px; overflow-wrap:anywhere; font-size:22px; font-weight:750; line-height:1.18; letter-spacing:-.035em; }}
+  #tested-model {{ display:block; margin-top:4px; overflow-wrap:anywhere; font-size:22px; font-weight:750; line-height:1.18; letter-spacing:-.035em; }}
   #controls .score-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); margin:14px 0; gap:10px; }}
   #controls .metric {{ padding:12px 14px; background:#eef4f8; border-radius:13px; }}
   #controls .metric:first-child {{ background:#eaf8f4; }}
@@ -629,8 +637,9 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   #controls .metric .k {{ font-size:14px; font-weight:550; color:#435d6a; margin:0 0 6px; }}
   #controls .metric small {{ display:block; font-size:12px; color:#526d78; margin-top:4px; }}
   #controls .metric .v span {{ font-size:15px; letter-spacing:0; font-weight:600; }}
-  #controls .progress-box {{ margin:16px 0; gap:12px; }}
-  #controls .p-row {{ font-size:14px; grid-template-columns:auto 1fr auto; }}
+  #controls .progress-box {{ margin:12px 0; gap:7px; }}
+  #controls .p-row {{ font-size:13px; grid-template-columns:minmax(38px,auto) 1fr minmax(76px,auto); }}
+  #controls .p-row > :last-child {{ text-align:right; }}
   #dashboard.active #btn-run:not(:disabled)::before {{ content:'↻  '; font-size:18px; }}
   .tier-table td {{ padding:10px; font-size:14px; }}
   .tier-table td:nth-child(n+2):nth-child(-n+4) {{ font-size:15px; font-weight:650; }}
@@ -768,6 +777,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         <div id="upload-guide" class="hidden">下一步可预览数据、选填署名，确认后才会公开成绩。</div>
         <div class="run-actions">
           <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
+          <button id="btn-stop" class="btn hidden" type="button">停止测速</button>
           <button id="poster-open" class="btn hidden" type="button" aria-haspopup="dialog">分享成绩</button>
         </div>
       </div>
@@ -1089,7 +1099,6 @@ function showDashboard(on) {{
   $('upload-open').classList.add('hidden');
   $('poster-open').classList.add('hidden');
   $('score-grid').classList.add('hidden');
-  $('progress-box').classList.add('hidden');
 }}
 function startRunTicker() {{
   const btn = $('btn-run');
@@ -1140,6 +1149,7 @@ function setDetecting(on, label) {{
 function setRunning(on) {{
   running = on;
   $('settings').inert = on;
+  $('btn-stop').classList.add('hidden');  // 后台接到任务后才显示
   $('btn-local-probe').disabled = on || detecting;
 }}
 
@@ -1389,7 +1399,8 @@ async function probe(rawEndpoint) {{
   setDetecting(true, '正在连接推理服务并识别模型...');
   try {{
     const res = await api('/api/probe', {{ endpoint: rawEndpoint, api_key: $('apikey-input').value.trim() || null }});
-    $('local-endpoint').value = res.endpoint;
+    $('local-endpoint').value = connected = res.endpoint;
+    planKey = '';  // 服务可能换了上下文上限
     setLbModels(res.leaderboard_models);
     setModels(res.models, res.guessed_engine, res.guessed_quant, res.detected_model_id);
     applyGuesses(res);
@@ -1414,7 +1425,7 @@ async function init() {{
     renderLocalHw();
     $('hw-hint').textContent = '本机硬件已锁定';
     if (data.local_endpoint) {{
-      $('local-endpoint').value = data.local_endpoint;
+      $('local-endpoint').value = connected = data.local_endpoint;
       setModels(data.local_models, data.guessed_engine, data.guessed_quant, data.detected_model_id);
       applyGuesses(data);
       $('conn-badge').textContent = '已自动连上本机服务';
@@ -1504,10 +1515,36 @@ function updateTodo() {{
   $('mtp-required').classList.toggle('hidden', !MTP_ENGINES.includes($('engine-select').value));
   const model = $('model-select').value, board = $('lb-model-select');
   if (board.value) $('lb-model-hint').classList.add('hidden');
+  refreshPlan();
   if ($('dashboard').classList.contains('active')) return;  // 测过之后保留成绩，不跟着参数变
   $('dial-label').textContent = '当前模型';
   $('tested-model').textContent = board.value ? board.selectedOptions[0].textContent : model ? fileName(model) : '—';
   drawDial(null, detecting ? '正在检测' : model ? '准备就绪' : '等待连接推理服务');
+}}
+// 选好测速方式就列出要测的几项；档位规则由后台统一计算
+let connected = null, planKey = '', plan = {{ plan: [], runs: [] }};
+async function refreshPlan() {{
+  if (detecting && planKey) return;
+  const body = {{
+    endpoint: connected, api_key: $('apikey-input').value.trim() || null,
+    ctx: $('ctx-input').value.trim() || DEFAULTS.ctx, pro: $('pro-input').checked,
+    runs: Number($('runs-input').value) || DEFAULTS.runs,
+    quick: currentMode() === 'quick', adaptive: currentMode() !== '',
+  }};
+  const key = JSON.stringify(body);
+  if (key === planKey) return;
+  planKey = key;
+  try {{
+    const next = await api('/api/plan', body);
+    if (key !== planKey) return;
+    plan = next;
+    if (!running) previewPlan();
+  }} catch {{}}  // 自定义档位还没输完：保留上一次的列表
+}}
+function previewPlan() {{
+  // 已有成绩时换了测速方式：成绩表里有同样的数字，这里让位给新的测试项
+  if (lastPayload && !$('tier-table-wrap').classList.contains('hidden')) $('score-grid').classList.add('hidden');
+  renderProgress({{ plan: plan.plan, counts: plan.runs, done: [], failed: [] }}, false);
 }}
 for (const type of ['input', 'change', 'click']) $('settings').addEventListener(type, updateTodo);
 
@@ -1563,12 +1600,16 @@ $('btn-run').onclick = async () => {{
   showDashboard(true);
   $('dial-label').textContent = '实时估算';
   drawDial(null, '正在预热模型');
+  renderProgress({{ plan: plan.plan, done: [], failed: [] }}, true);
   $('dial').scrollIntoView({{ block: 'nearest', behavior: 'smooth' }});
 
   try {{
     await api('/api/start', body);
     clearInterval(pollTimer);
     pollTimer = setInterval(pollStatus, 400);
+    $('btn-stop').disabled = false;
+    $('btn-stop').textContent = '停止测速';
+    $('btn-stop').classList.remove('hidden');
   }} catch (e) {{
     $('logs').open = true;
     showDashboard(false);
@@ -1577,14 +1618,28 @@ $('btn-run').onclick = async () => {{
     $('btn-run').disabled = false;
     stopRunTicker('开始测速');
     updateTodo();
+    previewPlan();
     drawDial(null, '启动失败');
+  }}
+}};
+$('btn-stop').onclick = async () => {{
+  $('btn-stop').disabled = true;
+  $('btn-stop').textContent = '正在停止…';
+  try {{ await api('/api/stop', {{}}); }}
+  catch (e) {{
+    feedback(e.message);
+    $('btn-stop').disabled = false;
+    $('btn-stop').textContent = '停止测速';
   }}
 }};
 
 // 读题阶段服务端不报进度，只放滑动动画；已完成的轮次和正在生成的内容才会填满进度条
 function renderProgress(p, running) {{
   const box = $('progress-box');
-  if (!p || !p.plan || !p.plan.length) {{ box.classList.add('hidden'); return; }}
+  if (!p?.plan?.length) {{
+    if (!running) box.classList.add('hidden');
+    return;  // 预热阶段后台还没定下档位，先留着预览
+  }}
   const cur = p.current ?? -1;
   if (running && cur >= 0) {{
     const generating = p.phase === 'generate';
@@ -1610,7 +1665,8 @@ function renderProgress(p, running) {{
         read.className = 'p-read';
         track.append(read);
       }}
-    }} else text.textContent = running && i > cur ? '等待中' : '未测';
+    }} else if (p.counts) text.textContent = p.counts[i] + ' 轮';
+    else text.textContent = running && i > cur ? '等待中' : '未测';
     row.append(name, track, text);
     return row;
   }}));
@@ -1645,7 +1701,17 @@ async function pollStatus() {{
       lastPayload = st.payload;
       renderResult(st.payload, st.progress?.result_targets);
       renderFailed(st.progress);
-      if (autoUpload) await submitResult(true);
+      if (st.stopped) feedback(autoUpload ? '已停止测速，只保留测完的档位，没有自动发布。' : '已停止测速，只保留测完的档位。');
+      else if (autoUpload) await submitResult(true);
+    }} else if (st.state === 'stopped') {{
+      clearInterval(pollTimer);
+      setRunning(false);
+      $('btn-run').disabled = false;
+      stopRunTicker('开始测速');
+      showDashboard(false);
+      updateTodo();
+      previewPlan();
+      drawDial(null, '已停止');
     }} else if (st.state === 'error') {{
       clearInterval(pollTimer);
       setRunning(false);
@@ -2373,7 +2439,10 @@ def create_ui_server(
             pages[lang] = render_page(token, submit_url, lang, page_defaults, st_module.engine_options()).encode("utf-8")
         return pages[lang]
     lock = threading.Lock()
-    job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None, "ask": None, "progress": None}
+    job: Dict[str, Any] = {"state": "idle", "logs": [], "payload": None, "error": None, "ask": None, "progress": None,
+                           "stopped": False}
+    stop = {"signal": st_module.StopSignal()}
+    ctx_limits: Dict[str, Optional[int]] = {}   # 服务端上下文上限，预览测速档位时用；重新检测或开测时更新
     answered = threading.Event()
     answer = {"go": False}
 
@@ -2386,6 +2455,7 @@ def create_ui_server(
         answered.wait(600)
         with lock:
             job["ask"] = None
+        stop["signal"].check()
         return answer["go"]
 
     def with_cli_model(models: List[str]) -> List[str]:
@@ -2393,7 +2463,7 @@ def create_ui_server(
         want = opts.get("model")
         return [want] + [m for m in models if m != want] if want else models
 
-    def run_job(form: Dict[str, Any]) -> None:
+    def run_job(form: Dict[str, Any], signal: Any) -> None:
         cfg = {**opts, **form}   # 页面上明确给出的值（包括清空）优先，没给的用启动参数
         def log(msg: str) -> None:
             with lock:
@@ -2409,6 +2479,7 @@ def create_ui_server(
             gen_tokens = max(16, min(4096, int(cfg.get("gen_tokens") or gen_tokens_default)))
             ctx_list = st_module.parse_ctx_list(cfg.get("ctx") or opts.get("ctx"))
             ctx_limit = opts.get("ctx_limit") or st_module.detect_server_ctx_limit(endpoint, api_key=api_key)
+            ctx_limits[endpoint] = ctx_limit
 
             # Server-side hardware lock: ALWAYS uses fresh local auto-detection (ignores client tampering)
             hw = dict(st_module.detect_hardware())
@@ -2433,22 +2504,25 @@ def create_ui_server(
             engine = cfg.get("engine") or None
             engine_version = opts.get("engine_version") if not opts.get("engine") or engine == opts["engine"] else None
 
-            results: List[Dict[str, Any]] = st_module.run_benchmark_tiers(
-                endpoint,
-                model,
-                ctx_list,
-                gen_tokens,
-                runs,
-                api_key=api_key,
-                ctx_limit=ctx_limit,
-                warmup=not (no_warmup or opts.get("no_warmup")),
-                log=lambda msg, color=None: log(st_module.strip_ansi(msg).strip()),
-                drafter=drafter if mtp != "false" else None,
-                code=not opts.get("no_code"), pro=bool(cfg.get("pro", opts.get("pro"))),
-                adaptive=bool(form.get("adaptive")), quick=bool(cfg.get("quick")) and ctx_list == [1024],
-                confirm=confirm_slow_tier,
-                progress=job["progress"],
-            )
+            with st_module.stoppable(signal):
+                results: List[Dict[str, Any]] = st_module.run_benchmark_tiers(
+                    endpoint,
+                    model,
+                    ctx_list,
+                    gen_tokens,
+                    runs,
+                    api_key=api_key,
+                    ctx_limit=ctx_limit,
+                    warmup=not (no_warmup or opts.get("no_warmup")),
+                    log=lambda msg, color=None: log(st_module.strip_ansi(msg).strip()),
+                    drafter=drafter if mtp != "false" else None,
+                    code=not opts.get("no_code"), pro=bool(cfg.get("pro", opts.get("pro"))),
+                    adaptive=bool(form.get("adaptive")), quick=bool(cfg.get("quick")) and ctx_list == [1024],
+                    confirm=confirm_slow_tier,
+                    progress=job["progress"], keep_partial=True,
+                )
+            with lock:
+                job["stopped"] = signal.raised
 
             if not results:
                 raise RuntimeError(_t(st_module, "所有上下文档位均未能完成测速，请检查服务端上下文上限设置",
@@ -2507,6 +2581,10 @@ def create_ui_server(
             with lock:
                 job["state"] = "done"
                 job["payload"] = payload
+        except st_module.BenchmarkStopped:
+            log(_t(st_module, "已停止测速。", "Stopped."))
+            with lock:
+                job["state"] = "stopped"
         except Exception as e:
             with lock:
                 job["state"] = "error"
@@ -2614,6 +2692,7 @@ def create_ui_server(
                 raw_ep = (body.get("endpoint") or "").strip()
                 try:
                     ep, models = st_module.resolve_endpoint(raw_ep, api_key=api_key)
+                    ctx_limits.pop(ep.rstrip("/"), None)
                     if opts.get("model") in models:
                         models = with_cli_model(models)
                     first_m = models[0] if models else ""
@@ -2654,9 +2733,40 @@ def create_ui_server(
                     job["error"] = None
                     job["ask"] = None
                     job["progress"] = st_module.new_progress()
-                t = threading.Thread(target=run_job, args=(body,), daemon=True)
+                    job["stopped"] = False
+                    stop["signal"] = signal = st_module.StopSignal()
+                t = threading.Thread(target=run_job, args=(body, signal), daemon=True)
                 t.start()
                 self._send_json(200, {"ok": True})
+            elif path == "/api/stop":
+                with lock:
+                    if job["state"] == "running":
+                        stop["signal"].stop()
+                        answered.set()
+                self._send_json(200, {"ok": True})
+            elif path == "/api/plan":
+                # 选好测速方式就能看到要测哪几项，和真正开测时用同一套规则
+                try:
+                    ctx_list = st_module.parse_ctx_list(body.get("ctx"))
+                    runs = max(1, min(10, int(body.get("runs") or 3)))
+                except (ValueError, TypeError) as e:
+                    self._send_json(400, {"error": str(e)})
+                    return
+                ep = (body.get("endpoint") or "").strip().rstrip("/")
+                limit = opts.get("ctx_limit")
+                if not limit and ep and st_module.is_local_endpoint(ep):
+                    if ep not in ctx_limits:
+                        ctx_limits[ep] = st_module.detect_server_ctx_limit(ep, api_key=api_key)
+                    limit = ctx_limits[ep]
+                pro, code = body.get("pro") is True, not opts.get("no_code")
+                if pro:
+                    runs = max(5, runs)
+                gen = max(16, min(4096, int(opts.get("gen_tokens") or gen_tokens_default)))
+                tiers, labels = st_module.plan_tiers(ctx_list, gen, limit, adaptive=body.get("adaptive") is True, code=code)
+                counts = [str(st_module.effective_runs_for_ctx(c, runs, pro)) for c in tiers]
+                if code and tiers:
+                    counts.insert(1, str(runs) if pro else "1" if body.get("quick") is True else "1–2")
+                self._send_json(200, {"plan": labels, "runs": counts})
             elif path == "/api/answer":
                 with lock:
                     if job["ask"]:

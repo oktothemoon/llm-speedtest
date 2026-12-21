@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import struct
+import socket
 import subprocess
 import sys
 import tempfile
@@ -4418,6 +4419,93 @@ class ReviewFixTests(unittest.TestCase):
                 status = call("/api/status")[1]
         self.assertEqual(status["state"], "done", status)
         return run.call_args, status["payload"]
+
+    def test_stop_cuts_a_request_the_server_is_still_reading(self):
+        client_left, reading = threading.Event(), threading.Event()
+        srv = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(srv.close)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.settimeout(10)
+                while b"\r\n\r\n" not in conn.recv(65536):
+                    pass
+                reading.set()   # 收到题目后一直不回复，等同于长时间读题
+                try:
+                    while conn.recv(65536):
+                        pass
+                    client_left.set()
+                except OSError:
+                    client_left.set()
+
+        threading.Thread(target=serve, daemon=True).start()
+        endpoint = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+        signal, got = speedtest.StopSignal(), []
+
+        def bench():
+            try:
+                with speedtest.stoppable(signal), mock.patch.object(speedtest, "ollama_native_root", return_value=None):
+                    speedtest.run_single_completion(endpoint, "m", "hi", 8, timeout=60)
+            except BaseException as e:
+                got.append(e)
+
+        t = threading.Thread(target=bench, daemon=True)
+        t.start()
+        self.assertTrue(reading.wait(5))
+        t0 = time.time()
+        signal.stop()
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertLess(time.time() - t0, 2)
+        self.assertIsInstance(got[0], speedtest.BenchmarkStopped)
+        self.assertTrue(signal.raised)
+        self.assertTrue(client_left.wait(5))
+
+    def test_webui_stop(self):
+        for finished in ([], [{"ctx_prompt": 1024, "tg_tps": 50}]):
+            call, entered = self._ui(), threading.Event()
+
+            def fake(*_a, **kw):
+                self.assertTrue(kw["keep_partial"])
+                entered.set()
+                try:
+                    while True:
+                        speedtest._check_stop()
+                        time.sleep(0.01)
+                except KeyboardInterrupt:
+                    if not finished:
+                        raise
+                return finished
+
+            with mock.patch.object(speedtest, "run_benchmark_tiers", side_effect=fake), \
+                    mock.patch.object(speedtest, "detect_hardware", return_value={"kind": "gpu"}), \
+                    mock.patch.object(speedtest, "detect_server_ctx_limit", return_value=None), \
+                    mock.patch.object(speedtest, "probe_server", return_value={}):
+                self.assertEqual(call("/api/stop", {})[0], 200)   # 没在测时点了也没事
+                call("/api/start", {"endpoint": "http://127.0.0.1:9/v1", "model": "m"})
+                self.assertTrue(entered.wait(10))
+                call("/api/stop", {})
+                deadline, status = time.time() + 20, {"state": "running"}
+                while status["state"] == "running" and time.time() < deadline:
+                    time.sleep(0.02)
+                    status = call("/api/status")[1]
+            self.assertEqual(status["state"], "done" if finished else "stopped", status)
+            self.assertTrue(status["stopped"] or not finished)
+            self.assertEqual(bool(status["payload"]), bool(finished))
+
+    def test_webui_plan_matches_the_real_run(self):
+        call = self._ui()
+        with mock.patch.object(speedtest, "detect_server_ctx_limit", return_value=100000) as limit:
+            body = {"endpoint": "http://127.0.0.1:9/v1", "ctx": "1k,32k,128k", "runs": 3, "adaptive": True}
+            for _ in range(2):
+                self.assertEqual(call("/api/plan", body)[1],
+                                 {"plan": ["1k", "代码", "32k", "64k"], "runs": ["3", "1–2", "1", "1"]})
+            self.assertEqual(limit.call_count, 1)
+            self.assertEqual(call("/api/plan", {"ctx": "1k", "quick": True})[1], {"plan": ["1k", "代码"], "runs": ["3", "1"]})
+            self.assertEqual(call("/api/plan", {"ctx": "1k,32k", "pro": True, "runs": 3})[1]["runs"], ["5", "5", "3"])
+            self.assertEqual(call("/api/plan", {"ctx": "abc"})[0], 400)
+        self.assertEqual(self._ui("--no-code")("/api/plan", {"ctx": "1k"})[1]["plan"], ["1k"])
 
     def test_webui_quick_distinct_from_custom_1k(self):
         call = self._ui("--quick")
