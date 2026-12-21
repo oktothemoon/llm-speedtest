@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.94"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.95"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -133,8 +133,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("llm-speedtest · 本地大模型速度天梯图实测", "llm-speedtest · Local LLM Speed Leaderboard Benchmark"),
     ("🔒 仅限本机实测认证", "🔒 Verified local runs only"),
     ("🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：", "🔒 Zero personal data (feel free to have your AI check the source):"),
-    ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。",
-     "This tool is 100% open source, pure Python standard library with zero third-party dependencies. It only collects the hardware model, benchmark numbers and a random anonymous <code>client_id</code> (can be turned off in Advanced settings), and <strong>never collects</strong> user names, host names, serial numbers, local paths, IPs or API keys. After the benchmark you can review the full plain JSON below; submissions require confirmation unless you opt in to automatic submission."),
+    ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。",
+     "This tool is 100% open source, pure Python standard library with zero third-party dependencies. It only collects the hardware model, benchmark numbers and a random anonymous <code>client_id</code> (can be turned off in Advanced settings), and <strong>never collects</strong> user names, host names, serial numbers, local paths, IPs or API keys. After the benchmark you can review the full plain JSON; submissions require confirmation unless you opt in to automatic submission."),
     ("1. 本机推理服务与模型", "1. Local inference server and model"),
     (">检测中...<", ">Detecting...<"),
     ("本机接口地址（已自动扫描，如有自定义端口可直接填端口号如 8080 或完整地址后点重新检测）",
@@ -586,14 +586,14 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
       radial-gradient(ellipse 42% 170% at 78% 40%,#fde04726,transparent),
       radial-gradient(circle at 2px 2px,#33415599 1px,transparent 1.5px) 0 0/16px 16px,
       linear-gradient(135deg,#0b1120,#111827);
-    color: white; border: 1px solid #1e293b; border-radius: 18px; margin-bottom: 0;
+    color: white; border: 1px solid #1e293b; border-radius: 18px; margin-bottom: 12px;
   }}
   .logo {{ display: block; width: 235px; max-width: 100%; height: auto; margin-bottom: 9px; }}
   h1 {{ font-size: 25px; margin: 2px 0; letter-spacing: -.02em; }}
   header .sub {{ color: #a9b8ca; max-width: 54%; font-size: 12px; }}
   .lang-switch {{ align-self: flex-start; background: #0f172acc; border: 1px solid #475569; padding: 5px 12px; border-radius: 20px; text-decoration: none; opacity: 1; }}
-  .wrap > details:first-of-type {{ margin: 2px 0; }}
-  .wrap > details:first-of-type summary {{ color: #536773; font-weight: 400; font-size: 12px; }}
+  #privacy {{ margin: 6px 0 0; }}
+  #privacy summary {{ width: fit-content; margin: 0 auto; color: #536773; font-weight: 400; font-size: 12px; }}
   .bench {{ display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:16px; align-items:start; }}
   .side {{ min-width:0; }}
   .cockpit {{ position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; }}
@@ -746,15 +746,16 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .rank-grid:empty {{ display:none; }}
   /* Desktop: everything needed before a run fits one screen (1366x768 laptop browser); advanced settings float */
   @media(min-width:861px) {{
-    .wrap {{ max-width:1240px; margin:8px auto; }}
-    header {{ padding:6px 20px; border-radius:14px; }}
-    header > div {{ display:flex; align-items:center; gap:14px; min-width:0; }}
-    .logo {{ flex:none; width:auto; height:22px; margin:0 4px 0 0; }}
-    header .sub {{ max-width:none; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
-    header h1 {{ font-size:20px; margin:0; white-space:nowrap; }}
+    .wrap {{ max-width:1240px; margin:8px auto 0; }}
+    header {{ height:clamp(64px,calc(100vh - 586px),88px); padding:0 24px; border-radius:16px; margin-bottom:8px; }}
+    header > div {{ display:flex; align-items:center; gap:24px; min-width:0; }}
+    .logo {{ flex:none; width:auto; height:min(clamp(32px,calc(50vh - 293px),42px),3.2vw); margin:0; }}
+    .headline {{ min-width:0; padding-left:24px; border-left:1px solid #334155; }}
+    header .sub {{ max-width:none; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }}
+    header h1 {{ font-size:21px; line-height:1.3; margin:0; white-space:nowrap; }}
     .lang-switch {{ align-self:center; padding:3px 12px; }}
-    .wrap > details:first-of-type {{ margin:0; }}
-    .wrap > details:first-of-type summary {{ padding:2px 0; }}
+    #privacy {{ margin:0; }}
+    #privacy summary {{ padding:2px 0; }}
     .bench {{ gap:12px; }}
     .side {{ display:flex; flex-direction:column; }}
     #outcome:has(> #result-box.hidden) {{ order:1; margin:7px 0 0; padding:2px 16px; }}
@@ -804,20 +805,15 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   <header>
     <div>
       {logo}
+      <div class="headline">
       <h1>本地模型测速</h1>
       <div class="sub">你的电脑跑大模型有多快？测一次，和同款硬件比一比</div>
+      </div>
     </div>
 
     <!--LANG_SWITCH-->
   </header>
 
-  <details><summary>数据与隐私 · 默认手动发布</summary>
-  <div class="trust">
-    <strong>🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：</strong>
-    本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。
-  </div>
-
-  </details>
   <div class="bench">
   <section class="card cockpit" id="cockpit">
     <div id="auto-status" class="auto-pref hidden">
@@ -1073,6 +1069,12 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   </div>
   </div>
   </div>
+  <details id="privacy"><summary>数据与隐私 · 默认手动发布</summary>
+  <div class="trust">
+    <strong>🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：</strong>
+    本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。
+  </div>
+  </details>
 </div>
 
 <dialog id="upload-dialog" aria-labelledby="upload-title">
@@ -1539,6 +1541,10 @@ function syncCtxFromChips() {{
   const picked = Array.from(document.querySelectorAll('#ctx-chips .chip.active')).map((b) => b.dataset.ctx);
   if (picked.length) $('ctx-input').value = picked.join(',');
 }}
+// 隐私说明在页面最底部，展开后滚过去，否则内容在屏幕外看不到
+$('privacy').addEventListener('toggle', () => {{
+  if ($('privacy').open) $('privacy').scrollIntoView({{ block: 'nearest' }});
+}});
 // 电脑端的高级设置是浮层：点外面或按 Esc 收起；手机上是普通折叠区，不自动收起
 const floatingAdvanced = () => $('advanced').open && matchMedia('(min-width:861px)').matches;
 document.addEventListener('click', (e) => {{
