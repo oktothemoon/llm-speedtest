@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.89"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.90"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -51,6 +51,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("服务与模型", "Server and model"),
     (">硬件与推理<", ">Hardware and inference<"),
     ("本机接口地址或端口", "Local endpoint or port"),
+    ("填写量化格式，别人才知道测的是哪种", "Fill in the quantization so others know what was tested"),
     ("量化格式", "Quantization"),
     ("天梯对应模型", "Leaderboard model"),
     ("KV Cache 精度", "KV cache precision"),
@@ -114,7 +115,6 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("实时估算", "Live estimate"),
     ("本档成绩", "Result"),
     ("测速中断", "Test interrupted"),
-    ("测速配置", "Test settings"),
     ("运行日志", "Run log"),
     ("查看发布数据", "Review data"),
     ("署名与调优备注（选填）", "Nickname and tuning notes (optional)"),
@@ -155,11 +155,12 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("八通道 DDR5 工作站", "8-channel DDR5 workstation"),
     ("十二通道 DDR5 服务器", "12-channel DDR5 server"),
     ("统一内存 (Mac / AI Max)", "Unified memory (Mac / AI Max)"),
-    ("<label>投机解码（MTP / DFlash2 等）</label>", "<label>Speculative decoding (MTP, DFlash2, etc.)</label>"),
+    ("<label>投机解码（MTP / DFlash2 等）", "<label>Speculative decoding (MTP, DFlash2, etc.)"),
     ('data-val="">不确定</button>', 'data-val="">Not sure</button>'),
     ('data-val="true">开启</button>', 'data-val="true">On</button>'),
     ('data-val="false">关闭</button>', 'data-val="false">Off</button>'),
-    ("测试方式（超出服务端上限的档位会自动跳过）", "Test type (tiers above the server limit are skipped)"),
+    (">测试方式<", ">Test type<"),
+    ("超出服务端上限的档位会自动跳过", "Tiers above the server limit are skipped"),
     ("快速测速（仅 1k 和 1 轮代码题）", "Quick (1k and one code run only)"),
     ("标准测速（推荐）", "Standard (recommended)"),
     ("完整测速（加测 64k 和 256k，时间约 3 倍）", "Full (adds 64k and 256k, about 3x the time)"),
@@ -204,8 +205,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("'统一内存设备' : '独立显卡设备'", "'Unified memory device' : 'Discrete GPU device'"),
     ("`已自动识别：${localHw.ram_type}（可改选通道数）`", "`Auto-detected: ${localHw.ram_type} (you can change the channels)`"),
     ("不在列表中（不归入榜单）", "Not in the list (no leaderboard model)"),
-    ("'接口返回的模型名为「' + (rawName || '?') + '」，认不出是哪个模型。麻烦在上面选一下，成绩就能进天梯图了。'",
-     "'The server reported the model as \"' + (rawName || '?') + '\", which is not recognized. Please pick it above so the result can go on the leaderboard.'"),
+    ("'没认出「' + fileName(rawName || '?') + '」是哪个模型，选一下成绩就能进天梯图。'",
+     "'Could not recognize \"' + fileName(rawName || '?') + '\". Pick the model above to get on the leaderboard.'"),
     ("'连接中...'", "'Connecting...'"),
     ("正在连接推理服务并识别模型...", "Connecting to the server and detecting the model..."),
     ("'已连接 · ' + res.models.length + ' 个模型'", "'Connected · ' + res.models.length + ' model(s)'"),
@@ -214,13 +215,15 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("未检测到本机服务（请先启动服务或填端口后点重新检测）", "No local server found (start one, or enter a port and click Re-detect)"),
     ("'初始化失败：'", "'Initialization failed: '"),
     ("硬件识别失败，请刷新页面重试", "Hardware detection failed, please reload the page"),
-    ("请先连接本机推理服务并选择模型", "Connect to a local inference server and pick a model first"),
-    ("' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启'",
-     "': speculative decoding (MTP, DFlash2, etc.) strongly affects generation speed. Please choose whether it is on for this run'"),
-    ("没认出量化版本。填一下，别人才知道这个速度是哪种量化跑出来的。\\n\\n点「确定」先不填、直接开始测速，点「取消」回去填写。",
-     "Could not detect the quantization. Fill it in so others know which quant this speed is for.\\n\\nOK = start without it, Cancel = go back and fill it in."),
-    ("还没选天梯模型。选一下就能进天梯图和大家比一比。\\n\\n点「确定」先不选、直接开始测速，点「取消」回去选择。",
-     "No leaderboard model picked yet. Pick one to compare with others on the leaderboard.\\n\\nOK = start without one, Cancel = go back and pick."),
+    ("连接本机推理服务", "Connect to a local inference server"),
+    ("选择投机解码是否开启（对速度影响很大）", "Choose whether speculative decoding is on (big effect on speed)"),
+    ("选择天梯模型，成绩才能进榜", "Pick the leaderboard model to get ranked"),
+    ("先不填，直接开始", "Start without it"),
+    ("'开始前需要：' : '建议补充：'", "'Needed before starting:' : 'Worth adding:'"),
+    ("'正在检测' : model ? '准备就绪' : '等待连接推理服务'", "'Detecting' : model ? 'Ready' : 'Waiting for a server'"),
+    ("'当前模型'", "'Current model'"),
+    ("'启动失败'", "'Failed to start'"),
+    (" · 必选</span>", " · required</span>"),
     ("正在预热并执行测速，请稍候，进度会实时显示在这里...", "Warming up and benchmarking, please wait. Progress shows up here live..."),
     ("'启动失败：'", "'Failed to start: '"),
     ("stopRunTicker('开始测速')", "stopRunTicker('Start benchmark')"),
@@ -355,7 +358,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     line-height: 1.5;
   }}
-  .wrap {{ max-width: 1100px; margin: 24px auto 60px; padding: 0 16px; }}
+  .wrap {{ max-width: 1180px; margin: 24px auto 60px; padding: 0 16px; }}
   .lang-switch {{ font-size: 13px; color: inherit; opacity: .75; }}
   header {{ display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; gap: 12px; flex-wrap: wrap; }}
   h1 {{ margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }}
@@ -514,9 +517,8 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .card-title > span:first-child {{ border-left: 3px solid var(--accent); padding-left: 9px; }}
   summary {{ padding: 8px 0; color: var(--accent-hover); font-weight: 600; }}
   summary:focus-visible, button:focus-visible {{ outline: 3px solid #38bdf8; outline-offset: 2px; }}
-  #settings {{ margin: 0 0 10px; }}
-  #settings[open] > summary {{ margin-bottom: 4px; }}
-  #settings:not([open]) > summary {{ padding: 11px 16px; background: white; border: 1px solid var(--line); border-radius: 10px; }}
+  #settings {{ transition: opacity .3s; }}
+  #settings[inert] {{ opacity: .5; }}
   #mode-chips {{ display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }}
   #mode-chips .chip {{ text-align: left; border-radius: 9px; padding: 9px 12px; white-space: normal; }}
   .log {{ max-height: 180px; overflow: auto; overflow-wrap: anywhere; padding: 12px; margin: 0; background: #f5f7fa; border-radius: 8px; }}
@@ -544,29 +546,30 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     .wrap {{ overflow-wrap: anywhere; }}
   }}
   header {{
-    position: relative; isolation: isolate; overflow: hidden; padding: 22px 30px;
+    position: relative; isolation: isolate; overflow: hidden; padding: 14px 26px;
     background: linear-gradient(110deg,#101c26 35%,#103f43); color: white;
     border-radius: 18px; margin-bottom: 0;
   }}
   .wave {{ position: absolute; right: 0; top: 0; height: 100%; width: 51%; z-index: -1; }}
   .brand {{ color: #7bf3cc; font: bold 11px ui-monospace, monospace; letter-spacing: .17em; }}
-  h1 {{ font-size: 29px; margin: 4px 0; letter-spacing: -.02em; }}
+  h1 {{ font-size: 25px; margin: 2px 0; letter-spacing: -.02em; }}
   header .sub {{ color: #bfd1da; max-width: 54%; font-size: 12px; }}
   .lang-switch {{ align-self: flex-start; background: #102934; border: 1px solid #ffffff40; padding: 5px 12px; border-radius: 20px; text-decoration: none; opacity: 1; }}
   .wrap > details:first-of-type {{ margin: 2px 0; }}
   .wrap > details:first-of-type summary {{ color: #536773; font-weight: 400; font-size: 12px; }}
-  #settings[open]:has(~ section #logs.hidden) > summary {{ display: none; }}
-  .setup {{ display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }}
-  .setup .card {{ min-width: 0; }}
-  .setup .card-title {{ margin-bottom: 16px; }}
-  .setup .card-title span:first-child {{ border: 0; padding: 0; }}
-  .setup .card-title span:first-child::before {{
-    content: '01'; color: var(--accent); background: #e6f6f1; padding: 5px 7px;
+  .bench {{ display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:16px; align-items:start; }}
+  .side {{ min-width:0; }}
+  .cockpit {{ position:sticky; top:12px; max-height:calc(100vh - 24px); overflow:auto; }}
+  #outcome:has(> #logs.hidden) {{ display:none; }}
+  #settings {{ counter-reset:step; }}
+  #settings .card-title {{ margin-bottom: 16px; }}
+  #settings .card-title span:first-child {{ border: 0; padding: 0; }}
+  #settings .card-title span:first-child::before {{
+    counter-increment:step; content: counter(step); color: var(--accent); background: #e6f6f1; padding: 5px 7px;
     border-radius: 6px; margin-right: 10px; font: bold 13px monospace;
   }}
-  .setup section + section .card-title span:first-child::before {{ content: '02'; }}
-  .setup .row:last-child {{ margin-bottom: 0; }}
-  .setup label {{ font-weight: 500; color: #506171; }}
+  #settings .row:last-child {{ margin-bottom: 0; }}
+  #settings label {{ font-weight: 500; color: #506171; }}
   .locked-box {{ background: #f3f7f8; padding: 10px 14px; border: none; }}
   .locked-head .badge {{ background: transparent; padding: 0; }}
   .locked-main {{ margin-top: 2px; }}
@@ -574,7 +577,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .btn-primary {{ background: #10685e; }}
   .btn-lg {{ box-shadow: 0 4px 10px #09625620; }}
   .modes {{ padding-bottom: 10px; }}
-  #mode-chips {{ grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }}
+  #mode-chips {{ gap: 10px; margin: 0; }}
   #mode-chips .chip {{ line-height: 1.6; color: #526370; background: #f6f8fa; border-color: transparent; }}
   #mode-chips .chip:hover {{ border-color: #8dbdb2; }}
   #mode-chips .active {{ background: #edf9f5; border-color: var(--accent); color: #095f54; }}
@@ -584,39 +587,54 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .metric:first-child {{ background: linear-gradient(115deg,#102431,#115950); }}
   .metric .v {{ font-family: ui-monospace, monospace; }}
   @media (max-width: 860px) {{
-    .setup {{ grid-template-columns: minmax(0,1fr); gap: 0; }}
-    #mode-chips {{ grid-template-columns: repeat(2,minmax(0,1fr)); }}
+    .bench {{ grid-template-columns: minmax(0,1fr); gap: 0; }}
+    .cockpit {{ position:static; max-height:none; }}
     header {{ padding: 18px; flex-wrap: nowrap; }}
     header .sub {{ max-width: none; }}
     .wave {{ opacity: .25; }}
     h1 {{ font-size: 23px; }}
     .lang-switch {{ white-space: nowrap; }}
   }}
-  #dashboard.active {{ display:grid; grid-template-columns: 1fr 1.05fr; gap:clamp(20px,3vw,36px); align-items:center; }}
-  #controls {{ min-width:0; }}
+  #controls {{ min-width:0; margin-top:16px; }}
+  #todo {{ margin:12px 0; padding:10px 12px; background:var(--warn-bg); border-radius:10px; color:var(--warn-text); font-size:13px; }}
+  #todo button {{ display:block; width:100%; margin-top:6px; padding:8px 10px; border:1px solid var(--warn-border); border-radius:8px; background:#fff; color:inherit; font:inherit; font-weight:600; text-align:left; cursor:pointer; }}
+  #todo button::after {{ content:'→'; float:right; }}
+  #todo button:hover {{ border-color:currentColor; }}
+  .attention {{ border-radius:10px; animation:attention 1.8s ease-out; }}
+  @keyframes attention {{ 0%,60% {{ box-shadow:0 0 0 5px #f5b30166; }} 100% {{ box-shadow:0 0 0 5px #f5b30100; }} }}
+  #mtp-required {{ color:#b45309; }}
+  #mtp-chips {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; }}
+  #mtp-chips .chip {{ min-height:39px; border-radius:9px; font-size:14px; }}
+  #ctx-chips .chip {{ min-height:36px; min-width:58px; font-size:14px; }}
+  .combo {{ position:relative; }}
+  #quant-options {{ position:absolute; z-index:20; top:calc(100% + 4px); left:0; right:0; max-height:250px; overflow:auto; padding:5px; background:#fff; border:1px solid #cbd8de; border-radius:10px; box-shadow:0 10px 26px #19384a26; }}
+  #quant-options div {{ padding:7px 10px; border-radius:7px; font-size:14px; cursor:pointer; }}
+  #quant-options div:hover, #quant-options .on {{ background:#e6f6f1; }}
+  #quant-options [aria-selected=true] {{ color:var(--accent-hover); font-weight:700; }}
   #dial {{ background:radial-gradient(ellipse at bottom,#105155,#101e2b 85%); border-radius:16px; text-align:center; padding:18px 0; color:#fff; }}
   #dial svg {{ display:block; width:100%; max-width:395px; margin:auto; overflow:visible; }}
   #dial-phase {{ color:#87f6d8; font-size:16px; font-weight:600; }}
   #needle {{ transform-origin:200px 178px; filter:drop-shadow(0 1px 4px #55e9da66); }}
   #arc {{ filter:drop-shadow(0 0 6px #35e7ce88); }}
-  #speed {{ font:750 clamp(40px,5vw,58px)/1.1 -apple-system, sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.045em; }}
+  #speed {{ font:750 50px/1.1 -apple-system, sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.045em; }}
   #units {{ font-size:14px; color:#c1dce3; margin-top:4px; }}
   #dial-label {{ color:#117669; font-size:14px; font-weight:650; }}
   #dial-label::before {{ content:''; display:inline-block; width:8px; height:8px; border-radius:50%; background:#17b992; margin:0 10px 2px 4px; box-shadow:0 0 0 4px #d9f7ef; }}
-  #tested-model {{ display:block; margin-top:8px; overflow-wrap:anywhere; font-size:clamp(24px,2.6vw,34px); font-weight:750; line-height:1.18; letter-spacing:-.035em; }}
-  #controls .score-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); margin:22px 0; gap:12px; }}
-  #controls .metric {{ padding:16px; background:#eef4f8; border-radius:13px; }}
+  #tested-model {{ display:block; margin-top:8px; overflow-wrap:anywhere; font-size:22px; font-weight:750; line-height:1.18; letter-spacing:-.035em; }}
+  #controls .score-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); margin:14px 0; gap:10px; }}
+  #controls .metric {{ padding:12px 14px; background:#eef4f8; border-radius:13px; }}
   #controls .metric:first-child {{ background:#eaf8f4; }}
-  #controls .metric .v {{ font:750 clamp(26px,3.1vw,38px)/1.2 -apple-system,sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.035em; color:#183c55; }}
+  #controls .metric .v {{ font:750 26px/1.2 -apple-system,sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.035em; color:#183c55; }}
   #controls .metric:first-child .v {{ color:#066b60; }}
   #controls .metric .k {{ font-size:14px; font-weight:550; color:#435d6a; margin:0 0 6px; }}
   #controls .metric small {{ display:block; font-size:12px; color:#526d78; margin-top:4px; }}
   #controls .metric .v span {{ font-size:15px; letter-spacing:0; font-weight:600; }}
-  #controls .progress-box {{ margin:22px 0; gap:14px; }}
+  #controls .progress-box {{ margin:16px 0; gap:12px; }}
   #controls .p-row {{ font-size:14px; grid-template-columns:auto 1fr auto; }}
   #dashboard.active #btn-run:not(:disabled)::before {{ content:'↻  '; font-size:18px; }}
   .tier-table td {{ padding:10px; font-size:14px; }}
-  .tier-table td:nth-child(n+2):nth-child(-n+4) {{ font-size:16px; font-weight:650; }}
+  .tier-table td:nth-child(n+2):nth-child(-n+4) {{ font-size:15px; font-weight:650; }}
+  .tier-table td:nth-child(5) {{ white-space:normal; min-width:92px; font-size:13px; }}
   .tier-table th {{ font-size:13px; }}
   #scan {{ opacity:0; }}
   @media(prefers-reduced-motion:no-preference) {{
@@ -633,10 +651,6 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   @keyframes arrive {{ from {{ opacity:0;transform:translateY(10px); }} }}
   @keyframes flash {{ 40% {{ text-shadow:0 0 24px #64ffd8; }} }}
   @media(max-width:760px) {{
-    #dashboard.active {{ grid-template-columns:minmax(0,1fr); gap:14px; }}
-    #dashboard.active #controls {{ display:contents; }}
-    #dial-title {{ grid-row:1; }}
-    #tested-model {{ font-size:23px; margin-top:4px; }}
     #dial svg {{ max-width:310px; }}
     #dial {{ padding:12px 0; }}
     #controls .score-grid,#controls .progress-box {{ margin:0; gap:8px; }}
@@ -712,9 +726,140 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   </div>
 
   </details>
-  <details id="settings" open>
-    <summary>测速配置</summary>
-  <div class="setup">
+  <div class="bench">
+  <section class="card cockpit" id="cockpit">
+    <div id="auto-status" class="auto-pref hidden">
+      <span>已开启自动发布，测速完成后立即提交。</span>
+      <button type="button" class="btn" id="auto-off">关闭自动发布</button>
+    </div>
+    <div id="auto-feedback" class="banner banner-warn hidden" role="status"></div>
+    <div id="dashboard">
+      <div id="dial">
+        <div id="dial-phase"></div>
+        <svg viewBox="0 0 400 197" aria-hidden="true">
+          <defs>
+            <linearGradient id="sweep"><stop stop-color="#39baff"/><stop offset="1" stop-color="#66ffce"/></linearGradient>
+            <linearGradient id="steel" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".5" stop-color="#a7fbed"/><stop offset="1" stop-color="#40828e"/></linearGradient>
+            <radialGradient id="hub"><stop stop-color="#315868"/><stop offset="1" stop-color="#0a1723"/></radialGradient>
+          </defs>
+          <g fill="none" stroke-width="10" stroke-linecap="round">
+            <path d="M40 178 A160 160 0 0 1 360 178" stroke="#304654"/>
+            <path id="scan" d="M40 178 A160 160 0 0 1 360 178" stroke="#86ffe7" pathLength="100" stroke-dasharray="15 120"/>
+            <path id="arc" d="M40 178 A160 160 0 0 1 360 178" stroke="url(#sweep)" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+          </g>
+          <g id="ticks" fill="#c3d9e1" font-size="12" text-anchor="middle"></g>
+          <g id="needle">
+            <circle cx="40" cy="178" r="5" fill="#fff" stroke="#6bf8d4" stroke-width="2"/>
+            <path d="M46 178 L201 171 L218 178 L201 185 Z" fill="url(#steel)"/>
+            <path d="M46 178 L201 178 L201 185 Z" fill="#26cbb1"/>
+            <path d="M46 178 L85 176.2 L85 179.8 Z" fill="#fff"/>
+          </g>
+          <circle cx="200" cy="178" r="13" fill="url(#hub)" stroke="url(#steel)" stroke-width="3"/>
+          <circle cx="200" cy="178" r="4" fill="#80ffdf"/>
+        </svg>
+        <div id="speed">0</div><div id="units">tok/s</div>
+      </div>
+      <div id="controls">
+        <div id="dial-title"><span id="dial-label"></span><span id="tested-model"></span></div>
+        <div class="score-grid hidden" id="score-grid"></div>
+        <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
+        <div id="todo" class="hidden"></div>
+        <button id="upload-open" class="btn btn-primary btn-lg hidden" type="button" aria-haspopup="dialog">和同款硬件比一比</button>
+        <div id="upload-guide" class="hidden">下一步可预览数据、选填署名，确认后才会公开成绩。</div>
+        <div class="run-actions">
+          <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
+          <button id="poster-open" class="btn hidden" type="button" aria-haspopup="dialog">分享成绩</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <div class="side">
+  <section class="card" id="outcome">
+      <div id="celeb-box" class="celeb hidden"></div>
+    <details id="logs" class="hidden">
+      <summary>运行日志</summary>
+      <div id="run-log" class="log"></div>
+    </details>
+
+    <div id="result-box" class="hidden" style="margin-top:14px;">
+      <div id="failed-note" class="banner banner-warn hidden" role="status"></div>
+      <div id="tier-table-wrap" class="hidden"></div>
+      <div id="review-home">
+      <div id="review-fields">
+      <details id="metadata">
+        <summary>署名与调优备注（选填）</summary>
+      <div class="row" style="margin-top:12px;">
+        <div>
+          <label for="nickname-input">天梯署名（选填，≤20字，留空匿名，不可含网址）</label>
+          <input id="nickname-input" maxlength="20" placeholder="如：老曹 / 你的网名（留空即匿名）" />
+        </div>
+        <div>
+          <label for="note-input">一句话调优备注（选填，≤120字，方便同卡抄作业）</label>
+          <input id="note-input" maxlength="120" placeholder="如：Strata 0.2.15 + fa=on + DDR5-6400" />
+        </div>
+      </div>
+      </details>
+      <details id="review" open>
+      <summary>查看发布数据 · JSON</summary>
+      <div class="card-title" style="margin-top:10px;">
+        <span>完整明文 JSON（含上方自愿填写的署名/备注，无任何隐私采集）</span>
+        <button id="btn-copy" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" type="button">复制 JSON</button>
+      </div>
+      <pre id="json-preview"></pre>
+      </details>
+      </div>
+      </div>
+
+    </div>
+  </section>
+  <div id="settings">
+  <section class="card modes">
+    <div class="card-title"><span>测试方式</span><span class="sub">超出服务端上限的档位会自动跳过</span></div>
+    <div>
+      <div class="chips" id="mode-chips">
+        <button type="button" class="chip active" data-mode="standard"><b>标准测速</b>推荐 · 四档测试</button>
+        <button type="button" class="chip" data-mode="quick"><b>快速测速</b>1k 和一轮代码题</button>
+        <button type="button" class="chip" data-mode="full"><b>完整测速</b>加测 64k、256k · 约 3 倍耗时</button>
+        <button type="button" class="chip" data-mode="pro"><b>专业测速</b>多轮采样 · 显示波动率</button>
+      </div>
+      <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。</div>
+    </div>
+
+    <details>
+      <summary>高级设置（自定义上下文、轮数、本地 API Key、匿名选项）</summary>
+      <div style="margin-top:10px;">
+        <label>自选档位</label>
+        <div class="chips" id="ctx-chips">
+          <button type="button" class="chip active" data-ctx="1k">1k</button>
+          <button type="button" class="chip active" data-ctx="32k">32k</button>
+          <button type="button" class="chip" data-ctx="64k">64k</button>
+          <button type="button" class="chip active" data-ctx="128k">128k</button>
+          <button type="button" class="chip" data-ctx="256k">256k</button>
+        </div>
+      </div>
+      <div class="row row-3" style="margin-top:10px;">
+        <div>
+          <label for="ctx-input">测试上下文（支持 k 缩写）</label>
+          <input id="ctx-input" value="1k,32k,128k" placeholder="1k,32k,128k" />
+        </div>
+        <div>
+          <label><input type="checkbox" id="pro-input" /> 专业模式（32k 测 3 轮，更长档位 1 轮）</label>
+          <label for="runs-input" id="runs-label">短上下文轮数（32k 及以上 1 轮）</label>
+          <input id="runs-input" type="number" min="1" max="10" value="3" />
+        </div>
+        <div>
+          <label for="apikey-input">本地服务 API Key（仅用于本地连接）</label>
+          <input id="apikey-input" type="password" placeholder="选填" />
+        </div>
+      </div>
+      <div style="margin-top:10px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;color:var(--text);">
+          <input id="anonymous-toggle" type="checkbox" style="width:auto;" />
+          完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）
+        </label>
+      </div>
+    </details>
+  </section>
   <!-- Step 1: Server & Model -->
   <section class="card">
     <div class="card-title">
@@ -743,8 +888,10 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
       </div>
       <div>
         <label for="quant-input">量化格式</label>
-        <input id="quant-input" list="quant-options" autocomplete="off" placeholder="点击选择或直接输入，例如 Q4_K_M" />
-        <datalist id="quant-options"></datalist>
+        <div class="combo">
+          <input id="quant-input" role="combobox" aria-expanded="false" aria-controls="quant-options" aria-autocomplete="list" autocomplete="off" placeholder="点击选择或直接输入，例如 Q4_K_M" />
+          <div id="quant-options" class="hidden" role="listbox" aria-label="量化格式"></div>
+        </div>
       </div>
     </div>
     <div class="row row-1" style="margin-top:10px;">
@@ -815,7 +962,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         </select>
       </div>
       <div>
-        <label>投机解码（MTP / DFlash2 等）</label>
+        <label>投机解码（MTP / DFlash2 等）<span id="mtp-required" class="hidden"> · 必选</span></label>
         <div class="chips" id="mtp-chips">
           <button type="button" class="chip active" data-val="">不确定</button>
           <button type="button" class="chip" data-val="true">开启</button>
@@ -826,137 +973,8 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
 
   </section>
   </div>
-  <section class="card modes">
-    <div>
-      <label>测试方式（超出服务端上限的档位会自动跳过）</label>
-      <div class="chips" id="mode-chips">
-        <button type="button" class="chip active" data-mode="standard"><b>标准测速</b>推荐 · 四档测试</button>
-        <button type="button" class="chip" data-mode="quick"><b>快速测速</b>1k 和一轮代码题</button>
-        <button type="button" class="chip" data-mode="full"><b>完整测速</b>加测 64k、256k · 约 3 倍耗时</button>
-        <button type="button" class="chip" data-mode="pro"><b>专业测速</b>多轮采样 · 显示波动率</button>
-      </div>
-      <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。</div>
-    </div>
-
-    <details>
-      <summary>高级设置（自定义上下文、轮数、本地 API Key、匿名选项）</summary>
-      <div style="margin-top:10px;">
-        <label>自选档位</label>
-        <div class="chips" id="ctx-chips">
-          <button type="button" class="chip active" data-ctx="1k">1k</button>
-          <button type="button" class="chip active" data-ctx="32k">32k</button>
-          <button type="button" class="chip" data-ctx="64k">64k</button>
-          <button type="button" class="chip active" data-ctx="128k">128k</button>
-          <button type="button" class="chip" data-ctx="256k">256k</button>
-        </div>
-      </div>
-      <div class="row row-3" style="margin-top:10px;">
-        <div>
-          <label for="ctx-input">测试上下文（支持 k 缩写）</label>
-          <input id="ctx-input" value="1k,32k,128k" placeholder="1k,32k,128k" />
-        </div>
-        <div>
-          <label><input type="checkbox" id="pro-input" /> 专业模式（32k 测 3 轮，更长档位 1 轮）</label>
-          <label for="runs-input" id="runs-label">短上下文轮数（32k 及以上 1 轮）</label>
-          <input id="runs-input" type="number" min="1" max="10" value="3" />
-        </div>
-        <div>
-          <label for="apikey-input">本地服务 API Key（仅用于本地连接）</label>
-          <input id="apikey-input" type="password" placeholder="选填" />
-        </div>
-      </div>
-      <div style="margin-top:10px;">
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;color:var(--text);">
-          <input id="anonymous-toggle" type="checkbox" style="width:auto;" />
-          完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）
-        </label>
-      </div>
-    </details>
-  </section>
-
-  </details>
-  <!-- Step 3: Run & Upload -->
-  <section class="card">
-    <div id="auto-status" class="auto-pref hidden">
-      <span>已开启自动发布，测速完成后立即提交。</span>
-      <button type="button" class="btn" id="auto-off">关闭自动发布</button>
-    </div>
-    <div id="auto-feedback" class="banner banner-warn hidden" role="status"></div>
-    <div id="dashboard">
-      <div id="dial" class="hidden">
-        <div id="dial-phase"></div>
-        <svg viewBox="0 0 400 197" aria-hidden="true">
-          <defs>
-            <linearGradient id="sweep"><stop stop-color="#39baff"/><stop offset="1" stop-color="#66ffce"/></linearGradient>
-            <linearGradient id="steel" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".5" stop-color="#a7fbed"/><stop offset="1" stop-color="#40828e"/></linearGradient>
-            <radialGradient id="hub"><stop stop-color="#315868"/><stop offset="1" stop-color="#0a1723"/></radialGradient>
-          </defs>
-          <g fill="none" stroke-width="10" stroke-linecap="round">
-            <path d="M40 178 A160 160 0 0 1 360 178" stroke="#304654"/>
-            <path id="scan" d="M40 178 A160 160 0 0 1 360 178" stroke="#86ffe7" pathLength="100" stroke-dasharray="15 120"/>
-            <path id="arc" d="M40 178 A160 160 0 0 1 360 178" stroke="url(#sweep)" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
-          </g>
-          <g id="ticks" fill="#c3d9e1" font-size="12" text-anchor="middle"></g>
-          <g id="needle">
-            <circle cx="40" cy="178" r="5" fill="#fff" stroke="#6bf8d4" stroke-width="2"/>
-            <path d="M46 178 L201 171 L218 178 L201 185 Z" fill="url(#steel)"/>
-            <path d="M46 178 L201 178 L201 185 Z" fill="#26cbb1"/>
-            <path d="M46 178 L85 176.2 L85 179.8 Z" fill="#fff"/>
-          </g>
-          <circle cx="200" cy="178" r="13" fill="url(#hub)" stroke="url(#steel)" stroke-width="3"/>
-          <circle cx="200" cy="178" r="4" fill="#80ffdf"/>
-        </svg>
-        <div id="speed">—</div><div id="units"></div>
-      </div>
-      <div id="controls">
-        <div id="dial-title" class="hidden"><span id="dial-label"></span><span id="tested-model"></span></div>
-        <div class="score-grid hidden" id="score-grid"></div>
-        <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
-        <button id="upload-open" class="btn btn-primary btn-lg hidden" type="button" aria-haspopup="dialog">和同款硬件比一比</button>
-        <div id="upload-guide" class="hidden">下一步可预览数据、选填署名，确认后才会公开成绩。</div>
-        <div class="run-actions">
-          <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
-          <button id="poster-open" class="btn hidden" type="button" aria-haspopup="dialog">分享成绩</button>
-        </div>
-      </div>
-    </div>
-      <div id="celeb-box" class="celeb hidden"></div>
-    <details id="logs" class="hidden">
-      <summary>运行日志</summary>
-      <div id="run-log" class="log"></div>
-    </details>
-
-    <div id="result-box" class="hidden" style="margin-top:14px;">
-      <div id="failed-note" class="banner banner-warn hidden" role="status"></div>
-      <div id="tier-table-wrap" class="hidden"></div>
-      <div id="review-home">
-      <div id="review-fields">
-      <details id="metadata">
-        <summary>署名与调优备注（选填）</summary>
-      <div class="row" style="margin-top:12px;">
-        <div>
-          <label for="nickname-input">天梯署名（选填，≤20字，留空匿名，不可含网址）</label>
-          <input id="nickname-input" maxlength="20" placeholder="如：老曹 / 你的网名（留空即匿名）" />
-        </div>
-        <div>
-          <label for="note-input">一句话调优备注（选填，≤120字，方便同卡抄作业）</label>
-          <input id="note-input" maxlength="120" placeholder="如：Strata 0.2.15 + fa=on + DDR5-6400" />
-        </div>
-      </div>
-      </details>
-      <details id="review" open>
-      <summary>查看发布数据 · JSON</summary>
-      <div class="card-title" style="margin-top:10px;">
-        <span>完整明文 JSON（含上方自愿填写的署名/备注，无任何隐私采集）</span>
-        <button id="btn-copy" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" type="button">复制 JSON</button>
-      </div>
-      <pre id="json-preview"></pre>
-      </details>
-      </div>
-      </div>
-
-    </div>
-  </section>
+  </div>
+  </div>
 </div>
 
 <dialog id="upload-dialog" aria-labelledby="upload-title">
@@ -1007,22 +1025,37 @@ let lastPayload = null;
 let pollTimer = null;
 let runTicker = null;
 
-let frame, shownSpeed = 0, shownFraction = 0;
-function moveNeedle(speed, fraction, final) {{
+// 指针和数字用同一种临界阻尼弹簧追目标：中途换目标时速度连续，不会跳，也不会冲过头
+const needle = {{ at: 0, v: 0, to: 0 }}, digits = {{ at: 0, v: 0, to: 0 }};
+let frame = 0, lastPaint = 0, pull = 9;
+function spring(s, dt) {{
+  const d = s.at - s.to, k = (s.v + pull * d) * dt, e = Math.exp(-pull * dt);
+  s.v = (s.v - pull * k) * e;
+  s.at = s.to + (d + k) * e;
+}}
+function paintDial(now) {{
+  const dt = Math.min(.05, Math.max(0, (now - lastPaint) / 1000));
+  lastPaint = now;
+  spring(needle, dt);
+  spring(digits, dt);
+  const settled = Math.abs(needle.at - needle.to) < .0005 && Math.abs(digits.at - digits.to) < .05 && Math.abs(digits.v) < 1;
+  if (settled || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) {{
+    for (const s of [needle, digits]) {{ s.at = s.to; s.v = 0; }}
+    frame = 0;
+  }} else frame = requestAnimationFrame(paintDial);
+  const turn = Math.min(1, Math.max(0, needle.at));
+  $('needle').style.transform = 'rotate(' + turn * 180 + 'deg)';
+  $('arc').style.strokeDashoffset = 100 * (1 - turn);
+  $('speed').textContent = frame ? Math.max(0, digits.at).toFixed(1) : digits.to;
+}}
+function moveNeedle(speed, fraction) {{
+  // 归零放慢一点，看得清指针落回去
+  pull = speed === null ? 5 : 9;
+  digits.to = speed ?? 0;
+  needle.to = fraction;
   cancelAnimationFrame(frame);
-  const initial = shownSpeed, angle = shownFraction, start = performance.now();
-  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches || speed === null ? 0 : final ? 620 : 360;
-  function paint(now) {{
-    const t = duration ? Math.min(1, Math.max(0, (now-start)/duration)) : 1;
-    const eased = 1 - (1-t)**3;
-    shownFraction = angle + (fraction-angle)*eased;
-    shownSpeed = initial + (speed-initial)*eased;
-    $('needle').style.transform = 'rotate(' + shownFraction * 180 + 'deg)';
-    $('arc').style.strokeDashoffset = 100 * (1-shownFraction);
-    $('speed').textContent = t === 1 ? (speed ?? '—') : shownSpeed.toFixed(1);
-    if (t < 1) frame = requestAnimationFrame(paint);
-  }}
-  paint(start);
+  if (!frame) lastPaint = performance.now();
+  paintDial(performance.now());
 }}
 let scale = 0, waiting = true;
 function drawDial(value, phase, final = false) {{
@@ -1030,7 +1063,8 @@ function drawDial(value, phase, final = false) {{
   // Use 10, 20, 50, 100… and only expand the scale during a run.
   const base = 10 ** Math.floor(Math.log10(Math.max(10, speed)));
   const limit = [1, 2, 5, 10].map(n => base * n).find(n => n >= speed);
-  if (!scale || limit > scale || (waiting && speed !== null) || final) {{
+  // 归零时保留原来的刻度，等新数字来了再换，免得指针还没落下刻度先跳
+  if (!scale || (speed !== null && (limit > scale || waiting || final))) {{
     scale = speed === null ? 100 : limit;
     let ticks = '';
     for (let i = 0; i <= 50; i++) {{
@@ -1045,13 +1079,12 @@ function drawDial(value, phase, final = false) {{
   $('dial').classList.toggle('scanning', running && waiting);
   $('dial').classList.toggle('live', running);
   $('dial').classList.toggle('finished', final);
-  moveNeedle(speed, speed / scale, final);
+  moveNeedle(speed, speed / scale);
   $('units').textContent = (speed === null ? '' : final ? '本档成绩 · ' : '实时估算 · ') + 'tok/s';
   $('dial-phase').textContent = phase;
 }}
 function showDashboard(on) {{
   $('dashboard').classList.toggle('active', on);
-  for (const id of ['dial','dial-title']) $(id).classList.toggle('hidden', !on);
   $('upload-guide').classList.add('hidden');
   $('upload-open').classList.add('hidden');
   $('poster-open').classList.add('hidden');
@@ -1101,6 +1134,7 @@ function setDetecting(on, label) {{
     btn.removeAttribute('aria-busy');
     btn.textContent = lastPayload ? '重新测速' : '开始测速';
   }}
+  updateTodo();
 }}
 
 function setRunning(on) {{
@@ -1199,7 +1233,12 @@ function setMode(mode) {{
   showMode();
 }}
 document.querySelectorAll('#mode-chips .chip').forEach((b) => b.onclick = () => setMode(b.dataset.mode));
-$('ctx-input').oninput = () => {{ customContext = true; showMode(); }};
+$('ctx-input').oninput = () => {{
+  customContext = true;
+  const typed = $('ctx-input').value.toLowerCase().split(/[\\s,，]+/);
+  document.querySelectorAll('#ctx-chips .chip').forEach((b) => b.classList.toggle('active', typed.includes(b.dataset.ctx)));
+  showMode();
+}};
 
 function applyDefaults() {{
   $('ctx-input').value = DEFAULTS.ctx;
@@ -1256,7 +1295,7 @@ function applyDetectedModelId(modelId, rawName) {{
     hint.classList.add('hidden');
   }} else {{
     sel.value = '';
-    hint.textContent = '接口返回的模型名为「' + (rawName || '?') + '」，认不出是哪个模型。麻烦在上面选一下，成绩就能进天梯图了。';
+    hint.textContent = '没认出「' + fileName(rawName || '?') + '」是哪个模型，选一下成绩就能进天梯图。';
     hint.classList.remove('hidden');
   }}
 }}
@@ -1275,20 +1314,68 @@ function applyGuesses(res) {{
 
 // 量化下拉建议随引擎变化；列表由脚本提供，和终端里的编号列表是同一份
 let quantChoices = {{}};
-function renderQuantOptions() {{
-  const list = quantChoices[$('engine-select').value] || quantChoices[''] || [];
-  $('quant-options').replaceChildren(...list.map((q) => new Option(q, q)));
+const quantInput = $('quant-input'), quantList = $('quant-options');
+let quantPick = -1;
+// 点开时总是列出全部选项，开始打字才按内容筛选
+function showQuants(filter = '') {{
+  const all = quantChoices[$('engine-select').value] || quantChoices[''] || [];
+  const list = all.filter((q) => q.toLowerCase().includes(filter.trim().toLowerCase()));
+  quantPick = -1;
+  quantList.replaceChildren(...list.map((q, i) => {{
+    const o = document.createElement('div');
+    o.id = 'quant-' + i;
+    o.setAttribute('role', 'option');
+    o.setAttribute('aria-selected', q === quantInput.value);
+    o.textContent = q;
+    o.onclick = () => pickQuant(q);
+    return o;
+  }}));
+  quantList.classList.toggle('hidden', !list.length);
+  quantInput.setAttribute('aria-expanded', list.length > 0);
+  quantInput.removeAttribute('aria-activedescendant');
+  const chosen = quantList.querySelector('[aria-selected=true]');
+  if (chosen) quantList.scrollTop = chosen.offsetTop - 80;
 }}
-$('engine-select').onchange = renderQuantOptions;
+function hideQuants() {{
+  quantList.classList.add('hidden');
+  quantInput.setAttribute('aria-expanded', 'false');
+  quantInput.removeAttribute('aria-activedescendant');
+}}
+function pickQuant(q) {{
+  quantInput.value = q;
+  hideQuants();
+  updateTodo();
+}}
+quantList.onmousedown = (e) => e.preventDefault();  // 点选项或滚动条时不让输入框失焦
+quantInput.onfocus = () => showQuants();
+quantInput.onclick = () => {{ if (quantList.classList.contains('hidden')) showQuants(); }};
+quantInput.oninput = () => showQuants(quantInput.value);
+quantInput.onblur = hideQuants;
+quantInput.onkeydown = (e) => {{
+  const open = !quantList.classList.contains('hidden'), items = quantList.children;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {{
+    e.preventDefault();
+    if (!open) return showQuants();
+    items[quantPick]?.classList.remove('on');
+    quantPick = (quantPick + (e.key === 'ArrowDown' ? 1 : quantPick < 0 ? 0 : -1) + items.length) % items.length;
+    items[quantPick].classList.add('on');
+    items[quantPick].scrollIntoView({{ block: 'nearest' }});
+    quantInput.setAttribute('aria-activedescendant', items[quantPick].id);
+  }} else if (e.key === 'Enter' && open && quantPick >= 0) {{
+    e.preventDefault();
+    pickQuant(items[quantPick].textContent);
+  }} else if (e.key === 'Escape') hideQuants();
+}};
 
 function setModels(models, guessedEngine, guessedQuant, detectedModelId) {{
   const sel = $('model-select');
   sel.innerHTML = '';
+  // 完整路径太长会被截断，只显示文件名；有重名时才显示全路径
+  const names = models.map(fileName), unique = new Set(names).size === names.length;
   for (const m of models) {{
-    const o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o);
+    const o = document.createElement('option'); o.value = o.title = m; o.textContent = unique ? fileName(m) : m; sel.appendChild(o);
   }}
   if (guessedEngine && !$('engine-select').value) $('engine-select').value = guessedEngine;
-  renderQuantOptions();
   const quant = DEFAULTS.quant || guessedQuant;
   if (quant) $('quant-input').value = quant;
   const pinned = lbModels.some(([id]) => id === DEFAULTS.model_id);
@@ -1322,7 +1409,6 @@ async function init() {{
     const data = await api('/api/init');
     setAutoUpload(data.auto_upload);
     quantChoices = data.quant_choices || {{}};
-    renderQuantOptions();
     setLbModels(data.leaderboard_models);
     localHw = data.local_hw;
     renderLocalHw();
@@ -1372,33 +1458,72 @@ $('model-select').onchange = async () => {{
     applyDetectedModelId(res.model_id, m);
     if (res.quant) $('quant-input').value = res.quant;
     if (res.engine && !$('engine-select').value) $('engine-select').value = res.engine;
-    renderQuantOptions();
+    updateTodo();
   }} catch {{}}
 }};
+
+// 还缺哪些参数，直接列在开始按钮上方，点一下跳过去填
+function missingItems() {{
+  if (!$('local-endpoint').value.trim() || !$('model-select').value)
+    return [{{ id: 'local-endpoint', must: true, text: '连接本机推理服务' }}];
+  const items = [], engine = $('engine-select').value;
+  if (MTP_ENGINES.includes(engine) && mtpVal === '')
+    items.push({{ id: 'mtp-chips', must: true, text: '选择投机解码是否开启（对速度影响很大）' }});
+  if (!$('quant-input').value.trim())
+    items.push({{ id: 'quant-input', text: '填写量化格式，别人才知道测的是哪种' }});
+  if (lbModels.length && !$('lb-model-select').value)
+    items.push({{ id: 'lb-model-select', text: '选择天梯模型，成绩才能进榜' }});
+  return items;
+}}
+function goToField(id) {{
+  const el = $(id), box = el.closest('.row > div') || el;
+  (el.matches('input,select') ? el : el.querySelector('button')).focus({{ preventScroll: true }});
+  box.scrollIntoView({{ block: 'center', behavior: 'smooth' }});
+  box.classList.remove('attention');
+  void box.offsetWidth;  // 重新触发高亮动画
+  box.classList.add('attention');
+}}
+let startAnyway = false, missingKey = '';
+function updateTodo() {{
+  if (running) return;
+  const missing = detecting ? [] : missingItems();
+  const key = missing.map((m) => m.id).join();
+  if (key !== missingKey) {{
+    missingKey = key;
+    if (startAnyway) $('btn-run').textContent = lastPayload ? '重新测速' : '开始测速';
+    startAnyway = false;
+    $('todo').replaceChildren(missing.some((m) => m.must) ? '开始前需要：' : '建议补充：', ...missing.map((m) => {{
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = m.text;
+      b.onclick = () => goToField(m.id);
+      return b;
+    }}));
+  }}
+  $('todo').classList.toggle('hidden', !missing.length);
+  $('mtp-required').classList.toggle('hidden', !MTP_ENGINES.includes($('engine-select').value));
+  const model = $('model-select').value, board = $('lb-model-select');
+  if (board.value) $('lb-model-hint').classList.add('hidden');
+  if ($('dashboard').classList.contains('active')) return;  // 测过之后保留成绩，不跟着参数变
+  $('dial-label').textContent = '当前模型';
+  $('tested-model').textContent = board.value ? board.selectedOptions[0].textContent : model ? fileName(model) : '—';
+  drawDial(null, detecting ? '正在检测' : model ? '准备就绪' : '等待连接推理服务');
+}}
+for (const type of ['input', 'change', 'click']) $('settings').addEventListener(type, updateTodo);
 
 $('btn-run').onclick = async () => {{
   if (detecting || running) return;
   const ep = $('local-endpoint').value.trim();
   const model = $('model-select').value;
-  if (!ep || !model) {{
-    alert('请先连接本机推理服务并选择模型');
-    return;
-  }}
-  const engVal = $('engine-select').value;
-  if (MTP_ENGINES.includes(engVal) && mtpVal === '') {{
-    alert(engVal + ' 的投机解码（MTP / DFlash2 等）开关对生成速度影响很大，请先选择本次是否开启');
-    return;
-  }}
-
-  if (!$('quant-input').value.trim()
-      && !confirm('没认出量化版本。填一下，别人才知道这个速度是哪种量化跑出来的。\\n\\n点「确定」先不填、直接开始测速，点「取消」回去填写。')) {{
-    $('quant-input').focus();
-    return;
-  }}
-
-  if (lbModels.length && !$('lb-model-select').value
-      && !confirm('还没选天梯模型。选一下就能进天梯图和大家比一比。\\n\\n点「确定」先不选、直接开始测速，点「取消」回去选择。')) {{
-    $('lb-model-select').focus();
+  const missing = missingItems();
+  const next = missing.find((m) => m.must) || (startAnyway ? null : missing[0]);
+  if (next) {{
+    // 选填项只提醒一次：带到该填的地方，再点一次就直接开始
+    if (!next.must) {{
+      startAnyway = true;
+      $('btn-run').textContent = '先不填，直接开始';
+    }}
+    goToField(next.id);
     return;
   }}
 
@@ -1433,13 +1558,12 @@ $('btn-run').onclick = async () => {{
   $('tested-model').textContent = fileName(model);
   $('logs').classList.remove('hidden');
   $('logs').open = false;
-  $('settings').open = false;
+  $('todo').classList.add('hidden');
   lastPayload = null;
   showDashboard(true);
   $('dial-label').textContent = '实时估算';
-  scale = 0;
   drawDial(null, '正在预热模型');
-  $('dashboard').scrollIntoView({{block:'center'}});
+  $('dial').scrollIntoView({{ block: 'nearest', behavior: 'smooth' }});
 
   try {{
     await api('/api/start', body);
@@ -1448,11 +1572,12 @@ $('btn-run').onclick = async () => {{
   }} catch (e) {{
     $('logs').open = true;
     showDashboard(false);
-    $('settings').open = true;
     $('run-log').textContent = '启动失败：' + e.message;
     setRunning(false);
     $('btn-run').disabled = false;
     stopRunTicker('开始测速');
+    updateTodo();
+    drawDial(null, '启动失败');
   }}
 }};
 
@@ -1778,12 +1903,11 @@ function renderResult(p, targets = []) {{
     $('tier-table-wrap').classList.add('hidden');
   }}
   syncPublicMetaToPayload();
-  $('settings').open = false;
   $('logs').open = false;
   $('review').open = true;  // 承诺过发布前展示完整明文 JSON
   $('progress-box').classList.add('hidden');
   $('result-box').classList.remove('hidden');
-  $('settings').scrollIntoView({{ block: 'start' }});
+  document.querySelector('.bench').scrollIntoView({{ block: 'start', behavior: 'smooth' }});
   $('upload-open').classList.toggle('hidden', Boolean(DEFAULTS.dry_run));
   $('upload-guide').classList.toggle('hidden', Boolean(DEFAULTS.dry_run));
   $('upload-open').disabled = false;

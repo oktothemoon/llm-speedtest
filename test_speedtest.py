@@ -505,6 +505,21 @@ class MappingTests(unittest.TestCase):
         self.assertIn("function setDetecting(", html)
         self.assertIn("if (detecting || running) return;", html)
 
+    def test_ui_dial_is_always_visible_and_missing_fields_are_listed_inline(self):
+        import ui
+        for lang in ("zh", "en"):
+            html = ui.render_page("tok", "https://example.com/submit", lang, {}, [])
+            self.assertIn('<div id="dial">', html)
+            self.assertLess(html.index('id="dial"'), html.index('id="settings"'))
+            self.assertNotIn("alert(", html)
+            # 只剩「耗时较长的档位要不要继续」还用系统弹窗
+            self.assertEqual(html.count("confirm("), 1)
+            # datalist 会按已填的值过滤，点开看不到别的量化
+            self.assertNotIn("<datalist", html)
+            for field in ("local-endpoint", "mtp-chips", "quant-input", "lb-model-select"):
+                self.assertIn(f"id: '{field}'", html)
+                self.assertIn(f'id="{field}"', html)
+
     def test_cpu_name_cleanup_and_ram_type_detection(self):
         self.assertEqual(
             speedtest.clean_cpu_name("AMD Ryzen 9 9950X 16-Core Processor"),
