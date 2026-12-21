@@ -4960,6 +4960,85 @@ class TestModeTests(unittest.TestCase):
 
 
 class ResultPageTests(unittest.TestCase):
+    def test_auto_upload_requires_successful_opt_in_and_can_be_revoked(self):
+        import ui
+        import http.client
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(speedtest, "get_client_id_path", return_value=os.path.join(tmp, "client_id")), \
+                mock.patch.object(speedtest, "http_json", return_value={"record_id": 1}) as send:
+            def session(url="https://example.invalid/submit", dry=False):
+                server, token = ui.create_ui_server(speedtest, url, "", options={"dry_run": dry})
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+
+                def post(path="/api/upload", **flags):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        conn.request("POST", path, json.dumps({"payload": {"results": []}, **flags}),
+                                     {"X-Speedtest-Token": token})
+                        response = conn.getresponse()
+                        response.read()
+                        return response.status
+                    finally:
+                        conn.close()
+                return post
+
+            post = session()
+            self.assertEqual(post(automatic=True), 409)
+            send.assert_not_called()
+            self.assertEqual(post(remember=False), 200)
+            self.assertEqual(post(automatic=True), 409)
+            send.side_effect = OSError("offline")
+            self.assertEqual(post(remember=True), 502)
+            send.side_effect = None
+            self.assertEqual(post(automatic=True), 409)
+            self.assertEqual(post(remember=True), 200)
+            self.assertEqual(session()(automatic=True), 200)
+            self.assertEqual(session(dry=True)(automatic=True), 403)
+            self.assertEqual(session("https://other.invalid")(automatic=True), 409)
+            self.assertEqual(post("/api/auto-upload/off"), 200)
+            self.assertEqual(post(automatic=True), 409)
+            self.assertEqual(send.call_count, 4)
+
+    def test_automatic_upload_never_carries_the_note(self):
+        import ui
+        import http.client
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(speedtest, "get_client_id_path", return_value=os.path.join(tmp, "client_id")), \
+                mock.patch.object(speedtest, "http_json", return_value={"record_id": 1}) as send:
+            server, token = ui.create_ui_server(speedtest, "https://example.invalid/submit", "")
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+
+            def call(method, path, body=None):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    conn.request(method, path, json.dumps(body) if body is not None else None, {"X-Speedtest-Token": token})
+                    return json.loads(conn.getresponse().read())
+                finally:
+                    conn.close()
+
+            payload = {"results": [], "nickname": "bob", "note": "old flags"}
+            self.assertIs(call("GET", "/api/status")["auto_upload"], False)
+            call("POST", "/api/upload", {"payload": payload, "remember": True})
+            self.assertIn("old flags", str(send.call_args))
+            self.assertIs(call("GET", "/api/status")["auto_upload"], True)
+            call("POST", "/api/upload", {"payload": payload, "automatic": True})
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("bob", str(send.call_args))
+            self.assertNotIn("old flags", str(send.call_args))
+            call("POST", "/api/auto-upload/off", {})
+            self.assertIs(call("GET", "/api/status")["auto_upload"], False)
+
+    def test_rank_text_is_plain_and_tier_names_match_the_plan(self):
+        import ui
+        html = ui._render_html("tok", "https://example.com/submit")
+        self.assertIn(".textContent = extraLine", html)
+        self.assertNotRegex(html, r"esc(Txt)?\((n|res\.\w+)\)")  # 用 textContent 显示，再转义会露出 &amp;
+        self.assertNotIn("+ 'K'", html)
+
     def test_failed_tiers_and_upload_json_stay_visible(self):
         import ui
         html = ui._render_html("tok", "https://example.com/submit")
@@ -5045,6 +5124,7 @@ class ProgressTests(unittest.TestCase):
             state = speedtest.new_progress()
             TestModeTests()._run(std, progress=state, **kw)
             self.assertEqual((state["plan"], [state["plan"][i] for i in state["done"]]), (plan, done), kw)
+            self.assertEqual(state["result_targets"], [int(t[:-1]) * 1024 for t in done if t.endswith("k")])
 
     def test_crashed_tier_is_marked_failed(self):
         oom = RuntimeError("oom")
@@ -5066,6 +5146,7 @@ class ProgressTests(unittest.TestCase):
         state = speedtest.new_progress()
         TestModeTests()._run(speedtest.parse_ctx_list("1k,1100"), progress=state)
         self.assertEqual(state["plan"], ["1024", "代码", "1100"])
+        self.assertEqual(state["result_targets"], [1024, 1100])
         self.assertEqual(state["done"], [0, 1, 2])
         self.assertIn("3/3", speedtest.progress_item(state))
 

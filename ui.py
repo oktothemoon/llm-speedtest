@@ -6,6 +6,8 @@ Binds strictly to 127.0.0.1 with a per-session token on all POST endpoints.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 import http.server
 import json
 import secrets
@@ -17,17 +19,17 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.87"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.88"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
     "   绝不收集用户名、主机名、硬件序列号、文件路径、原始 IP、API Key 或任何个人数据。\n"
-    "   上传前会展示完整明文 JSON，欢迎直接把源码交给你的 AI 审计后再运行。"
+    "   默认手动确认，开启自动发布后网页测速完成即提交。可在网页查看完整 JSON。"
 )
 PRIVACY_BANNER_CLI_EN = (
     "🔒 Privacy: this tool is 100% open source with zero third-party dependencies. It only collects hardware specs,\n"
     "   inference speed and a random anonymous client_id, never user/host names, serial numbers, paths, IPs,\n"
-    "   API keys or any personal data. The full plain JSON is shown before upload; feel free to have your AI audit the code."
+    "   API keys or any personal data. Manual by default. Opt-in automatic submissions run on completion. Full JSON is available in the web UI."
 )
 
 
@@ -44,7 +46,7 @@ def _t(st_module: Any, zh: str, en: str) -> str:
 _EN_PAIRS: List[Tuple[str, str]] = [
     ("failed.join('、') + ' 未通过，没有计入成绩。原因见上方「运行日志」。'",
      "failed.join(', ') + ' failed and is not in the results. See the run log above for the reason.'"),
-    ("数据与隐私 · 确认后才上传", "Privacy · Upload only after confirmation"),
+    ("数据与隐私 · 默认手动发布", "Privacy · Manual submission by default"),
     ("本地模型测速", "Local LLM benchmark"),
     ("服务与模型", "Server and model"),
     (">硬件与推理<", ">Hardware and inference<"),
@@ -58,7 +60,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("<b>完整测速</b>加测 64k、256k · 约 3 倍耗时", "<b>Full</b>Adds 64k and 256k · ~3× time"),
     ("<b>专业测速</b>多轮采样 · 显示波动率", "<b>Pro</b>Multiple runs with variability"),
     ("'生成中' : '读题中'", "'Generating' : 'Reading'"),
-    ("r.workload === 'code' ? '代码' :", "r.workload === 'code' ? 'Code' :"),
+    ("return '代码';", "return 'Code';"),
     ("' · 生成速度'", "' · Generation'"),
     (">读题速度<", ">Prompt processing<"),
     ('<div class="k">首字延迟</div>', '<div class="k">Time to first token</div>'),
@@ -70,6 +72,34 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("无法复制，请右键复制图片或下载。", "Right-click the image to copy it, or download it."),
     ("复制图片", "Copy image"),
     ("图片已复制，可直接粘贴到聊天窗口。", "Image copied. Paste it into a chat."),
+    ("下一步可预览数据、选填署名，确认后才会公开成绩。", "Review the data and optional nickname before publishing."),
+    ("和同款硬件比一比", "Compare with the same hardware"),
+    ("发布前核对成绩", "Review submission"),
+    ("暂不发布", "Cancel"),
+    ("'输入 '", "'Input: '"),
+    ("以后测速完成后自动发布成绩", "Automatically publish future web results"),
+    ("本次发布成功后生效，仅适用于测速机当前系统账号和此发布地址。", "Starts after successful submission for this OS account and destination."),
+    ("自动发布只带署名，不带备注。", " The nickname is included, notes are not."),
+    ("自动发布已关闭，成绩需要手动发布。", "Automatic publishing is off. Publish this result manually."),
+    ("已开启自动发布，测速完成后立即提交。", "Automatic publishing is on. Results will be submitted when each test finishes."),
+    ("关闭自动发布", "Turn off automatic publishing"),
+    ("成绩已提交，但未能保存自动发布设置。", "Submitted, but automatic publishing could not be saved."),
+    ("同配置同模型排名", "Same hardware and model"),
+    ("同模型排名", "Same model"),
+    ("同配置中位速度", "Hardware median"),
+    ("同配置最高速度", "Hardware best"),
+    ("本次生成速度", "This run"),
+    ("个人最佳速度", "Personal best"),
+    ("'距同配置第一'", "'Gap to first'"),
+    ("排名按个人最佳计算", "Rank based on personal best"),
+    ("暂无同配置对比数据", "No matching hardware data yet"),
+    ("同配置暂无其他用户", "No other contributors yet"),
+    ("分区名次", "Category rank"),
+    ("自动提交失败，请手动重试。", "Automatic submission failed. Retry manually."),
+    ("暂无排名数据", "Rank not available yet"),
+    ("本次速度相对中位数", "This run vs. median"),
+    ("本次距最快成绩", "Gap to fastest"),
+    ("成绩已提交，暂时无法展示排名。", "Submitted. Rankings are temporarily unavailable."),
     ("分享成绩", "Share results"),
     ("成绩海报", "Result poster"),
     ("海报档位", "Poster workload"),
@@ -86,18 +116,18 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("测速中断", "Test interrupted"),
     ("测速配置", "Test settings"),
     ("运行日志", "Run log"),
-    ("查看上传内容", "Review upload"),
+    ("查看发布数据", "Review data"),
     ("署名与调优备注（选填）", "Nickname and tuning notes (optional)"),
     ("测速成绩", "Test results"),
     ("const SITE = 'https://itbanana.com/';", "const SITE = 'https://itbanana.com/en/';"),
     ('<html lang="zh-CN">', '<html lang="en">'),
     ("llm-speedtest · 本地大模型速度天梯图实测", "llm-speedtest · Local LLM Speed Leaderboard Benchmark"),
-    ("测完实时上榜 itbanana.com/llm-speed · 对比同款硬件真实速度与调优上限",
-     "Results go live on itbanana.com/en/llm-speed · compare real speeds and tuning headroom on the same hardware"),
+    ("对比同款硬件的实测速度 · 首次发布需确认，可选后续自动发布",
+     "Compare with the same hardware · Confirm the first submission and optionally automate later ones"),
     ("🔒 仅限本机实测认证", "🔒 Verified local runs only"),
     ("🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：", "🔒 Zero personal data (feel free to have your AI check the source):"),
-    ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，点击确认才会上传。",
-     "This tool is 100% open source, pure Python standard library with zero third-party dependencies. It only collects the hardware model, benchmark numbers and a random anonymous <code>client_id</code> (can be turned off in Advanced settings), and <strong>never collects</strong> user names, host names, serial numbers, local paths, IPs or API keys. After the benchmark you can review the full plain JSON below; nothing is uploaded until you confirm."),
+    ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。",
+     "This tool is 100% open source, pure Python standard library with zero third-party dependencies. It only collects the hardware model, benchmark numbers and a random anonymous <code>client_id</code> (can be turned off in Advanced settings), and <strong>never collects</strong> user names, host names, serial numbers, local paths, IPs or API keys. After the benchmark you can review the full plain JSON below; submissions require confirmation unless you opt in to automatic submission."),
     ("1. 本机推理服务与模型", "1. Local inference server and model"),
     (">检测中...<", ">Detecting...<"),
     ("本机接口地址（已自动扫描，如有自定义端口可直接填端口号如 8080 或完整地址后点重新检测）",
@@ -149,7 +179,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("1k 和代码档轮数（5–10）", "Runs for 1k and code (5–10)"),
     ("可信度 / 波动率", "Confidence / CV"),
     ("短上下文轮数（32k 及以上 1 轮）", "Runs per short context (1 run at 32k and above)"),
-    ("本地服务 API Key（绝不上传）", "Local server API key (never uploaded)"),
+    ("本地服务 API Key（仅用于本地连接）", "Local server API key (local use only)"),
     ('placeholder="选填"', 'placeholder="optional"'),
     ("完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）",
      "Fully anonymous (no random anonymous client_id, not linked to later hardware upgrades)"),
@@ -161,9 +191,9 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("完整明文 JSON（含上方自愿填写的署名/备注，无任何隐私采集）",
      "Full plain JSON (includes the optional name / note above; no private data)"),
     ("复制 JSON", "Copy JSON"),
-    ("确认上传至 itbanana.com", "Upload to itbanana.com"),
-    ("不放心？把整个仓库源码发给你的 AI 审计一下即可确认：只上传上方 JSON，无任何隐私采集。目标地址：",
-     "Not sure? Have your AI audit the repository source: only the JSON above is uploaded, nothing private. Upload URL: "),
+    ("确认发布至 itbanana.com", "Publish to itbanana.com"),
+    ("硬件、模型、成绩及选填的署名和备注会公开展示。确认后将发送下方 JSON 至 ",
+     "Hardware, model, scores and any display name and notes will be public. Confirmation sends the JSON below to "),
     ("测速中 · 已用 ", "Benchmarking · elapsed "),
     ("正在检测...", "Detecting..."),
     ("'重新测速' : '开始测速'", "'Run again' : 'Start benchmark'"),
@@ -205,7 +235,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("<th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th>",
      "<th>Context</th><th>Generation (TG)</th><th>Prompt (PP)</th><th>TTFT</th><th>Samples</th>"),
     ("'已复制'", "'Copied'"),
-    ("'上传中...'", "'Uploading...'"),
+    ("'正在发布…'", "'Publishing...'"),
     ("'🔒 本机实采'", "'🔒 Verified local run'"),
     ("'🏆 恭喜！你已登上速度天梯图' : '📮 实测已提交，成绩收到啦！'",
      "'🏆 Congrats! You are on the speed leaderboard' : '📮 Submitted, result received!'"),
@@ -252,10 +282,10 @@ _EN_PAIRS: List[Tuple[str, str]] = [
      "`See my record #${recId} on itbanana.com →` : 'See the leaderboard at itbanana.com/en/llm-speed →'"),
     ("'实测 #' + recId", "'Record #' + recId"),
     ("'读题 ' + r0.pp_tps + ' tok/s' : '生成速度'", "'prompt ' + r0.pp_tps + ' tok/s' : 'generation'"),
-    ("'已完成上传'", "'Uploaded'"),
-    ("'上传失败：'", "'Upload failed: '"),
-    ("'重试上传'", "'Retry upload'"),
-    ("'仅测速模式（--dry-run），不上传'", "'Benchmark only (--dry-run), upload disabled'"),
+    ("'已提交成绩'", "'Submitted'"),
+    ("'发布失败：'", "'Submission failed: '"),
+    ("'重新发布'", "'Retry submission'"),
+    ("'仅测速模式（--dry-run），不发布'", "'Benchmark only (--dry-run), publishing disabled'"),
     ("'已通过 --api-key 提供'", "'Provided by --api-key'"),
 ]
 
@@ -462,23 +492,8 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .celeb-title {{ font-size: 18px; font-weight: 800; }}
   .celeb-id {{ background: #f5b301; color: #122634; font-weight: 800; font-size: 13px; padding: 3px 10px; border-radius: 999px; }}
   .celeb-sub {{ color: #b7cfde; font-size: 13px; margin-top: 6px; }}
-  .celeb-card {{
-    background: rgba(255,255,255,0.08);
-    border: 1px solid rgba(255,255,255,0.16);
-    border-radius: 11px;
-    padding: 12px 14px;
-    margin: 14px 0;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-  }}
-  .celeb-hw {{ font-size: 15px; font-weight: 700; }}
-  .celeb-mdl {{ font-size: 13px; color: #c7dce8; margin-top: 2px; }}
-  .celeb-spd {{ text-align: right; }}
-  .celeb-spd .big {{ font-size: 28px; font-weight: 800; color: #f5b301; line-height: 1.1; }}
-  .celeb-spd .sm {{ font-size: 12px; color: #c7dce8; }}
+  .rank-delta {{ display:flex; flex-wrap:wrap; gap:10px 26px; color:#85f5d4; font-size:18px; font-weight:700; }}
+  .rank-delta span:last-child {{ color:#ffdc89; }}
   .celeb-cta {{
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     width: 100%; padding: 11px 16px; border-radius: 10px;
@@ -652,6 +667,26 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     #poster-close {{ order:1; }}
     #poster-dialog select {{ order:2; max-width:49%; }}
   }}
+  #upload-guide {{ text-align:center; margin:0 0 10px; font-size:12px; color:#526673; }}
+  #upload-open {{ margin-bottom:5px; background:linear-gradient(110deg,#075951,#0b8574); font-size:17px; font-weight:700; }}
+  #upload-open:not(:disabled):hover {{ background:#075951; }}
+  #upload-open:not(.hidden) ~ .run-actions #btn-run {{ background:#edf2f5; color:#254455; box-shadow:none; }}
+  #upload-dialog {{ width:min(94vw,740px); padding:22px; border:0; border-radius:18px; color:var(--text); }}
+  #upload-dialog::backdrop {{ background:#061421b8; backdrop-filter:blur(5px); }}
+  #upload-dialog pre {{ max-height:32vh; }}
+  #upload-dialog .actions {{ position:sticky; bottom:0; padding:10px 0; background:white; }}
+  #upload-dialog .privacy {{ overflow-wrap:anywhere; }}
+  .auto-pref {{ display:flex; align-items:center; gap:10px; padding:12px; background:#e9f8f4; color:#105952; border-radius:10px; font-size:14px; margin:10px 0; }}
+  .auto-pref input {{ width:18px; height:18px; flex:none; accent-color:#097365; }}
+  #auto-status {{ justify-content:space-between; flex-wrap:wrap; }}
+  #auto-off {{ background:white; color:#075951; }}
+  .rank-grid {{ display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); margin:14px 0; }}
+  .rank-grid div {{ background:#ffffff10; padding:14px; border-radius:12px; color:#c9e1ee; font-size:13px; }}
+  .rank-grid b {{ display:block; font-size:clamp(22px,2.6vw,32px); color:#fff; font-variant-numeric:tabular-nums; }}
+  .rank-grid div:first-child {{ background:#ffd3631c; }}
+  .rank-grid div:first-child b {{ color:#ffdb78; }}
+  .rank-grid small {{ font-size:14px; color:#c9e1ee; }}
+  .rank-grid:empty {{ display:none; }}
 </style>
 </head>
 <body>
@@ -664,16 +699,16 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     <div>
       <div class="brand">/// &nbsp; LLM SPEEDTEST</div>
       <h1>本地模型测速</h1>
-      <div class="sub">测完实时上榜 itbanana.com/llm-speed · 对比同款硬件真实速度与调优上限</div>
+      <div class="sub">对比同款硬件的实测速度 · 首次发布需确认，可选后续自动发布</div>
     </div>
 
     <!--LANG_SWITCH-->
   </header>
 
-  <details><summary>数据与隐私 · 确认后才上传</summary>
+  <details><summary>数据与隐私 · 默认手动发布</summary>
   <div class="trust">
     <strong>🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：</strong>
-    本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，点击确认才会上传。
+    本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。
   </div>
 
   </details>
@@ -826,7 +861,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
           <input id="runs-input" type="number" min="1" max="10" value="3" />
         </div>
         <div>
-          <label for="apikey-input">本地服务 API Key（绝不上传）</label>
+          <label for="apikey-input">本地服务 API Key（仅用于本地连接）</label>
           <input id="apikey-input" type="password" placeholder="选填" />
         </div>
       </div>
@@ -842,6 +877,11 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   </details>
   <!-- Step 3: Run & Upload -->
   <section class="card">
+    <div id="auto-status" class="auto-pref hidden">
+      <span>已开启自动发布，测速完成后立即提交。</span>
+      <button type="button" class="btn" id="auto-off">关闭自动发布</button>
+    </div>
+    <div id="auto-feedback" class="banner banner-warn hidden" role="status"></div>
     <div id="dashboard">
       <div id="dial" class="hidden">
         <div id="dial-phase"></div>
@@ -872,12 +912,15 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         <div id="dial-title" class="hidden"><span id="dial-label"></span><span id="tested-model"></span></div>
         <div class="score-grid hidden" id="score-grid"></div>
         <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
+        <button id="upload-open" class="btn btn-primary btn-lg hidden" type="button" aria-haspopup="dialog">和同款硬件比一比</button>
+        <div id="upload-guide" class="hidden">下一步可预览数据、选填署名，确认后才会公开成绩。</div>
         <div class="run-actions">
           <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
           <button id="poster-open" class="btn hidden" type="button" aria-haspopup="dialog">分享成绩</button>
         </div>
       </div>
     </div>
+      <div id="celeb-box" class="celeb hidden"></div>
     <details id="logs" class="hidden">
       <summary>运行日志</summary>
       <div id="run-log" class="log"></div>
@@ -886,6 +929,8 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     <div id="result-box" class="hidden" style="margin-top:14px;">
       <div id="failed-note" class="banner banner-warn hidden" role="status"></div>
       <div id="tier-table-wrap" class="hidden"></div>
+      <div id="review-home">
+      <div id="review-fields">
       <details id="metadata">
         <summary>署名与调优备注（选填）</summary>
       <div class="row" style="margin-top:12px;">
@@ -900,25 +945,36 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
       </div>
       </details>
       <details id="review" open>
-      <summary>查看上传内容 · JSON</summary>
+      <summary>查看发布数据 · JSON</summary>
       <div class="card-title" style="margin-top:10px;">
         <span>完整明文 JSON（含上方自愿填写的署名/备注，无任何隐私采集）</span>
         <button id="btn-copy" class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" type="button">复制 JSON</button>
       </div>
       <pre id="json-preview"></pre>
       </details>
-      <div id="upload-msg" class="banner hidden"></div>
-      <div id="celeb-box" class="celeb hidden"></div>
-      <div class="actions">
-        <button id="btn-upload" class="btn btn-primary" type="button">确认上传至 itbanana.com</button>
       </div>
-      <div class="privacy">
-        不放心？把整个仓库源码发给你的 AI 审计一下即可确认：只上传上方 JSON，无任何隐私采集。目标地址：{default_submit_url}
       </div>
+
     </div>
   </section>
 </div>
 
+<dialog id="upload-dialog" aria-labelledby="upload-title">
+  <div class="card-title" id="upload-title">发布前核对成绩</div>
+      <div class="privacy">
+        硬件、模型、成绩及选填的署名和备注会公开展示。确认后将发送下方 JSON 至 {default_submit_url}
+      </div>
+  <div id="review-slot"></div>
+  <label class="auto-pref"><input type="checkbox" id="remember-upload" autocomplete="off">
+    <span>以后测速完成后自动发布成绩<br><span class="sub">本次发布成功后生效，仅适用于测速机当前系统账号和此发布地址。自动发布只带署名，不带备注。</span></span>
+  </label>
+      <div id="upload-msg" class="banner hidden"></div>
+      <div class="actions">
+        <button id="upload-cancel" class="btn btn-ghost" type="button">暂不发布</button>
+        <button id="btn-upload" class="btn btn-primary" type="button">确认发布至 itbanana.com</button>
+      </div>
+
+</dialog>
 <dialog id="poster-dialog" aria-labelledby="poster-title">
   <div class="card-title">
     <strong id="poster-title">成绩海报</strong>
@@ -996,6 +1052,8 @@ function drawDial(value, phase, final = false) {{
 function showDashboard(on) {{
   $('dashboard').classList.toggle('active', on);
   for (const id of ['dial','dial-title']) $(id).classList.toggle('hidden', !on);
+  $('upload-guide').classList.add('hidden');
+  $('upload-open').classList.add('hidden');
   $('poster-open').classList.add('hidden');
   $('score-grid').classList.add('hidden');
   $('progress-box').classList.add('hidden');
@@ -1057,7 +1115,7 @@ async function api(path, body) {{
     : {{ method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-Speedtest-Token': TOKEN }}, body: JSON.stringify(body) }};
   const res = await fetch(path, opts);
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  if (!res.ok) throw Object.assign(new Error(data.error || ('HTTP ' + res.status)), {{ status: res.status }});
   return data;
 }}
 
@@ -1262,6 +1320,7 @@ async function init() {{
   setDetecting(true, '正在识别本机硬件与推理服务...');
   try {{
     const data = await api('/api/init');
+    setAutoUpload(data.auto_upload);
     quantChoices = data.quant_choices || {{}};
     renderQuantOptions();
     setLbModels(data.leaderboard_models);
@@ -1366,6 +1425,7 @@ $('btn-run').onclick = async () => {{
   setRunning(true);
   $('btn-run').disabled = true;
   startRunTicker();
+  $('auto-feedback').classList.add('hidden');
   $('result-box').classList.add('hidden');
   $('upload-msg').classList.add('hidden');
   $('run-log').textContent = '正在预热并执行测速，请稍候，进度会实时显示在这里...';
@@ -1438,6 +1498,7 @@ async function pollStatus() {{
   polling = true;
   try {{
     const st = await api('/api/status');
+    if (autoUpload && st.auto_upload === false) autoUploadRevoked();
     if (st.ask && !answering) {{
       answering = true;
       try {{
@@ -1457,8 +1518,9 @@ async function pollStatus() {{
       $('btn-run').disabled = false;
       stopRunTicker('重新测速');
       lastPayload = st.payload;
-      renderResult(st.payload);
+      renderResult(st.payload, st.progress?.result_targets);
       renderFailed(st.progress);
+      if (autoUpload) await submitResult(true);
     }} else if (st.state === 'error') {{
       clearInterval(pollTimer);
       setRunning(false);
@@ -1490,15 +1552,6 @@ function syncPublicMetaToPayload() {{
 $('nickname-input').oninput = syncPublicMetaToPayload;
 $('note-input').oninput = syncPublicMetaToPayload;
 
-function fmtCtx(n) {{
-  for (const t of [1024, 32768, 65536, 131072, 262144]) {{
-    if (Math.abs(n - t) / t <= 0.04) return (t / 1024) + 'k';
-  }}
-  if (n >= 1024 && n % 1024 === 0) return (n / 1024) + 'k';
-  if (n >= 1000 && Math.abs(n / 1024 - Math.round(n / 1024)) < 0.08) return Math.round(n / 1024) + 'k';
-  return String(n);
-}}
-
 function fmtSrc(s) {{
   return s === 'timings' ? '服务端精确计时' : '客户端流式计时';
 }}
@@ -1508,8 +1561,18 @@ function fileName(name) {{
   return String(name).split(/[\\\\/]/).filter(Boolean).pop() || String(name);
 }}
 
+const resultTargets = new WeakMap();
 function tierName(r) {{
-  return r.workload === 'code' ? '代码' : fmtCtx(r.ctx_prompt);
+  if (r.workload === 'code') return '代码';
+  const target = resultTargets.get(r);
+  const tokens = target || Number(r.ctx_prompt);
+  if (tokens % 1024 === 0) return (tokens / 1024) + 'k';
+  if (!target) {{
+    for (const k of [1, 32, 64, 128, 256]) {{
+      if (Math.abs(tokens - k*1024) <= k*1024*0.10) return k + 'k';
+    }}
+  }}
+  return tokens.toLocaleString('en-US') + ' tokens';
 }}
 
 // Draw only public display fields, never a screenshot of the page or the payload.
@@ -1672,7 +1735,10 @@ function renderFailed(p) {{
   $('failed-note').classList.toggle('hidden', !failed.length);
 }}
 
-function renderResult(p) {{
+function renderResult(p, targets = []) {{
+  p.results.forEach((result, i) => {{
+    if (targets[i]) resultTargets.set(result, targets[i]);
+  }});
   const r = p.results[0];
   try {{
     const savedNick = localStorage.getItem('llm-speedtest:nickname') || '';
@@ -1693,7 +1759,7 @@ function renderResult(p) {{
   if (p.results.length > 1 || pro) {{
     const rows = p.results.map((x) => `
       <tr>
-        <td><strong>${{x.workload === 'code' ? '代码' : fmtCtx(x.ctx_prompt)}}</strong> (${{x.ctx_prompt}})</td>
+        <td title="${{x.ctx_prompt}} tokens"><strong>${{tierName(x)}}</strong></td>
         <td class="num">${{x.tg_tps}} tok/s</td>
         <td>${{x.pp_tps || '-'}} tok/s</td>
         <td>${{x.ttft_ms || '-'}} ms</td>
@@ -1714,12 +1780,16 @@ function renderResult(p) {{
   syncPublicMetaToPayload();
   $('settings').open = false;
   $('logs').open = false;
-  $('review').open = true;  // 承诺过上传前展示完整明文 JSON
+  $('review').open = true;  // 承诺过发布前展示完整明文 JSON
   $('progress-box').classList.add('hidden');
   $('result-box').classList.remove('hidden');
   $('settings').scrollIntoView({{ block: 'start' }});
+  $('upload-open').classList.toggle('hidden', Boolean(DEFAULTS.dry_run));
+  $('upload-guide').classList.toggle('hidden', Boolean(DEFAULTS.dry_run));
+  $('upload-open').disabled = false;
+  $('upload-open').textContent = '和同款硬件比一比';
   $('btn-upload').disabled = Boolean(DEFAULTS.dry_run);
-  $('btn-upload').textContent = DEFAULTS.dry_run ? '仅测速模式（--dry-run），不上传' : '确认上传至 itbanana.com';
+  $('btn-upload').textContent = DEFAULTS.dry_run ? '仅测速模式（--dry-run），不发布' : '确认发布至 itbanana.com';
 }}
 
 $('btn-copy').onclick = () => {{
@@ -1729,21 +1799,74 @@ $('btn-copy').onclick = () => {{
   setTimeout(() => {{ $('btn-copy').textContent = '复制 JSON'; }}, 1500);
 }};
 
-$('btn-upload').onclick = async () => {{
-  if (!lastPayload) return;
+let autoUpload = false;
+function setAutoUpload(enabled) {{
+  autoUpload = enabled === true && !DEFAULTS.dry_run;
+  $('auto-status').classList.toggle('hidden', !autoUpload);
+  $('remember-upload').checked = autoUpload;
+  $('remember-upload').parentElement.classList.toggle('hidden', autoUpload);
+}}
+function feedback(message) {{
+  $('auto-feedback').textContent = message;
+  $('auto-feedback').classList.remove('hidden');
+}}
+// 在另一个窗口关掉了自动发布
+function autoUploadRevoked() {{
+  setAutoUpload(false);
+  feedback('自动发布已关闭，成绩需要手动发布。');
+}}
+$('auto-off').onclick = async () => {{
+  $('auto-off').disabled = true;
+  setAutoUpload(false);
+  try {{ await api('/api/auto-upload/off', {{}}); }}
+  catch (e) {{ setAutoUpload(true); feedback(e.message); }}
+  finally {{ $('auto-off').disabled = false; }}
+}};
+const uploadDialog = $('upload-dialog');
+$('upload-open').onclick = () => {{
+  if (!lastPayload || running || DEFAULTS.dry_run) return;
+  $('remember-upload').checked = autoUpload;
+  $('review-slot').append($('review-fields'));
+  $('review').open = true;
+  uploadDialog.showModal();
+  uploadDialog.scrollTop = 0;
+}};
+$('upload-cancel').onclick = () => uploadDialog.close();
+uploadDialog.oncancel = e => {{ if ($('upload-cancel').disabled) e.preventDefault(); }};
+uploadDialog.onclose = () => {{ if (!uploadDialog.open) $('review-home').append($('review-fields')); }};
+
+$('btn-upload').onclick = () => submitResult(false);
+async function submitResult(automatic) {{
+  if (!lastPayload || (automatic ? !autoUpload : !uploadDialog.open) || DEFAULTS.dry_run || $('btn-upload').disabled) return;
+  const remember = !automatic && !autoUpload && $('remember-upload').checked;
+  // 备注说的是某一次的调法，自动发布不沿用；没发出去就放回输入框，方便手动重试
+  const heldNote = automatic ? $('note-input').value : '';
+  function setNote(text) {{ $('note-input').value = text; syncPublicMetaToPayload(); }}
+  if (heldNote) setNote('');
+  $('remember-upload').disabled = true;
+  $('upload-open').disabled = true;
+  $('upload-open').textContent = '正在发布…';
+  $('upload-guide').classList.add('hidden');
+  $('auto-feedback').classList.add('hidden');
+  $('upload-cancel').disabled = true;
+  $('review-fields').inert = true;
   $('btn-upload').disabled = true;
   $('btn-run').disabled = true;
-  $('btn-upload').textContent = '上传中...';
+  $('btn-upload').textContent = '正在发布…';
   $('upload-msg').classList.add('hidden');
   $('celeb-box').classList.add('hidden');
+  let submitted = false;
   try {{
-    const res = await api('/api/upload', {{ payload: lastPayload }});
+    const res = await api('/api/upload', {{ payload: lastPayload, automatic, remember }});
+    submitted = true;
+    if (remember) {{
+      setAutoUpload(res.auto_upload_saved);
+      if (!autoUpload) feedback('成绩已提交，但未能保存自动发布设置。');
+    }}
     const resp = res.response || {{}};
     const ranking = resp.ranking || null;
     const firstRes = (resp.results && resp.results[0]) || {{}};
     const recId = resp.record_id || firstRes.id || null;
-    const hw = lastPayload.hardware || {{}};
-    const mdl = lastPayload.model || {{}};
     const r0 = (lastPayload.results && lastPayload.results[0]) || {{}};
     const verLabel = '🔒 本机实采';
     // 网站根地址：英文页面由 _EN_PAIRS 换成 /en/，成绩链接打开英文版天梯图（服务端返回的 ladder_url 也一起换）
@@ -1754,6 +1877,8 @@ $('btn-upload').onclick = async () => {{
         ? `https://itbanana.com/llm-speed?highlight=${{recId}}`
         : 'https://itbanana.com/llm-speed')).replace('https://itbanana.com/', SITE);
 
+    // 名次、中位和最高速度已在卡片里用大数字显示，下面的小字不再重复
+    const inGrid = !res.board_notice && !ranking?.unlisted_hw && !ranking?.low_quant;
     let extraLine = '';
     let bestRecId = null;
     let celebTitle = ranking ? '🏆 恭喜！你已登上速度天梯图' : '📮 实测已提交，成绩收到啦！';
@@ -1831,7 +1956,7 @@ $('btn-upload').onclick = async () => {{
       if (sameModelRank != null && sameModelTotal != null) {{
         parts.push(`同模型速度排名第 ${{sameModelRank}} / ${{sameModelTotal}} 名`);
       }}
-      extraLine = parts.join('；');
+      if (!inGrid) extraLine = parts.join('；');
     }}
     if (resp.total_contributors) {{
       const tc = resp.total_contributors;
@@ -1842,7 +1967,7 @@ $('btn-upload').onclick = async () => {{
           : `全站已汇聚 ${{resp.total_samples || 1}} 条测速记录，来自 ${{tc}} 位贡献者，感谢参与！`);
       extraLine += `${{extraLine ? '。' : ''}}${{commTxt}}`;
     }}
-    if (res.stats && res.stats.group && res.stats.group.contributors) {{
+    if (!inGrid && res.stats && res.stats.group && res.stats.group.contributors) {{
       const g = res.stats.group;
       const refTxt = (g.contributors === 1 && g.tg_min === g.tg_max)
         ? `同配置同模型参考基准 ${{g.tg_median}} tok/s（共 1 位实测用户）。`
@@ -1859,65 +1984,127 @@ $('btn-upload').onclick = async () => {{
 
     // 测了代码档：一句话说写代码快几倍、排名按文字档计
     if (res.code_note) {{
-      const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }}[c]));
-      extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{esc(res.code_note)}}`;
+      extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{res.code_note}}`;
     }}
 
     // 低于个人最佳且最佳可能是旧题目测的：说明是测法变了，不是机器变慢
     if (res.prompt_note) {{
-      const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }}[c]));
-      extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{esc(res.prompt_note)}}`;
+      extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{res.prompt_note}}`;
     }}
 
     const reviewNotes = Array.isArray(res.review_notes) ? res.review_notes : [];
     if (reviewNotes.length) {{
       const hasFlagged = (resp.results || []).some((r) => r && r.status === 'flagged');
       if (!ranking && hasFlagged) celebTitle = '⏳ 成绩已提交，等待人工审核后上榜';
-      const escTxt = (t) => String(t).replace(/[&<>"]/g, (c) => ({{ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }}[c]));
-      extraLine = reviewNotes.map((n) => '⚠ ' + escTxt(n)).join(' ') + (extraLine ? ' ' + extraLine : '');
+      extraLine = reviewNotes.map((n) => '⚠ ' + n).join(' ') + (extraLine ? ' ' + extraLine : '');
     }}
-    const ctaText = ranking
+    const ctaText = ranking && recId
       ? (bestRecId && bestRecId !== recId
         ? `🏆 去速度天梯图查看本次 #${{recId}} 与个人最佳 #${{bestRecId}} →`
         : `🏆 去速度天梯图查看我的 #${{recId}} 排名与同卡配方 →`)
       : (boardNotice
         ? '去 itbanana.com/llm-speed 看看天梯图 →'
         : (recId ? `去 itbanana.com 查看我的 #${{recId}} 实测记录 →` : '前往 itbanana.com/llm-speed 查看实测榜 →'));
-    const mdlRaw = String(mdl.model_raw || '-');
-    const quantSuffix = (mdl.quant && String(mdl.quant).toLowerCase() !== mdlRaw.trim().toLowerCase())
-      ? ' · ' + mdl.quant
-      : '';
-
-    $('celeb-box').innerHTML = `
+    const box = $('celeb-box');
+    box.innerHTML = `
       <div class="celeb-top">
-        <div class="celeb-title">${{celebTitle}}</div>
-        <div class="celeb-id">${{recId ? '实测 #' + recId : verLabel}}</div>
+        <div class="celeb-title"></div><div class="celeb-id"></div>
       </div>
-      <div class="celeb-sub">${{extraLine}}</div>
-      <div class="celeb-card">
-        <div>
-          <div class="celeb-hw">${{hw.hw_raw}}${{hw.gpu_count > 1 ? ' ×' + hw.gpu_count : ''}}${{hw.ram_gb ? ' · ' + hw.ram_gb + 'GB' : ''}}</div>
-          <div class="celeb-mdl">${{mdlRaw}}${{quantSuffix}} · ${{verLabel}}</div>
-        </div>
-        <div class="celeb-spd">
-          <div class="big">${{r0.tg_tps}} tok/s</div>
-          <div class="sm">${{r0.pp_tps ? '读题 ' + r0.pp_tps + ' tok/s' : '生成速度'}}</div>
-        </div>
-      </div>
-      <a class="celeb-cta" href="${{pageUrl}}" target="_blank" rel="noopener noreferrer">
-        ${{ctaText}}
-      </a>
+      <div class="rank-grid" id="rank-grid"></div>
+      <div class="rank-delta"></div>
+      <div class="celeb-sub"></div>
+      <a class="celeb-cta" target="_blank" rel="noopener noreferrer"></a>
     `;
+    box.querySelector('.celeb-title').textContent = celebTitle;
+    box.querySelector('.celeb-id').textContent = recId ? '实测 #' + recId : verLabel;
+    box.querySelector('.celeb-sub').textContent = extraLine;
+    const link = box.querySelector('.celeb-cta');
+    link.href = pageUrl.startsWith('https://itbanana.com/') ? pageUrl : SITE;
+    link.textContent = ctaText;
+    const grid = $('rank-grid');
+    function metric(label, value, unit = '') {{
+      const cell = document.createElement('div'), number = document.createElement('b'), suffix = document.createElement('small');
+      suffix.textContent = ' ' + unit;
+      number.textContent = String(value);
+      number.append(suffix);
+      cell.append(label, number);
+      grid.append(cell);
+    }}
+    function rank(label, n, total) {{
+      if (Number(n) > 0 && Number(total) >= Number(n)) metric(label, '#' + n, '/ ' + total);
+    }}
+    function speed(label, n) {{
+      if (Number(n) > 0) metric(label, Number(n), 'tok/s');
+    }}
+    if (ranking?.low_quant && !boardNotice) {{
+      rank('分区名次', ranking.low_rank, ranking.low_total);
+    }} else if (!boardNotice && !ranking?.unlisted_hw) {{
+      const group = res.stats?.group;
+      const count = ranking?.same_hw_total ?? group?.contributors;
+      rank('同配置同模型排名', ranking?.same_hw_rank, ranking?.same_hw_total);
+      rank('同模型排名', ranking?.same_model_rank ?? ranking?.overall_rank, ranking?.same_model_total ?? ranking?.overall_total);
+      if (ranking || group) speed('本次生成速度', ranking?.submitted_tg ?? r0.tg_tps);
+      if (ranking?.is_personal_best === false) speed('个人最佳速度', ranking.personal_best_tg ?? ranking.personal_best);
+      if (count > 1) {{
+        const median = Number(ranking?.same_hw_median ?? group?.tg_median);
+        const current = Number(ranking?.submitted_tg ?? r0.tg_tps);
+        const delta = box.querySelector('.rank-delta');
+        if (median > 0 && current > 0) {{
+          const pct = (current / median - 1) * 100;
+          delta.append('本次速度相对中位数 ' + (pct > 0 ? '+' : '') + pct.toFixed(1) + '%');
+        }}
+        if (group?.tg_max > current && current > 0) {{
+          const gap = document.createElement('span');
+          gap.textContent = '本次距最快成绩 ' + (group.tg_max-current).toFixed(2) + ' tok/s';
+          delta.append(gap);
+        }}
+        speed('同配置中位速度', median);
+        speed('同配置最高速度', group?.tg_max);
+        if (!group?.tg_max) speed('距同配置第一', ranking?.gap_to_first);
+      }}
+      if (ranking?.is_personal_best === false) grid.before('排名按个人最佳计算');
+      if (count === 1) grid.after('同配置暂无其他用户');
+      else if (ranking && !ranking.same_hw_rank && !group) grid.after('暂无同配置对比数据');
+    }}
+    if (!grid.children.length && !boardNotice && !reviewNotes.length) grid.after('暂无排名数据');
     $('celeb-box').classList.remove('hidden');
-    $('btn-upload').textContent = '已完成上传';
+    $('btn-upload').textContent = '已提交成绩';
+    $('upload-guide').classList.add('hidden');
+    $('upload-open').disabled = true;
+    $('upload-open').textContent = '已提交成绩';
+    uploadDialog.close();
+    $('celeb-box').scrollIntoView({{block:'center'}});
     launchConfetti();
   }} catch (e) {{
+    if (submitted) {{
+      uploadDialog.close();
+      $('upload-open').textContent = '已提交成绩';
+      feedback('成绩已提交，暂时无法展示排名。');
+      return;
+    }}
+    if (heldNote) setNote(heldNote);
+    $('upload-open').disabled = false;
+    if (automatic && e.status === 409) {{
+      autoUploadRevoked();
+      $('upload-guide').classList.remove('hidden');
+      $('upload-open').textContent = '和同款硬件比一比';
+      $('btn-upload').disabled = false;
+      $('btn-upload').textContent = '确认发布至 itbanana.com';
+      return;
+    }}
+    $('upload-open').textContent = '重新发布';
+    if (automatic) feedback('自动提交失败，请手动重试。');
     $('upload-msg').className = 'banner banner-err';
-    $('upload-msg').textContent = '上传失败：' + e.message;
+    $('upload-msg').textContent = '发布失败：' + e.message;
     $('upload-msg').classList.remove('hidden');
     $('btn-upload').disabled = false;
-    $('btn-upload').textContent = '重试上传';
-  }} finally {{ $('btn-run').disabled = detecting || running; }}
+    $('btn-upload').textContent = '重新发布';
+  }} finally {{
+    $('remember-upload').disabled = false;
+    $('upload-cancel').disabled = false;
+    $('review-fields').inert = false;
+    $('btn-run').disabled = detecting || running;
+  }}
 }};
 
 function launchConfetti() {{
@@ -2042,6 +2229,14 @@ def create_ui_server(
         page_defaults["custom_context"] = not opts.get("quick")
     if opts.get("api_key"):
         page_defaults["has_api_key"] = True
+    # WebUI ports change between runs. Scope consent to this OS account and destination.
+    def preference_path() -> Path:
+        target = hashlib.sha256(submit_url.encode()).hexdigest()[:24]
+        return Path(st_module.get_client_id_path()).parent / ("web-auto-upload-" + target)
+
+    def auto_enabled() -> bool:
+        return not opts.get("dry_run") and preference_path().is_file()
+
     pages: Dict[str, bytes] = {}
 
     def page_bytes(lang: str) -> bytes:
@@ -2251,6 +2446,7 @@ def create_ui_server(
                 first_m = models[0] if models else ""
                 g_engine = st_module.infer_engine_auto(ep or "", first_m, api_key=cli_key) if ep else None
                 self._send_json(200, {
+                    "auto_upload": auto_enabled(),
                     "local_hw": local_hw,
                     "local_endpoint": ep,
                     "endpoint_error": ep_error,
@@ -2264,7 +2460,7 @@ def create_ui_server(
                 })
             elif path == "/api/status":
                 with lock:
-                    self._send_json(200, dict(job))
+                    self._send_json(200, dict(job, auto_upload=auto_enabled()))
             else:
                 self._send_json(404, {"error": "Not found"})
 
@@ -2339,12 +2535,25 @@ def create_ui_server(
                         answer["go"] = body.get("go") is True
                         answered.set()
                 self._send_json(200, {"ok": True})
+            elif path == "/api/auto-upload/off":
+                try:
+                    preference_path().unlink(missing_ok=True)
+                except OSError as e:
+                    self._send_json(500, {"error": str(e)})
+                    return
+                self._send_json(200, {"ok": True})
             elif path == "/api/upload":
                 if opts.get("dry_run"):
-                    self._send_json(403, {"error": _t(st_module, "当前是 --dry-run 模式，不上传任何数据。要上传请去掉 --dry-run 重新启动。",
-                                                      "Running with --dry-run: nothing is uploaded. Restart without --dry-run to upload.")})
+                    self._send_json(403, {"error": _t(st_module, "当前是 --dry-run 模式，不发布成绩。要发布成绩请去掉 --dry-run 重新启动。",
+                                                      "Running with --dry-run: nothing is published. Restart without --dry-run to publish.")})
+                    return
+                automatic = body.get("automatic") is True
+                if automatic and not auto_enabled():
+                    self._send_json(409, {"error": _t(st_module, "自动发布已关闭", "Automatic publishing is off")})
                     return
                 payload = body.get("payload")
+                if automatic and isinstance(payload, dict):
+                    payload.pop("note", None)  # 备注只随手动确认的那一次发布
                 if not isinstance(payload, dict):
                     self._send_json(400, {"error": _t(st_module, "缺少 payload", "Missing payload")})
                     return
@@ -2358,6 +2567,18 @@ def create_ui_server(
                     self._send_json(502, {"error": str(e)})
                     return
 
+                if not isinstance(resp, dict) or resp.get("ok") is False or resp.get("error"):
+                    self._send_json(502, {"error": _t(st_module, "服务端未确认发布成功", "Submission not confirmed")})
+                    return
+                enabled = False
+                if not automatic and body.get("remember") is True:
+                    try:
+                        path_pref = preference_path()
+                        path_pref.parent.mkdir(parents=True, exist_ok=True)
+                        path_pref.touch(mode=0o600)
+                        enabled = True
+                    except OSError:
+                        pass  # The upload succeeded even if the preference could not be saved.
                 stats = None
                 hw_id = (payload.get("hardware") or {}).get("hw_id")
                 model_id = (payload.get("model") or {}).get("model_id")
@@ -2370,6 +2591,7 @@ def create_ui_server(
                         pass
                 self._send_json(200, {
                     "ok": True,
+                    "auto_upload_saved": enabled,
                     "response": resp,
                     "stats": stats,
                     "review_notes": st_module.review_notice(resp) if isinstance(resp, dict) else [],
@@ -2426,7 +2648,7 @@ def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, ope
         print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
                  "👉 The browser opens automatically; press Ctrl+C to quit when done."), file=sys.stderr)
     if (options or {}).get("dry_run"):
-        print(_t(st_module, "🔒 --dry-run 模式：只测速，网页上的上传已禁用。", "🔒 --dry-run: benchmark only, uploading from the page is disabled."), file=sys.stderr)
+        print(_t(st_module, "🔒 --dry-run 模式：只测速，网页发布功能已禁用。", "🔒 --dry-run: benchmark only, publishing from the page is disabled."), file=sys.stderr)
     if (options or {}).get("ignored_flags"):
         flags = " ".join(options["ignored_flags"])
         print(_t(st_module, f"! 网页版只使用本机自动识别的硬件，以下参数不生效：{flags}",

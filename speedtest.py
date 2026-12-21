@@ -37,7 +37,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.87"
+CLIENT_VERSION = "0.3.88"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5118,6 +5118,7 @@ def run_benchmark_tiers(
     if code and planned:
         state["plan"].insert(1, T("代码", "code"))
 
+    measured_targets: List[int] = []
     rows = {c: i + int(code and i > 0) for i, c in enumerate(planned)}
     try:
         while queue:
@@ -5161,6 +5162,7 @@ def run_benchmark_tiers(
                 if not calibrated:
                     cpt = measured_cpt  # 没能事先校准：退回逐档校准，用这一档的实测比例截下一档
                 results.append(res)
+                measured_targets.append(c)
                 done.append((lbl, target, req_timeout, tier_cpt))
                 state["failed" if res.get("timing_invalid") else "done"].append(row)
                 if code and not code_tried and not res.get("timing_invalid"):
@@ -5240,6 +5242,8 @@ def run_benchmark_tiers(
             raise
         emit(T("\n▸ 已停止测速，保留已测完的成绩。", "\n▸ Stopped. Finished results are kept."), "33")
     good = drop_invalid_tiers(results, [d[0] for d in done], emit)
+    # Keep requested tiers aligned with valid text results, outside the upload payload.
+    state["result_targets"] = [c for c, r in zip(measured_targets, results) if not r.get("timing_invalid")]
     if code_res:
         good.append(code_res)
     if quick:
