@@ -37,7 +37,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.84"
+CLIENT_VERSION = "0.3.85"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5908,7 +5908,10 @@ def ssh_forward_command(port: int) -> str:
         user = getpass.getuser()
     except Exception:  # 容器里可能查不到用户名
         user = T("用户名", "USER")
-    return f"ssh -N -L {port}:127.0.0.1:{port} {'' if ssh_port == '22' else f'-p {ssh_port} '}{user}@{host}"
+    ready = T("SSH 已连接，请保持窗口打开并访问", "SSH connected. Keep this window open and visit")
+    return (f'ssh -N -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o PermitLocalCommand=yes '
+            f'-o "LocalCommand=echo {ready} http://127.0.0.1:{port}" '
+            f"-L 127.0.0.1:{port}:127.0.0.1:{port} {'' if ssh_port == '22' else f'-p {ssh_port} '}{user}@{host}")
 
 
 def can_open_web_ui() -> bool:

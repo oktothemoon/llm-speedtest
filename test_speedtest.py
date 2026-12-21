@@ -4838,9 +4838,9 @@ class TestModeTests(unittest.TestCase):
     def test_web_page_over_ssh_prints_the_forward_command(self):
         import ui
         for env, want in (
-                ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 22"}, "ssh -N -L 18998:127.0.0.1:18998 bob@10.0.0.9"),
-                ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 2222"}, "ssh -N -L 18998:127.0.0.1:18998 -p 2222 bob@10.0.0.9"),
-                ({"SSH_TTY": "/dev/pts/0"}, "ssh -N -L 18998:127.0.0.1:18998 bob@这台机器的地址"),
+                ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 22"}, "-L 127.0.0.1:18998:127.0.0.1:18998 bob@10.0.0.9"),
+                ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.9 2222"}, "-L 127.0.0.1:18998:127.0.0.1:18998 -p 2222 bob@10.0.0.9"),
+                ({"SSH_TTY": "/dev/pts/0"}, "-L 127.0.0.1:18998:127.0.0.1:18998 bob@这台机器的地址"),
                 ({}, None)):
             server = mock.Mock(server_address=("127.0.0.1", 18998))
             err = io.StringIO()
@@ -4850,6 +4850,8 @@ class TestModeTests(unittest.TestCase):
                 ui.serve_ui(speedtest, submit_url="", stats_url="")
             self.assertEqual(timer.called, want is None, env)
             if want:
+                self.assertIn("ssh -N -o ConnectTimeout=10 -o ExitOnForwardFailure=yes", err.getvalue())
+                self.assertIn('-o PermitLocalCommand=yes -o "LocalCommand=echo ', err.getvalue())
                 self.assertIn(want + "\n", err.getvalue())
             else:
                 self.assertNotIn("ssh -N", err.getvalue())

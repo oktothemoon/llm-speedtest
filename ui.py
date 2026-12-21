@@ -17,7 +17,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.84"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.85"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -2017,14 +2017,14 @@ def serve_ui(st_module: Any, submit_url: str, stats_url: str, port: int = 0, ope
         cmd = st_module.ssh_forward_command(actual_port)
         print(_t(st_module,
                  f"👉 你正通过 SSH 连接，请在自己的电脑上操作：\n"
-                 f"   1. 另开一个终端窗口，运行：\n\n      {cmd}\n\n"
-                 f"      地址连不上时，换成你平时 SSH 用的地址。登录后没有任何输出是正常的，窗口别关。\n"
-                 f"   2. 用浏览器打开 {url}\n"
+                 f"   1. 在浏览器所在电脑另开本地终端（不要进入 SSH），运行：\n\n      {cmd}\n\n"
+                 f"      若连接超时，请改用平时登录的 SSH 地址或别名，检查端口和跳板机设置。\n"
+                 f"   2. 看到 SSH 已连接后，保持两个窗口打开，访问 {url}\n"
                  f"   测完后回到这里按 Ctrl+C 退出。",
                  f"👉 You are connected over SSH. On your own computer:\n"
-                 f"   1. Open another terminal window and run:\n\n      {cmd}\n\n"
-                 f"      If that address does not work, use the one you normally SSH to. No output after login is normal; keep the window open.\n"
-                 f"   2. Open {url} in your browser\n"
+                 f"   1. Open a local terminal on the browser computer (outside SSH) and run:\n\n      {cmd}\n\n"
+                 f"      On timeout, use your usual SSH host or alias and check the port and jump host.\n"
+                 f"   2. Once SSH connects, keep both windows open and visit {url}\n"
                  f"   When done, press Ctrl+C here to quit."), file=sys.stderr)
     else:
         print(_t(st_module, "👉 浏览器将自动打开；测完后按 Ctrl+C 即可退出。",
