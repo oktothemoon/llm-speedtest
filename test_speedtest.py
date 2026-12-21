@@ -1754,6 +1754,161 @@ class BasaltPackShapeTests(unittest.TestCase):
         self.assertEqual(speedtest.resolve_model_raw(ep, self.DEFAULT, model_id="qwen4-35b-a3b"), "Qwen4-35B-A3B")
 
 
+class WaitForServiceTests(unittest.TestCase):
+    """没有模型时原地等待，模型启动后自动继续。"""
+    EP = "http://127.0.0.1:8080/v1"
+
+    def _wait(self, lines, scans=(), resolve=None, **kw):
+        args = argparse.Namespace(api_key=None, model=None, **kw)
+        err = io.StringIO()
+        with mock.patch.object(speedtest, "_line_within", side_effect=list(lines)), \
+                mock.patch.object(speedtest, "discover_endpoint", side_effect=list(scans)) as scan, \
+                mock.patch.object(speedtest, "resolve_endpoint", side_effect=resolve), \
+                mock.patch.object(speedtest, "flush_pending_input", return_value=0), \
+                mock.patch.object(speedtest, "print_estimate_hint") as hint, \
+                mock.patch.object(speedtest.sys.stdin, "isatty", return_value=True, create=True), \
+                mock.patch("sys.stderr", err):
+            got = speedtest.wait_for_service(args, "没找到服务")
+        return got, scan, hint, err.getvalue()
+
+    def test_continues_once_a_model_is_up(self):
+        nothing, empty = RuntimeError("没找到服务"), RuntimeError("服务里没有加载模型")
+        got, scan, hint, text = self._wait([None] * 5, [nothing, nothing, empty, empty, (self.EP, ["m"])])
+        self.assertEqual(got, (self.EP, ["m"], None))
+        self.assertEqual(scan.call_count, 5)
+        hint.assert_not_called()
+        self.assertEqual(text.count("没找到服务"), 1)   # 反复扫描不刷屏
+        self.assertEqual(text.count("服务里没有加载模型"), 1)
+
+    def test_typed_port_and_quit(self):
+        got, scan, _hint, text = self._wait(["9", "8080"], resolve=[RuntimeError("连不上"), (self.EP, ["m"])])
+        self.assertEqual(got, (self.EP, ["m"], None))
+        self.assertIn("连不上", text)
+        scan.assert_not_called()
+        got, scan, hint, _text = self._wait(["q"])
+        self.assertIsNone(got)
+        hint.assert_called_once()
+
+    def test_locked_server_asks_for_the_key(self):
+        with mock.patch.object(speedtest, "_prompt_api_key_for_endpoint", return_value=(self.EP, ["m"], "k")) as ask:
+            got = self._wait([None], [speedtest.AuthRequiredError(self.EP)])[0]
+        self.assertEqual(got, (self.EP, ["m"], "k"))
+        ask.assert_called_once()
+
+    def test_macos_airplay_is_not_a_locked_server(self):
+        class AirPlay(http.server.BaseHTTPRequestHandler):
+            server_version, sys_version = "AirTunes/1015.8.1", ""
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AirPlay)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", [f"http://127.0.0.1:{srv.server_address[1]}/v1"]), \
+                mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[]):
+            with self.assertRaises(RuntimeError) as cm:
+                speedtest.discover_endpoint()
+        self.assertNotIsInstance(cm.exception, speedtest.AuthRequiredError)
+
+    def test_unrecognized_keyed_port_only_gets_a_mention(self):
+        ep = _serve_routes(self, {"GET /v1/models": (401, {}), "GET /models": (401, {})})
+        port = speedtest._port_of(ep)
+        with mock.patch.object(speedtest, "COMMON_ENDPOINTS", []), \
+                mock.patch.object(speedtest, "_discover_listening_endpoints", return_value=[ep]):
+            with mock.patch.dict(speedtest._LISTEN_RANKS, {port: 3}, clear=True), self.assertRaises(RuntimeError) as cm:
+                speedtest.discover_endpoint()   # 编辑器之类的内部端口
+            self.assertNotIsInstance(cm.exception, speedtest.AuthRequiredError)
+            self.assertIn(str(port), str(cm.exception))
+            with mock.patch.dict(speedtest._LISTEN_RANKS, {port: 1}, clear=True), \
+                    self.assertRaises(speedtest.AuthRequiredError):
+                speedtest.discover_endpoint()   # llama-server 这类推理进程仍然要 Key
+
+    def test_ctrl_c_quits_cleanly(self):
+        got, _scan, hint, _text = self._wait([None], [KeyboardInterrupt()])
+        self.assertIsNone(got)
+        hint.assert_called_once()
+
+
+class SavedNicknameTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"LLM_SPEEDTEST_CLIENT_ID_FILE": os.path.join(tmp.name, "client_id")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_save_load_and_forget(self):
+        self.assertIsNone(speedtest.load_saved_nickname())
+        speedtest.save_nickname("  老曹 ")
+        self.assertEqual(speedtest.load_saved_nickname(), "老曹")
+        speedtest.save_nickname("")
+        self.assertIsNone(speedtest.load_saved_nickname())
+        self.assertFalse(os.path.exists(speedtest.get_nickname_path()))
+
+    def _finish_run(self, answers, *flags):
+        """跑到署名提问为止，返回上传的内容和署名提问的文案。"""
+        prompts, left = [], iter(answers)
+
+        def fake_input(prompt=""):
+            prompts.append(prompt)
+            return next(left)
+
+        row = {"ctx_prompt": 1024, "tg_tps": 10.0, "pp_tps": 100.0, "ttft_ms": 5, "runs": 1, "source": "timings"}
+        with mock.patch.object(speedtest, "resolve_endpoint", return_value=("http://127.0.0.1:9/v1", ["m"])), \
+                mock.patch.object(speedtest, "run_interactive_wizard", return_value=("m", "1k")), \
+                mock.patch.object(speedtest, "run_benchmark_tiers", return_value=[row]), \
+                mock.patch.object(speedtest, "upload_payload", return_value=0) as up, \
+                mock.patch("builtins.input", side_effect=fake_input), \
+                mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            speedtest.main(["--endpoint", "9", "--interactive", "--hw-raw", "x", *flags])
+        return up.call_args[0][0], prompts[0]
+
+    def test_terminal_reuses_changes_and_clears_the_name(self):
+        self.assertEqual(self._finish_run(["老曹", "", ""])[0]["nickname"], "老曹")
+        payload, prompt = self._finish_run(["", "", ""])
+        self.assertEqual(payload["nickname"], "老曹")
+        self.assertIn("老曹", prompt)
+        self.assertEqual(self._finish_run(["新名字", "", ""])[0]["nickname"], "新名字")
+        payload, prompt = self._finish_run(["", "", ""], "--anonymous")
+        self.assertNotIn("nickname", payload)
+        self.assertNotIn("新名字", prompt)
+        self.assertEqual(speedtest.load_saved_nickname(), "新名字")
+        self.assertNotIn("nickname", self._finish_run(["-", "", ""])[0])
+        self.assertIsNone(speedtest.load_saved_nickname())
+
+    def _web(self, **options):
+        import ui
+        srv, token = ui.create_ui_server(speedtest, "http://127.0.0.1:9/x", "", options=options)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        return lambda path, body=None: speedtest.http_json(base + path, payload=body, headers={"X-Speedtest-Token": token})
+
+    def test_web_and_terminal_share_the_name_and_the_page_rescans(self):
+        call = self._web()
+        call("/api/nickname", {"nickname": "老曹"})
+        self.assertEqual(speedtest.load_saved_nickname(), "老曹")
+        ep = "http://127.0.0.1:9/v1"
+        with mock.patch.object(speedtest, "detect_hardware", return_value={}), \
+                mock.patch.object(speedtest, "discover_endpoint",
+                                  side_effect=[RuntimeError("没有"), speedtest.AuthRequiredError(ep), (ep, ["m-Q4_K_M"])]):
+            init = call("/api/init")
+            self.assertEqual((init["saved_nickname"], init["local_endpoint"]), ("老曹", None))
+            locked = call("/api/scan", {})
+            self.assertEqual((locked["local_endpoint"], locked["auth_endpoint"]), (None, ep))
+            self.assertIn("API Key", locked["endpoint_error"])
+            found = call("/api/scan", {})
+        self.assertEqual((found["local_endpoint"], found["local_models"]), (ep, ["m-Q4_K_M"]))
+
+
 if __name__ == "__main__":
     unittest.main()
 

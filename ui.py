@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.95"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.96"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -219,10 +219,11 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("'已连接 · ' + res.models.length + ' 个模型'", "'Connected · ' + res.models.length + ' model(s)'"),
     ("'未连接'", "'Not connected'"),
     ("'已自动连上本机服务'", "'Connected to the local server automatically'"),
-    ("未检测到本机服务（请先启动服务或填端口后点重新检测）", "No local server found (start one, or enter a port and click Re-detect)"),
+    ("正在等待模型启动，检测到后会自动连接（也可以填端口后点重新检测）",
+     "Waiting for a model to start; it connects automatically (or enter a port and click Re-detect)"),
     ("'初始化失败：'", "'Initialization failed: '"),
     ("硬件识别失败，请刷新页面重试", "Hardware detection failed, please reload the page"),
-    ("连接本机推理服务", "Connect to a local inference server"),
+    ("先启动模型，启动后会自动连接", "Start your model; it will connect automatically"),
     ("选择投机解码是否开启（对速度影响很大）", "Choose whether speculative decoding is on (big effect on speed)"),
     ("选择天梯模型，成绩才能进榜", "Pick the leaderboard model to get ranked"),
     ("先不填，直接开始", "Start without it"),
@@ -1504,6 +1505,49 @@ async function probe(rawEndpoint) {{
   }}
 }}
 
+function showService(data) {{
+  const err = $('probe-err');
+  if (data.local_endpoint) {{
+    $('local-endpoint').value = connected = data.local_endpoint;
+    planKey = '';
+    setModels(data.local_models, data.guessed_engine, data.guessed_quant, data.detected_model_id);
+    applyGuesses(data);
+    $('conn-badge').textContent = '已自动连上本机服务';
+    err.classList.add('hidden');
+    return;
+  }}
+  $('conn-badge').textContent = '正在等待模型启动，检测到后会自动连接（也可以填端口后点重新检测）';
+  if (data.auth_endpoint) {{
+    $('local-endpoint').value = data.auth_endpoint;
+    $('conn-badge').textContent = '未连接';
+  }}
+  err.textContent = data.endpoint_error || '';
+  err.classList.toggle('hidden', !data.endpoint_error);
+  clearTimeout(scanTimer);
+  scanTimer = setTimeout(scan, SCAN_MS);
+}}
+
+// 还没连上时在后台反复扫描，模型一启动就自动连接；用户自己填了地址就不再打扰
+const SCAN_MS = 5000;
+let scanTimer = null;
+async function scan(manual) {{
+  const typed = () => {{ const v = $('local-endpoint').value.trim(); return v && v !== DEFAULTS.endpoint; }};
+  const busy = () => running || typed() || (!manual && (connected || detecting));
+  const again = () => {{ clearTimeout(scanTimer); if (!connected) scanTimer = setTimeout(scan, SCAN_MS); }};
+  if (busy() || (!manual && document.hidden)) return again();
+  if (manual) {{ connected = null; setDetecting(true, '正在检测...'); }}
+  try {{
+    const data = await api('/api/scan', {{ api_key: $('apikey-input').value.trim() || null }});
+    if (busy()) return again();
+    showService(data);
+    updateTodo();
+  }} catch {{ again(); }}
+  finally {{ if (manual) setDetecting(false); }}
+}}
+
+// 启动模型时网页常被挡在后面，切回来就马上查一次
+document.addEventListener('visibilitychange', () => {{ if (!document.hidden && scanTimer && !connected) scan(); }});
+
 async function init() {{
   setDetecting(true, '正在识别本机硬件与推理服务...');
   try {{
@@ -1514,18 +1558,8 @@ async function init() {{
     localHw = data.local_hw;
     renderLocalHw();
     $('hw-hint').textContent = '本机硬件已锁定';
-    if (data.local_endpoint) {{
-      $('local-endpoint').value = connected = data.local_endpoint;
-      setModels(data.local_models, data.guessed_engine, data.guessed_quant, data.detected_model_id);
-      applyGuesses(data);
-      $('conn-badge').textContent = '已自动连上本机服务';
-    }} else {{
-      $('conn-badge').textContent = '未检测到本机服务（请先启动服务或填端口后点重新检测）';
-      if (data.endpoint_error) {{
-        $('probe-err').textContent = data.endpoint_error;
-        $('probe-err').classList.remove('hidden');
-      }}
-    }}
+    savedNick = data.saved_nickname || '';
+    showService(data);
   }} catch (e) {{
     $('conn-badge').textContent = '初始化失败：' + e.message;
     if (!localHw) $('local-hw-main').textContent = '硬件识别失败，请刷新页面重试';
@@ -1534,7 +1568,10 @@ async function init() {{
   }}
 }}
 
-$('btn-local-probe').onclick = () => probe($('local-endpoint').value.trim());
+$('btn-local-probe').onclick = () => {{
+  const raw = $('local-endpoint').value.trim();
+  if (raw) probe(raw); else if (!detecting) scan(true);
+}};
 document.querySelectorAll('#mtp-chips .chip').forEach((b) => b.onclick = () => setMtp(b.dataset.val));
 
 function syncCtxFromChips() {{
@@ -1581,7 +1618,7 @@ $('model-select').onchange = async () => {{
 // 还缺哪些参数，直接列在开始按钮上方，点一下跳过去填
 function missingItems() {{
   if (!$('local-endpoint').value.trim() || !$('model-select').value)
-    return [{{ id: 'local-endpoint', must: true, text: '连接本机推理服务' }}];
+    return [{{ id: 'local-endpoint', must: true, text: '先启动模型，启动后会自动连接' }}];
   const items = [], engine = $('engine-select').value;
   if (MTP_ENGINES.includes(engine) && mtpVal === '')
     items.push({{ id: 'mtp-chips', must: true, text: '选择投机解码是否开启（对速度影响很大）' }});
@@ -1838,14 +1875,16 @@ function syncPublicMetaToPayload() {{
   else delete lastPayload.nickname;
   if (note) lastPayload.note = note;
   else delete lastPayload.note;
-  try {{
-    if (nick) localStorage.setItem('llm-speedtest:nickname', nick);
-    else localStorage.removeItem('llm-speedtest:nickname');
-  }} catch {{}}
   $('json-preview').textContent = JSON.stringify(lastPayload, null, 2);
 }}
 
 $('nickname-input').oninput = syncPublicMetaToPayload;
+// 每次启动端口都不同，浏览器存储带不到下一次，所以交给脚本存到本机
+let savedNick = '';
+$('nickname-input').onchange = () => {{
+  savedNick = $('nickname-input').value.trim().slice(0, 20);
+  api('/api/nickname', {{ nickname: savedNick }}).catch(() => {{}});
+}};
 $('note-input').oninput = syncPublicMetaToPayload;
 
 function fmtSrc(s) {{
@@ -2036,10 +2075,7 @@ function renderResult(p, targets = []) {{
     if (targets[i]) resultTargets.set(result, targets[i]);
   }});
   const r = p.results[0];
-  try {{
-    const savedNick = localStorage.getItem('llm-speedtest:nickname') || '';
-    if (savedNick && !$('nickname-input').value) $('nickname-input').value = savedNick;
-  }} catch {{}}
+  if (savedNick && !$('nickname-input').value && !$('anonymous-toggle').checked) $('nickname-input').value = savedNick;
   $('metadata').open = Boolean($('nickname-input').value || $('note-input').value);
   showDashboard(true);
   $('dial-label').textContent = '测速成绩';
@@ -2568,6 +2604,34 @@ def create_ui_server(
         want = opts.get("model")
         return [want] + [m for m in models if m != want] if want else models
 
+    def find_service(api_key: Optional[str]) -> Dict[str, Any]:
+        """The server given on the command line, or whatever a scan finds, with everything the form needs."""
+        ep: Optional[str] = None
+        ep_error = auth_ep = None
+        models: List[str] = []
+        try:
+            if opts.get("endpoint"):
+                ep, models = st_module.resolve_endpoint(opts["endpoint"], api_key=api_key, explicit_model=opts.get("model"))
+            else:
+                ep, models = st_module.discover_endpoint(api_key=api_key)
+                models = with_cli_model(models)
+        except st_module.AuthRequiredError as e:
+            ep_error, auth_ep = str(e), e.endpoint
+        except Exception as e:
+            ep_error = str(e) if opts.get("endpoint") else None
+        first_m = models[0] if models else ""
+        g_engine = st_module.infer_engine_auto(ep, first_m, api_key=api_key) if ep else None
+        return {
+            "local_endpoint": ep,
+            "endpoint_error": ep_error,
+            "auth_endpoint": auth_ep,
+            "local_models": models,
+            "guessed_engine": g_engine,
+            **_self_report_guess(st_module, ep or "", first_m, api_key),
+            "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=api_key, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
+            "detected_model_id": st_module.detect_server_model_id(ep or "", first_m, api_key=api_key) if first_m else None,
+        }
+
     def run_job(form: Dict[str, Any], signal: Any) -> None:
         cfg = {**opts, **form}   # 页面上明确给出的值（包括清空）优先，没给的用启动参数
         def log(msg: str) -> None:
@@ -2742,33 +2806,13 @@ def create_ui_server(
                 self.end_headers()
                 self.wfile.write(html_bytes)
             elif path == "/api/init":
-                local_hw = st_module.detect_hardware()
-                ep = None
-                ep_error = None
-                cli_key = opts.get("api_key")
-                models: List[str] = []
-                try:
-                    if opts.get("endpoint"):
-                        ep, models = st_module.resolve_endpoint(opts["endpoint"], api_key=cli_key, explicit_model=opts.get("model"))
-                    else:
-                        ep, models = st_module.discover_endpoint(api_key=cli_key)
-                        models = with_cli_model(models)
-                except Exception as e:
-                    ep_error = str(e) if opts.get("endpoint") else None
-                first_m = models[0] if models else ""
-                g_engine = st_module.infer_engine_auto(ep or "", first_m, api_key=cli_key) if ep else None
                 self._send_json(200, {
                     "auto_upload": auto_enabled(),
-                    "local_hw": local_hw,
-                    "local_endpoint": ep,
-                    "endpoint_error": ep_error,
-                    "local_models": models,
-                    "guessed_engine": g_engine,
-                    **_self_report_guess(st_module, ep or "", first_m, cli_key),
-                    "guessed_quant": st_module.detect_server_quant(ep or "", first_m, api_key=cli_key, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
-                    "detected_model_id": st_module.detect_server_model_id(ep or "", first_m, api_key=cli_key) if first_m else None,
+                    "local_hw": st_module.detect_hardware(),
+                    "saved_nickname": st_module.load_saved_nickname(),
                     "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
                     "quant_choices": st_module.quant_choices_by_engine(),
+                    **find_service(opts.get("api_key")),
                 })
             elif path == "/api/status":
                 with lock:
@@ -2793,7 +2837,12 @@ def create_ui_server(
                 return
             api_key = body.get("api_key") or opts.get("api_key")
 
-            if path == "/api/probe":
+            if path == "/api/scan":
+                self._send_json(200, find_service(api_key))
+            elif path == "/api/nickname":
+                st_module.save_nickname(str(body.get("nickname") or ""))
+                self._send_json(200, {"ok": True})
+            elif path == "/api/probe":
                 raw_ep = (body.get("endpoint") or "").strip()
                 try:
                     ep, models = st_module.resolve_endpoint(raw_ep, api_key=api_key)

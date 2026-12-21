@@ -38,7 +38,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.95"
+CLIENT_VERSION = "0.3.96"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -148,6 +148,35 @@ def save_lang(lang: str) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(lang + "\n")
+    except OSError:
+        pass
+
+
+def get_nickname_path() -> str:
+    """The last leaderboard name typed on this machine, shared by the terminal and the web UI."""
+    return os.path.join(os.path.dirname(get_client_id_path()), "nickname")
+
+
+def load_saved_nickname() -> Optional[str]:
+    try:
+        with open(get_nickname_path(), "r", encoding="utf-8") as f:
+            return clean_public_text(f.read(), 20)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def save_nickname(name: Optional[str]) -> None:
+    """Remember the name for next time; an empty name forgets it."""
+    path = get_nickname_path()
+    name = clean_public_text(name, 20)
+    try:
+        if not name:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(name + "\n")
     except OSError:
         pass
 
@@ -2706,6 +2735,9 @@ def _parse_linux_listening(ss_output: str) -> List[Tuple[int, str, int]]:
     return found
 
 
+_LISTEN_RANKS: Dict[int, int] = {}   # 上次扫描时每个端口的进程级别，见 _rank_listening_process
+
+
 def _discover_listening_endpoints(exclude_urls: Optional[set] = None, max_endpoints: int = 40) -> List[str]:
     """Best-effort discovery of local listening ports (process name only, fast native tools)."""
     os_name = normalize_os()
@@ -2722,6 +2754,9 @@ def _discover_listening_endpoints(exclude_urls: Optional[set] = None, max_endpoi
         entries = _parse_linux_listening(ss_out)
 
     entries.sort(key=lambda x: (x[0], x[2]))
+    _LISTEN_RANKS.clear()
+    for rank, _host, port in entries:
+        _LISTEN_RANKS.setdefault(port, rank)
     seen = set(exclude_urls or ())
     out: List[str] = []
     for _rank, host, port in entries:
@@ -2783,7 +2818,9 @@ def discover_endpoint(
                 if local_empty is None and _is_empty_models_payload(data):
                     local_empty = cand
             except urllib.error.HTTPError as e:
-                if e.code in (401, 403) and local_auth is None:
+                # macOS 的隔空播放接收器占着 5000 / 7000 端口，任何请求都回 403，不是要 Key 的推理服务
+                airplay = str((e.headers or {}).get("Server") or "").startswith("AirTunes")
+                if e.code in (401, 403) and local_auth is None and not airplay:
                     local_auth = (cand, e.code)
                 continue
             except Exception:
@@ -2842,7 +2879,12 @@ def discover_endpoint(
     if uniq_hits:
         return uniq_hits[0]
 
-    keyed = uniq_auth or LAST_DISCOVERY.get("unknown_auth") or []
+    # 编辑器等软件的内部端口也会回 401 / 403：不在常用端口上、进程名也看不出是推理服务的，只提一句，不当成要 Key 的模型服务
+    common_ports = {_port_of(e) for e in COMMON_ENDPOINTS}
+    unknown = LAST_DISCOVERY.get("unknown_auth") or []
+    doubtful = [e for e in unknown if _port_of(e) not in common_ports and _LISTEN_RANKS.get(_port_of(e) or 0, 0) >= 3]
+    doubtful_ports = _sep().join(str(_port_of(e)) for e in doubtful[:3])
+    keyed = uniq_auth or [e for e in unknown if e not in doubtful]
     if keyed:
         raise AuthRequiredError(keyed[0], 401)
     if empty_cand:
@@ -2857,7 +2899,9 @@ def discover_endpoint(
         "No running OpenAI-compatible server found on common local ports or among local inference processes.\n"
         "  · If you use a desktop app such as Strata / LM Studio, load a model and enable its local API server;\n"
         "  · If you use a custom port, type the port number below (e.g. 8080 or 17880).",
-    ))
+    ) + (T(f"\n  · 端口 {doubtful_ports} 需要 API Key，但看不出是不是模型服务；如果是，请输入端口号。",
+           f"\n  · Port {doubtful_ports} needs an API key but does not look like a model server; if it is one, type its number.")
+         if doubtful_ports else ""))
 
 
 def _health_identity(endpoint: str) -> Tuple[Optional[str], Optional[str]]:
@@ -5638,6 +5682,80 @@ def _ask(prompt_text: str, default: str = "") -> str:
     return ans if ans else default
 
 
+SCAN_INTERVAL_S = 5.0   # 等待模型启动时，每隔几秒重新扫描一次
+
+
+def _line_within(seconds: float) -> Optional[str]:
+    """One typed line, or None if nothing was entered in time. The caller has already printed the prompt."""
+    if platform.system().lower().startswith("win"):
+        import msvcrt  # type: ignore
+
+        deadline = time.monotonic() + seconds
+        while not msvcrt.kbhit():
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.1)
+    else:
+        import select
+
+        if not select.select([sys.stdin], [], [], seconds)[0]:
+            return None
+    try:
+        return input().strip()
+    except EOFError:
+        return "q"
+
+
+def wait_for_service(
+    args: argparse.Namespace, first_error: str,
+) -> Optional[Tuple[str, List[str], Optional[str]]]:
+    """No server yet: keep scanning until one is up, while still accepting a typed port. None = the user quit."""
+    prompt = T("请输入本机服务端口（如 8080，或完整本机地址；输入 q 退出）",
+               "Enter the local server port (e.g. 8080, or a full local address; q to quit)")
+    watching = sys.stdin.isatty()   # 输入来自管道时没法边等边读，只问端口
+    chooser = choose_service_interactive if not args.model else None
+    last_error = first_error
+
+    def show_prompt() -> None:
+        if watching:
+            print(f"{prompt}{T('：', ': ')}", end="", file=sys.stderr, flush=True)
+
+    print(f"\n! {first_error}", file=sys.stderr)
+    if watching:
+        print(_c(T("▸ 正在等待模型启动，检测到后会自动继续，不用重新运行。",
+                   "▸ Waiting for a model to start. The test continues automatically once one is found."), "36"), file=sys.stderr)
+    show_prompt()
+    try:
+        while True:
+            entered = _line_within(SCAN_INTERVAL_S) if watching else (_ask(prompt) or "q")
+            if entered and entered.lower() in ("q", "quit", "exit"):
+                break
+            try:
+                if entered:
+                    endpoint, models = resolve_endpoint(entered, api_key=args.api_key, explicit_model=args.model)
+                else:
+                    endpoint, models = discover_endpoint(api_key=args.api_key, chooser=chooser)
+                    flush_pending_input()   # 输到一半的端口号不能留给后面的提问
+                    print("", file=sys.stderr)
+                return endpoint, models, args.api_key
+            except AuthRequiredError as e_auth:
+                return _prompt_api_key_for_endpoint(e_auth.endpoint, explicit_model=args.model)
+            except (ValueError, RuntimeError) as e:
+                if entered:
+                    print(_c(f"✗ {e}", "1;31"), file=sys.stderr)
+                elif str(e) != last_error:   # 如服务已启动、但还没加载模型
+                    last_error = str(e)
+                    print(f"\n! {e}", file=sys.stderr)
+                elif entered is None:
+                    continue
+                show_prompt()
+    except KeyboardInterrupt:
+        print("", file=sys.stderr)
+    print(T("已退出测速。", "Benchmark cancelled."), file=sys.stderr)
+    print_estimate_hint(interactive=True)
+    return None
+
+
 # 识别不到量化时给用户选的常见量化见 ENGINES 表的 quants；终端编号列表和网页下拉共用。不在表里的仍可手动输入
 _QUANT_CHOICES = {e["id"]: e["quants"] for e in ENGINES if e.get("quants")}
 # 引擎未知，或没有把握它用哪些量化
@@ -7028,27 +7146,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(_c(f"\n✗ {e}", "1;31"), file=sys.stderr)
                 print_estimate_hint(interactive=False)
                 return 1
-            print(f"\n! {e}", file=sys.stderr)
-            while True:
-                entered = _ask(T("请输入本机服务端口（如 8080，或完整本机地址；输入 q 退出）",
-                                 "Enter the local server port (e.g. 8080, or a full local address; q to quit)"))
-                if not entered or entered.lower() in ("q", "quit", "exit"):
-                    print(T("已退出测速。", "Benchmark cancelled."), file=sys.stderr)
-                    print_estimate_hint(interactive=True)
-                    return 1
-                try:
-                    endpoint, models = resolve_endpoint(entered, api_key=args.api_key, explicit_model=args.model)
-                    break
-                except AuthRequiredError as e_auth:
-                    res = _prompt_api_key_for_endpoint(e_auth.endpoint, explicit_model=args.model)
-                    if not res:
-                        return 1
-                    endpoint, models, args.api_key = res
-                    break
-                except ValueError as e_local:
-                    print(_c(f"✗ {e_local}", "1;31"), file=sys.stderr)
-                except RuntimeError as e2:
-                    print(_c(f"✗ {e2}", "1;31"), file=sys.stderr)
+            found = wait_for_service(args, str(e))
+            if not found:
+                return 1
+            endpoint, models, args.api_key = found
 
     if not is_local_endpoint(endpoint):
         print(_c(f"\n✗ {local_only_err()}", "1;31"), file=sys.stderr)
@@ -7222,8 +7323,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     # In interactive mode (not dry-run / not --yes), allow optional nickname & tuning note before final JSON review
     if interactive and not args.dry_run and not args.yes and not nickname and not note:
         flush_pending_input()
-        in_nick = clean_public_text(_ask(T("天梯图公开署名（选填，≤20字，直接回车保持匿名）",
-                                           "Public name on the leaderboard (optional, ≤20 chars, Enter = anonymous)")), 20)
+        saved_nick = None if args.anonymous else load_saved_nickname()
+        if saved_nick:
+            typed = _ask(T(f"天梯图公开署名（直接回车沿用「{saved_nick}」，输入新名字更换，输入 - 改为匿名）",
+                           f"Public name on the leaderboard (Enter = keep \"{saved_nick}\", or type a new one, - = anonymous)"))
+            in_nick = saved_nick if not typed else None if typed == "-" else clean_public_text(typed, 20)
+        else:
+            in_nick = clean_public_text(_ask(T("天梯图公开署名（选填，≤20字，直接回车保持匿名）",
+                                               "Public name on the leaderboard (optional, ≤20 chars, Enter = anonymous)")), 20)
+        if in_nick != saved_nick and not args.anonymous:
+            save_nickname(in_nick)
         if in_nick:
             payload["nickname"] = in_nick
         in_note = clean_public_text(_ask(T("一句话调优备注（选填，≤120字，方便同卡抄作业，直接回车跳过）",
