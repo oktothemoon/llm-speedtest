@@ -17,7 +17,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.86"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.87"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -57,6 +57,33 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("<b>快速测速</b>1k 和一轮代码题", "<b>Quick</b>1k and one code run"),
     ("<b>完整测速</b>加测 64k、256k · 约 3 倍耗时", "<b>Full</b>Adds 64k and 256k · ~3× time"),
     ("<b>专业测速</b>多轮采样 · 显示波动率", "<b>Pro</b>Multiple runs with variability"),
+    ("'生成中' : '读题中'", "'Generating' : 'Reading'"),
+    ("r.workload === 'code' ? '代码' :", "r.workload === 'code' ? 'Code' :"),
+    ("' · 生成速度'", "' · Generation'"),
+    (">读题速度<", ">Prompt processing<"),
+    ('<div class="k">首字延迟</div>', '<div class="k">Time to first token</div>'),
+    ("'读题速度'+'  /  tok/s'", "'Prompt processing'+'  /  tok/s'"),
+    ("'首字延迟'+'  /  ms'", "'First token'+'  /  ms'"),
+    ("横版", "Landscape"),
+    ("竖版", "Portrait"),
+    ("海报比例", "Aspect ratio"),
+    ("无法复制，请右键复制图片或下载。", "Right-click the image to copy it, or download it."),
+    ("复制图片", "Copy image"),
+    ("图片已复制，可直接粘贴到聊天窗口。", "Image copied. Paste it into a chat."),
+    ("分享成绩", "Share results"),
+    ("成绩海报", "Result poster"),
+    ("海报档位", "Poster workload"),
+    ("分享失败，请保存图片后分享。", "Sharing failed. Save the PNG to share it."),
+    ("保存图片", "Save PNG"),
+    ("系统分享", "Share"),
+    ("关闭预览", "Close preview"),
+    ("仅在浏览器生成，请检查图片后再分享。", "Created locally. Review the image before sharing."),
+    ("生成图片失败，请重试。", "Image generation failed. Try again."),
+    ("本地实测", "LOCAL TEST"),
+    ("正在预热模型", "Warming up"),
+    ("实时估算", "Live estimate"),
+    ("本档成绩", "Result"),
+    ("测速中断", "Test interrupted"),
     ("测速配置", "Test settings"),
     ("运行日志", "Run log"),
     ("查看上传内容", "Review upload"),
@@ -513,7 +540,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .lang-switch {{ align-self: flex-start; background: #102934; border: 1px solid #ffffff40; padding: 5px 12px; border-radius: 20px; text-decoration: none; opacity: 1; }}
   .wrap > details:first-of-type {{ margin: 2px 0; }}
   .wrap > details:first-of-type summary {{ color: #536773; font-weight: 400; font-size: 12px; }}
-  #settings[open]:has(~ section #result-box.hidden) > summary {{ display: none; }}
+  #settings[open]:has(~ section #logs.hidden) > summary {{ display: none; }}
   .setup {{ display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }}
   .setup .card {{ min-width: 0; }}
   .setup .card-title {{ margin-bottom: 16px; }}
@@ -549,6 +576,81 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     .wave {{ opacity: .25; }}
     h1 {{ font-size: 23px; }}
     .lang-switch {{ white-space: nowrap; }}
+  }}
+  #dashboard.active {{ display:grid; grid-template-columns: 1fr 1.05fr; gap:clamp(20px,3vw,36px); align-items:center; }}
+  #controls {{ min-width:0; }}
+  #dial {{ background:radial-gradient(ellipse at bottom,#105155,#101e2b 85%); border-radius:16px; text-align:center; padding:18px 0; color:#fff; }}
+  #dial svg {{ display:block; width:100%; max-width:395px; margin:auto; overflow:visible; }}
+  #dial-phase {{ color:#87f6d8; font-size:16px; font-weight:600; }}
+  #needle {{ transform-origin:200px 178px; filter:drop-shadow(0 1px 4px #55e9da66); }}
+  #arc {{ filter:drop-shadow(0 0 6px #35e7ce88); }}
+  #speed {{ font:750 clamp(40px,5vw,58px)/1.1 -apple-system, sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.045em; }}
+  #units {{ font-size:14px; color:#c1dce3; margin-top:4px; }}
+  #dial-label {{ color:#117669; font-size:14px; font-weight:650; }}
+  #dial-label::before {{ content:''; display:inline-block; width:8px; height:8px; border-radius:50%; background:#17b992; margin:0 10px 2px 4px; box-shadow:0 0 0 4px #d9f7ef; }}
+  #tested-model {{ display:block; margin-top:8px; overflow-wrap:anywhere; font-size:clamp(24px,2.6vw,34px); font-weight:750; line-height:1.18; letter-spacing:-.035em; }}
+  #controls .score-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); margin:22px 0; gap:12px; }}
+  #controls .metric {{ padding:16px; background:#eef4f8; border-radius:13px; }}
+  #controls .metric:first-child {{ background:#eaf8f4; }}
+  #controls .metric .v {{ font:750 clamp(26px,3.1vw,38px)/1.2 -apple-system,sans-serif; font-variant-numeric:tabular-nums; letter-spacing:-.035em; color:#183c55; }}
+  #controls .metric:first-child .v {{ color:#066b60; }}
+  #controls .metric .k {{ font-size:14px; font-weight:550; color:#435d6a; margin:0 0 6px; }}
+  #controls .metric small {{ display:block; font-size:12px; color:#526d78; margin-top:4px; }}
+  #controls .metric .v span {{ font-size:15px; letter-spacing:0; font-weight:600; }}
+  #controls .progress-box {{ margin:22px 0; gap:14px; }}
+  #controls .p-row {{ font-size:14px; grid-template-columns:auto 1fr auto; }}
+  #dashboard.active #btn-run:not(:disabled)::before {{ content:'↻  '; font-size:18px; }}
+  .tier-table td {{ padding:10px; font-size:14px; }}
+  .tier-table td:nth-child(n+2):nth-child(-n+4) {{ font-size:16px; font-weight:650; }}
+  .tier-table th {{ font-size:13px; }}
+  #scan {{ opacity:0; }}
+  @media(prefers-reduced-motion:no-preference) {{
+    #dial.scanning #scan {{ animation:scan 1.7s ease-in-out infinite; }}
+    #dial.live #dial-phase {{ animation:breathe 1.6s ease-in-out infinite alternate; }}
+    #score-grid .metric {{ animation:arrive .42s ease-out both; }}
+    #score-grid .metric + .metric {{ animation-delay:.09s; }}
+    #dial.finished #speed {{ animation:flash .85s ease-out; }}
+    #dashboard.active #btn-run {{ transition:transform .18s,box-shadow .18s; }}
+    #dashboard.active #btn-run:not(:disabled):hover {{ transform:translateY(-2px); box-shadow:0 6px 14px #09625633; }}
+  }}
+  @keyframes scan {{ 0% {{stroke-dashoffset:15;opacity:0}} 40%,60% {{opacity:1}} 100% {{stroke-dashoffset:-100;opacity:0}} }}
+  @keyframes breathe {{ to {{ text-shadow:0 0 14px #50ffcf; }} }}
+  @keyframes arrive {{ from {{ opacity:0;transform:translateY(10px); }} }}
+  @keyframes flash {{ 40% {{ text-shadow:0 0 24px #64ffd8; }} }}
+  @media(max-width:760px) {{
+    #dashboard.active {{ grid-template-columns:minmax(0,1fr); gap:14px; }}
+    #dashboard.active #controls {{ display:contents; }}
+    #dial-title {{ grid-row:1; }}
+    #tested-model {{ font-size:23px; margin-top:4px; }}
+    #dial svg {{ max-width:310px; }}
+    #dial {{ padding:12px 0; }}
+    #controls .score-grid,#controls .progress-box {{ margin:0; gap:8px; }}
+    #controls .metric {{ padding:12px; }}
+    #controls .metric .v {{ font-size:clamp(21px,6vw,28px); }}
+    #controls .metric .v span {{ font-size:12px; }}
+  }}
+  .run-actions {{ display:flex; gap:10px; }}
+  .run-actions .btn {{ flex:1; width:auto; min-width:0; }}
+  #poster-open {{ background:#e0f7f0; color:#085d54; font-size:16px; font-weight:650; }}
+  #poster-open:hover {{ background:#c7f3e6; }}
+  #poster-dialog {{ width:min(94vw,490px); border:0; border-radius:20px; padding:18px; color:var(--text); }}
+  #poster-dialog::backdrop {{ background:#061421b8; backdrop-filter:blur(6px); }}
+  #poster-dialog .card-title {{ margin-bottom:8px; }}
+  #poster-dialog select {{ width:auto; max-width:40%; }}
+  #poster-dialog img {{ display:block; margin:10px auto; width:min(100%,46vh); aspect-ratio:3 / 4; background:#0d2332; border-radius:12px; }}
+  #poster-dialog .sub {{ margin:8px 0; text-align:center; }}
+  #poster-save {{ text-decoration:none; text-align:center; }}
+  #poster-close {{ font-size:19px; padding:3px 10px; }}
+  #poster-dialog.wide {{ width:min(94vw,960px,126vh); }}
+  #poster-dialog.wide img {{ width:100%; aspect-ratio:16 / 9; }}
+  #poster-dialog .actions {{ justify-content:center; }}
+  #poster-dialog .actions .btn {{ flex:0 1 auto; padding:11px 24px; }}
+  #poster-title {{ margin-right:auto; }}
+  @media(max-width:560px) {{
+    #poster-dialog .actions .btn {{ padding:10px 12px; }}
+    #poster-title {{ flex-basis:75%; }}
+    #poster-close {{ order:1; }}
+    #poster-dialog select {{ order:2; max-width:49%; }}
   }}
 </style>
 </head>
@@ -740,17 +842,49 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   </details>
   <!-- Step 3: Run & Upload -->
   <section class="card">
-    <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
-    <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
+    <div id="dashboard">
+      <div id="dial" class="hidden">
+        <div id="dial-phase"></div>
+        <svg viewBox="0 0 400 197" aria-hidden="true">
+          <defs>
+            <linearGradient id="sweep"><stop stop-color="#39baff"/><stop offset="1" stop-color="#66ffce"/></linearGradient>
+            <linearGradient id="steel" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".5" stop-color="#a7fbed"/><stop offset="1" stop-color="#40828e"/></linearGradient>
+            <radialGradient id="hub"><stop stop-color="#315868"/><stop offset="1" stop-color="#0a1723"/></radialGradient>
+          </defs>
+          <g fill="none" stroke-width="10" stroke-linecap="round">
+            <path d="M40 178 A160 160 0 0 1 360 178" stroke="#304654"/>
+            <path id="scan" d="M40 178 A160 160 0 0 1 360 178" stroke="#86ffe7" pathLength="100" stroke-dasharray="15 120"/>
+            <path id="arc" d="M40 178 A160 160 0 0 1 360 178" stroke="url(#sweep)" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+          </g>
+          <g id="ticks" fill="#c3d9e1" font-size="12" text-anchor="middle"></g>
+          <g id="needle">
+            <circle cx="40" cy="178" r="5" fill="#fff" stroke="#6bf8d4" stroke-width="2"/>
+            <path d="M46 178 L201 171 L218 178 L201 185 Z" fill="url(#steel)"/>
+            <path d="M46 178 L201 178 L201 185 Z" fill="#26cbb1"/>
+            <path d="M46 178 L85 176.2 L85 179.8 Z" fill="#fff"/>
+          </g>
+          <circle cx="200" cy="178" r="13" fill="url(#hub)" stroke="url(#steel)" stroke-width="3"/>
+          <circle cx="200" cy="178" r="4" fill="#80ffdf"/>
+        </svg>
+        <div id="speed">—</div><div id="units"></div>
+      </div>
+      <div id="controls">
+        <div id="dial-title" class="hidden"><span id="dial-label"></span><span id="tested-model"></span></div>
+        <div class="score-grid hidden" id="score-grid"></div>
+        <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
+        <div class="run-actions">
+          <button id="btn-run" class="btn btn-primary btn-lg is-busy" type="button" disabled aria-busy="true"><span class="spinner" aria-hidden="true"></span>正在识别本机硬件与推理服务...</button>
+          <button id="poster-open" class="btn hidden" type="button" aria-haspopup="dialog">分享成绩</button>
+        </div>
+      </div>
+    </div>
     <details id="logs" class="hidden">
       <summary>运行日志</summary>
       <div id="run-log" class="log"></div>
     </details>
 
     <div id="result-box" class="hidden" style="margin-top:14px;">
-      <div class="card-title"><span>测速成绩</span><span class="sub" id="tested-model"></span></div>
       <div id="failed-note" class="banner banner-warn hidden" role="status"></div>
-      <div class="score-grid" id="score-grid"></div>
       <div id="tier-table-wrap" class="hidden"></div>
       <details id="metadata">
         <summary>署名与调优备注（选填）</summary>
@@ -785,6 +919,24 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   </section>
 </div>
 
+<dialog id="poster-dialog" aria-labelledby="poster-title">
+  <div class="card-title">
+    <strong id="poster-title">成绩海报</strong>
+    <select id="poster-format" aria-label="海报比例">
+      <option value="wide">横版 16:9</option>
+      <option value="tall">竖版 3:4</option>
+    </select>
+    <select id="poster-tier" aria-label="海报档位"></select>
+    <button type="button" id="poster-close" class="btn btn-ghost" aria-label="关闭预览">×</button>
+  </div>
+  <img id="poster-image" alt="成绩海报">
+  <div id="poster-note" class="sub" role="status"></div>
+  <div class="actions">
+    <button type="button" class="btn btn-primary hidden" id="poster-copy">复制图片</button>
+    <a class="btn btn-ghost" id="poster-save" download="llm-speedtest.png">保存图片</a>
+    <button type="button" class="btn btn-ghost hidden" id="poster-share">系统分享</button>
+  </div>
+</dialog>
 <script>
 const TOKEN = {json.dumps(token)};
 const $ = (id) => document.getElementById(id);
@@ -799,6 +951,55 @@ let lastPayload = null;
 let pollTimer = null;
 let runTicker = null;
 
+let frame, shownSpeed = 0, shownFraction = 0;
+function moveNeedle(speed, fraction, final) {{
+  cancelAnimationFrame(frame);
+  const initial = shownSpeed, angle = shownFraction, start = performance.now();
+  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches || speed === null ? 0 : final ? 620 : 360;
+  function paint(now) {{
+    const t = duration ? Math.min(1, Math.max(0, (now-start)/duration)) : 1;
+    const eased = 1 - (1-t)**3;
+    shownFraction = angle + (fraction-angle)*eased;
+    shownSpeed = initial + (speed-initial)*eased;
+    $('needle').style.transform = 'rotate(' + shownFraction * 180 + 'deg)';
+    $('arc').style.strokeDashoffset = 100 * (1-shownFraction);
+    $('speed').textContent = t === 1 ? (speed ?? '—') : shownSpeed.toFixed(1);
+    if (t < 1) frame = requestAnimationFrame(paint);
+  }}
+  paint(start);
+}}
+let scale = 0, waiting = true;
+function drawDial(value, phase, final = false) {{
+  const speed = Number.isFinite(value) ? Math.max(0, value) : null;
+  // Use 10, 20, 50, 100… and only expand the scale during a run.
+  const base = 10 ** Math.floor(Math.log10(Math.max(10, speed)));
+  const limit = [1, 2, 5, 10].map(n => base * n).find(n => n >= speed);
+  if (!scale || limit > scale || (waiting && speed !== null) || final) {{
+    scale = speed === null ? 100 : limit;
+    let ticks = '';
+    for (let i = 0; i <= 50; i++) {{
+      const major = i % 10 === 0;
+      const a = Math.PI * i / 50;
+      ticks += `<path transform="rotate(${{i*3.6}} 200 178)" stroke="#93b4be" d="M54 178 h${{major ? 11 : 5}}"/>`;
+      if (major) ticks += `<text x="${{200-180*Math.cos(a)}}" y="${{182-180*Math.sin(a)}}">${{scale*i/50}}</text>`;
+    }}
+    $('ticks').innerHTML = ticks;
+  }}
+  waiting = speed === null;
+  $('dial').classList.toggle('scanning', running && waiting);
+  $('dial').classList.toggle('live', running);
+  $('dial').classList.toggle('finished', final);
+  moveNeedle(speed, speed / scale, final);
+  $('units').textContent = (speed === null ? '' : final ? '本档成绩 · ' : '实时估算 · ') + 'tok/s';
+  $('dial-phase').textContent = phase;
+}}
+function showDashboard(on) {{
+  $('dashboard').classList.toggle('active', on);
+  for (const id of ['dial','dial-title']) $(id).classList.toggle('hidden', !on);
+  $('poster-open').classList.add('hidden');
+  $('score-grid').classList.add('hidden');
+  $('progress-box').classList.add('hidden');
+}}
 function startRunTicker() {{
   const btn = $('btn-run');
   const t0 = Date.now();
@@ -846,6 +1047,7 @@ function setDetecting(on, label) {{
 
 function setRunning(on) {{
   running = on;
+  $('settings').inert = on;
   $('btn-local-probe').disabled = on || detecting;
 }}
 
@@ -1168,16 +1370,25 @@ $('btn-run').onclick = async () => {{
   $('upload-msg').classList.add('hidden');
   $('run-log').textContent = '正在预热并执行测速，请稍候，进度会实时显示在这里...';
   $('celeb-box').classList.add('hidden');
-  $('tested-model').textContent = model;
+  $('tested-model').textContent = fileName(model);
   $('logs').classList.remove('hidden');
-  $('logs').open = true;
+  $('logs').open = false;
+  $('settings').open = false;
+  lastPayload = null;
+  showDashboard(true);
+  $('dial-label').textContent = '实时估算';
+  scale = 0;
+  drawDial(null, '正在预热模型');
+  $('dashboard').scrollIntoView({{block:'center'}});
 
   try {{
     await api('/api/start', body);
     clearInterval(pollTimer);
-    pollTimer = setInterval(pollStatus, 700);
+    pollTimer = setInterval(pollStatus, 400);
   }} catch (e) {{
     $('logs').open = true;
+    showDashboard(false);
+    $('settings').open = true;
     $('run-log').textContent = '启动失败：' + e.message;
     setRunning(false);
     $('btn-run').disabled = false;
@@ -1190,6 +1401,10 @@ function renderProgress(p, running) {{
   const box = $('progress-box');
   if (!p || !p.plan || !p.plan.length) {{ box.classList.add('hidden'); return; }}
   const cur = p.current ?? -1;
+  if (running && cur >= 0) {{
+    const generating = p.phase === 'generate';
+    drawDial(generating ? p.live_tps : null, p.plan[cur] + ' · ' + (generating ? '生成中' : '读题中'));
+  }}
   box.replaceChildren(...p.plan.map((label, i) => {{
     const done = p.done.includes(i), failed = p.failed.includes(i);
     const active = running && !done && !failed && i === cur;
@@ -1217,9 +1432,10 @@ function renderProgress(p, running) {{
   box.classList.remove('hidden');
 }}
 
-let answering = false;
+let answering = false, polling = false;
 async function pollStatus() {{
-  if (answering) return;
+  if (answering || polling || !running) return;
+  polling = true;
   try {{
     const st = await api('/api/status');
     if (st.ask && !answering) {{
@@ -1248,11 +1464,12 @@ async function pollStatus() {{
       setRunning(false);
       $('btn-run').disabled = false;
       stopRunTicker('重新测速');
+      drawDial(null, '测速中断');
       $('logs').open = true;
       $('run-log').textContent = (st.logs || []).join('\\n') + '\\n错误：' + st.error;
       log.scrollTop = log.scrollHeight;
     }}
-  }} catch {{}}
+  }} catch {{}} finally {{ polling = false; }}
 }}
 
 function syncPublicMetaToPayload() {{
@@ -1286,6 +1503,168 @@ function fmtSrc(s) {{
   return s === 'timings' ? '服务端精确计时' : '客户端流式计时';
 }}
 
+// 有的服务用模型文件的完整路径当模型名，只显示最后一段，避免截图带出用户名
+function fileName(name) {{
+  return String(name).split(/[\\\\/]/).filter(Boolean).pop() || String(name);
+}}
+
+function tierName(r) {{
+  return r.workload === 'code' ? '代码' : fmtCtx(r.ctx_prompt);
+}}
+
+// Draw only public display fields, never a screenshot of the page or the payload.
+function drawPoster(payload, r) {{
+  const canvas = document.createElement('canvas');
+  const wide = $('poster-format').value === 'wide';
+  canvas.width = wide ? 1600 : 1080;
+  canvas.height = wide ? 900 : 1440;
+  const c = canvas.getContext('2d');
+  const mint = '#76ffda', white = '#f6fcff', soft = '#acc9d5';
+  const bg = c.createRadialGradient(530,880,30,530,880,930);
+  bg.addColorStop(0,'#104a50');
+  bg.addColorStop(1,'#081425');
+  c.fillStyle = bg;
+  c.fillRect(0,0,canvas.width,canvas.height);
+  function text(value,x,y,size,color=white,weight=600,align='center',max=920) {{
+    let str = String(value);
+    c.fillStyle = color;
+    c.textAlign = align;
+    c.font = weight+' '+size+'px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    if (c.measureText(str).width > max*1.35) {{
+      const chars = Array.from(str).slice(0,100);
+      while (chars.length && c.measureText(chars.join('')+'…').width > max*1.35) chars.pop();
+      str = chars.join('')+'…';
+    }}
+    c.fillText(str,x,y,max);
+  }}
+  function line(x,y,x2,y2,color,width=2) {{
+    c.beginPath(); c.moveTo(x,y); c.lineTo(x2,y2);
+    c.strokeStyle=color; c.lineWidth=width; c.stroke();
+  }}
+  const hw = payload.hardware || {{}}, mdl = payload.model || {{}};
+  const known = lbModels.find(([id]) => id === mdl.model_id);
+  const name = known ? known[1] : fileName(mdl.model_raw || $('tested-model').textContent);
+  text('///  LLM SPEEDTEST',72,94,34,mint,800,'left');
+  text('本地实测',canvas.width-72,94,30,soft,600,'right');
+  line(72,138,canvas.width-72,138,'#30505e');
+  if (!wide) text(name,540,242,72,white,750);
+  const device = [hw.hw_raw,hw.gpu_count>1 ? '× '+hw.gpu_count : '',hw.ram_gb ? hw.ram_gb+' GB' : '',mdl.quant].filter(Boolean);
+  if (wide) {{
+    text(name,848,286,56,white,750,'left',680);
+    text(device.join(' · '),848,353,29,soft,500,'left',680);
+  }} else text(device.join(' · '),540,306,32,soft,500);
+  const speed = r.tg_tps;
+  const base = 10 ** Math.floor(Math.log10(Math.max(10,speed)));
+  const scale = [1,2,5,10].map(n=>base*n).find(n=>n>=speed);
+  const angle = Math.PI*(1+speed/scale);
+  c.save();
+  if (wide) {{ c.translate(427,555); c.scale(.83,.83); }}
+  else c.translate(540,824);
+  const gradient = c.createLinearGradient(-400,0,400,0);
+  gradient.addColorStop(0,'#3ebaff'); gradient.addColorStop(1,mint);
+  function arc(end,color) {{
+    c.beginPath(); c.arc(0,0,397,Math.PI,end);
+    c.lineWidth=22; c.lineCap='round'; c.strokeStyle=color; c.stroke();
+  }}
+  arc(2*Math.PI,'#264556');
+  c.shadowBlur=30; c.shadowColor='#40ebcf99';
+  arc(angle,gradient);
+  c.shadowBlur=0;
+  for(let i=0;i<=50;i++) {{
+    const a=Math.PI*(1+i/50), x=Math.cos(a), y=Math.sin(a);
+    const major=i%10===0, d=major?334:350;
+    line(363*x,363*y,d*x,d*y,major?white:soft,major?5:2);
+    if(major) text(scale*i/50,442*x,442*y+10,28,soft);
+  }}
+  c.rotate(angle);
+  c.beginPath(); c.moveTo(385,0); c.lineTo(-12,-16); c.lineTo(-12,16); c.closePath();
+  c.fillStyle=mint; c.fill();
+  line(0,0,372,0,white,4);
+  c.beginPath(); c.arc(0,0,28,0,2*Math.PI); c.fillStyle='#10283b'; c.fill();
+  c.strokeStyle=mint; c.lineWidth=7; c.stroke();
+  c.restore();
+  if (wide) {{
+    text(speed,427,702,122,white,800,'center',690);
+    text(tierName(r)+' · 生成速度'+'  /  tok/s',427,767,32,mint);
+    line(848,437,1528,437,'#436370');
+    line(848,660,1528,660,'#436370');
+    text(r.pp_tps || '—',848,552,65,white,750,'left',308);
+    text(r.ttft_ms || '—',1210,552,65,white,750,'left',308);
+    text('读题速度'+'  /  tok/s',848,610,26,soft,500,'left',320);
+    text('首字延迟'+'  /  ms',1210,610,26,soft,500,'left',320);
+    text('itbanana.com/llm-speed',848,765,30,mint,600,'left');
+    return canvas;
+  }}
+  text(speed,540,1000,143,white,800);
+  text(tierName(r)+' · 生成速度'+'  /  tok/s',540,1064,35,mint);
+  line(72,1115,1008,1115,'#42616b');
+  line(540,1160,540,1275,'#42616b');
+  text(r.pp_tps || '—',300,1218,64,white,700,'center',420);
+  text(r.ttft_ms || '—',780,1218,64,white,700,'center',420);
+  text('读题速度'+'  /  tok/s',300,1273,29,soft);
+  text('首字延迟'+'  /  ms',780,1273,29,soft);
+  text('itbanana.com/llm-speed',540,1380,32,mint,600);
+  return canvas;
+}}
+
+let posterCanvas, posterFile, posterVersion = 0;
+function clearPoster() {{
+  posterVersion++;
+  posterFile = posterCanvas = null;
+  $('poster-copy').classList.add('hidden');
+  $('poster-image').removeAttribute('src');
+  $('poster-save').removeAttribute('href');
+  $('poster-save').classList.add('hidden');
+  $('poster-share').classList.add('hidden');
+}}
+function previewPoster() {{
+  clearPoster();
+  const version = posterVersion;
+  $('poster-dialog').classList.toggle('wide', $('poster-format').value === 'wide');
+  const index = $('poster-tier').selectedIndex;
+  $('poster-note').textContent = '仅在浏览器生成，请检查图片后再分享。';
+  try {{
+    const canvas = drawPoster(lastPayload,lastPayload.results[index]);
+    posterCanvas = canvas;
+    $('poster-copy').classList.toggle('hidden', !(navigator.clipboard?.write && window.ClipboardItem));
+    $('poster-image').src = $('poster-save').href = canvas.toDataURL('image/png');
+    $('poster-save').download = 'llm-speedtest-'+(index+1)+'-'+canvas.width+'x'+canvas.height+'.png';
+    $('poster-save').classList.remove('hidden');
+    if (navigator.share && navigator.canShare && window.File) {{
+      canvas.toBlob(blob => {{
+        if (version !== posterVersion || !blob) return;
+        posterFile = new File([blob],$('poster-save').download,{{type:'image/png'}});
+        $('poster-share').classList.toggle('hidden',!navigator.canShare({{files:[posterFile]}}));
+      }},'image/png');
+    }}
+  }} catch {{
+    $('poster-note').textContent = '生成图片失败，请重试。';
+  }}
+}}
+$('poster-open').onclick = () => {{
+  if (!lastPayload || running) return;
+  $('poster-tier').replaceChildren(...lastPayload.results.map((r,i)=>new Option(tierName(r),i)));
+  $('poster-dialog').showModal();
+  previewPoster();
+}};
+$('poster-format').onchange = $('poster-tier').onchange = previewPoster;
+$('poster-copy').onclick = async () => {{
+  const version = posterVersion;
+  try {{
+    const png = new Promise((resolve,reject) => posterCanvas.toBlob(b => b ? resolve(b) : reject(), 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({{'image/png':png}})]);
+    if (version === posterVersion) $('poster-note').textContent = '图片已复制，可直接粘贴到聊天窗口。';
+  }} catch {{
+    if (version === posterVersion) $('poster-note').textContent = '无法复制，请右键复制图片或下载。';
+  }}
+}};
+$('poster-close').onclick = () => $('poster-dialog').close();
+$('poster-dialog').onclose = clearPoster;
+$('poster-share').onclick = async () => {{
+  try {{ await navigator.share({{files:[posterFile]}}); }}
+  catch(e) {{ if(e.name !== 'AbortError') $('poster-note').textContent = '分享失败，请保存图片后分享。'; }}
+}};
+
 // 测完后进度条会收起，未通过的档位要在成绩上方单独说明
 function renderFailed(p) {{
   const failed = p ? p.failed.map(i => p.plan[i]) : [];
@@ -1300,10 +1679,15 @@ function renderResult(p) {{
     if (savedNick && !$('nickname-input').value) $('nickname-input').value = savedNick;
   }} catch {{}}
   $('metadata').open = Boolean($('nickname-input').value || $('note-input').value);
+  showDashboard(true);
+  $('dial-label').textContent = '测速成绩';
+  $('poster-open').classList.remove('hidden');
+  const tier = tierName(r);
+  drawDial(r.tg_tps, tier + ' · 生成速度', true);
+  $('score-grid').classList.remove('hidden');
   $('score-grid').innerHTML = `
-    <div class="metric"><div class="v">${{r.tg_tps}}</div><div class="k">生成速度 (${{fmtCtx(r.ctx_prompt)}} · tok/s)</div></div>
-    <div class="metric"><div class="v">${{r.pp_tps || '-'}}</div><div class="k">读题速度 (${{fmtCtx(r.ctx_prompt)}} · tok/s)</div></div>
-    <div class="metric"><div class="v">${{r.ttft_ms || '-'}} ms</div><div class="k">首字延迟 (${{fmtSrc(r.source)}})</div></div>
+    <div class="metric"><div class="k">读题速度</div><div class="v">${{r.pp_tps || '—'}} <span>tok/s</span></div><small>${{tier}}</small></div>
+    <div class="metric"><div class="k">首字延迟</div><div class="v">${{r.ttft_ms || '—'}} <span>ms</span></div><small>${{fmtSrc(r.source)}}</small></div>
   `;
   const pro = p.results.some((x) => x.mode === 'pro');
   if (p.results.length > 1 || pro) {{
@@ -1348,6 +1732,7 @@ $('btn-copy').onclick = () => {{
 $('btn-upload').onclick = async () => {{
   if (!lastPayload) return;
   $('btn-upload').disabled = true;
+  $('btn-run').disabled = true;
   $('btn-upload').textContent = '上传中...';
   $('upload-msg').classList.add('hidden');
   $('celeb-box').classList.add('hidden');
@@ -1532,7 +1917,7 @@ $('btn-upload').onclick = async () => {{
     $('upload-msg').classList.remove('hidden');
     $('btn-upload').disabled = false;
     $('btn-upload').textContent = '重试上传';
-  }}
+  }} finally {{ $('btn-run').disabled = detecting || running; }}
 }};
 
 function launchConfetti() {{

@@ -37,7 +37,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.86"
+CLIENT_VERSION = "0.3.87"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -476,11 +476,13 @@ def new_progress(plan: Optional[List[str]] = None) -> Dict[str, Any]:
 
     Plan labels are for display only. Current and completed items use zero-based row IDs."""
     return {"plan": list(plan or []), "done": [], "failed": [], "current": 0 if plan else None,
-            "label": None, "phase": None, "run": 0, "runs": 0, "frac": 0.0}
+            "label": None, "phase": None, "run": 0, "runs": 0, "frac": 0.0, "live_tps": None,
+            # 实测 token 数 ÷ 流式估算数，文字题和代码题分开记；用来校准下一轮的实时速度
+            "token_scale": {"prose": 1.0, "code": 1.0}}
 
 
 def start_progress_item(state: Dict[str, Any], row: int, runs: int) -> None:
-    state.update(current=row, label=state["plan"][row], phase="read", run=1, runs=runs, frac=0.0)
+    state.update(current=row, label=state["plan"][row], phase="read", live_tps=None, run=1, runs=runs, frac=0.0)
 
 
 def progress_item(state: Dict[str, Any]) -> str:
@@ -4857,9 +4859,21 @@ def benchmark_context(
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000:05d}"
         prompt = build_code_prompt(nonce) if is_code else build_prompt(ctx_prompt, nonce, chars_per_token=cpt)
         slow_hint = T("（长上下文读题较慢，请耐心等待）", " (long contexts take a while to read, please wait)") if ctx_prompt >= 16384 else ""
-        state.update(label=ctx_lbl, phase="read", run=i + 1, runs=tier_runs, frac=i / tier_runs)
+        state.update(label=ctx_lbl, phase="read", live_tps=None, run=i + 1, runs=tier_runs, frac=i / tier_runs)
+
+        first_chunk = None
+        streamed = 0
 
         def on_tokens(n: int, base: int = i) -> None:
+            # Exclude prompt processing and the first batch from the live estimate.
+            nonlocal first_chunk, streamed
+            streamed = n
+            now = time.monotonic()
+            if first_chunk is None:
+                first_chunk = (now, n)
+            elapsed = now - first_chunk[0]
+            if elapsed >= 0.25 and n > first_chunk[1]:
+                state["live_tps"] = round((n - first_chunk[1]) / elapsed * state["token_scale"][workload], 1)
             # 封顶 99%：真正结束以服务端返回为准
             state["frac"] = (base + min(0.99, n / max(1, gen_tokens))) / tier_runs
             state["phase"] = "generate"
@@ -4873,6 +4887,8 @@ def benchmark_context(
                 ttft_overhead_s=ttft_overhead_s, no_think=is_code, on_tokens=on_tokens,
             )
         state["frac"] = (i + 1) / tier_runs
+        if streamed and r.get("gen_tokens") and not r.get("tokens_estimated"):
+            state["token_scale"][workload] = r["gen_tokens"] / streamed
         samples.append(r)
         if not is_code and not sample_timing_problem(r):
             measured = measured_chars_per_token(prompt, r)

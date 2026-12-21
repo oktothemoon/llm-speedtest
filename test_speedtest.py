@@ -4970,6 +4970,17 @@ class ResultPageTests(unittest.TestCase):
         self.assertIn("renderFailed(st.progress)", html)
         self.assertIn(" 未通过，没有计入成绩", html)
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_model_path_is_reduced_to_the_file_name(self):
+        import ui
+        html = ui._render_html("tok", "https://example.com/submit")
+        func = re.search(r"function fileName\(name\) \{.*?\n\}", html, re.S).group(0)
+        names = ["/Users/bob/m/Qwen.gguf", "C:\\Users\\bob\\Qwen.gguf", "/Users/bob/mlx/Qwen/", "org/Qwen", "Qwen", "/"]
+        out = subprocess.run(["node", "-e", f"{func}\nconsole.log(JSON.stringify({json.dumps(names)}.map(fileName)))"],
+                             capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), ["Qwen.gguf", "Qwen.gguf", "Qwen", "Qwen", "Qwen", "/"])
+        self.assertIn("$('tested-model').textContent = fileName(model)", html)
+
 
 class ProgressTests(unittest.TestCase):
     def test_bar(self):
@@ -4979,6 +4990,26 @@ class ProgressTests(unittest.TestCase):
             for tick in range(12):
                 bar = speedtest.progress_bar(0.5, 10, tick)
                 self.assertEqual((len(bar), bar[:5], bar.count("▒")), (10, "█████", 3))
+
+    def test_live_rate_excludes_first_batch_and_resets_each_round(self):
+        state = speedtest.new_progress(["1k"])
+        rates = []
+        # 服务端数出 28 个 token、流式估算 35 个：下一轮按 0.8 校准；token 数本身是估算的那一轮不参与校准
+        replies = iter([{"gen_tokens": 28}, {"gen_tokens": 99, "tokens_estimated": True}, {"gen_tokens": 28}, {"gen_tokens": 35}])
+
+        def stream(*args, on_tokens, **kwargs):
+            with mock.patch.object(speedtest.time, "monotonic", side_effect=[10, 10.05, 10.5]):
+                on_tokens(5)
+                on_tokens(7)
+                self.assertIsNone(state["live_tps"])
+                on_tokens(35)
+                rates.append(state["live_tps"])
+            return MeasurementQualityTests().sample(**next(replies))
+
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=stream):
+            speedtest.benchmark_context("local", "m", 1024, 256, 3, log=lambda *a: None, progress=state)
+            speedtest.benchmark_context("local", "m", 1024, 256, 1, log=lambda *a: None, progress=state, workload="code")
+        self.assertEqual(rates, [60, 48, 48, 60])  # 代码题不沿用文字题的比例
 
     def test_state_follows_runs_and_generated_text(self):
         seen = []
