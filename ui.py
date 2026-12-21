@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.92"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.93"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -74,6 +74,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("复制图片", "Copy image"),
     ("图片已复制，可直接粘贴到聊天窗口。", "Image copied. Paste it into a chat."),
     ("下一步可预览数据、选填署名，确认后才会公开成绩。", "Review the data and optional nickname before publishing."),
+    ("你的电脑跑大模型有多快？测一次，和同款硬件比一比",
+     "How fast does your machine run LLMs? Test it and see how you stack up"),
     ("和同款硬件比一比", "Compare with the same hardware"),
     ("发布前核对成绩", "Review submission"),
     ("暂不发布", "Cancel"),
@@ -129,8 +131,6 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("const SITE = 'https://itbanana.com/';", "const SITE = 'https://itbanana.com/en/';"),
     ('<html lang="zh-CN">', '<html lang="en">'),
     ("llm-speedtest · 本地大模型速度天梯图实测", "llm-speedtest · Local LLM Speed Leaderboard Benchmark"),
-    ("对比同款硬件的实测速度 · 首次发布需确认，可选后续自动发布",
-     "Compare with the same hardware · Confirm the first submission and optionally automate later ones"),
     ("🔒 仅限本机实测认证", "🔒 Verified local runs only"),
     ("🔒 零个人数据承诺（欢迎交给你的 AI 检查源码）：", "🔒 Zero personal data (feel free to have your AI check the source):"),
     ("本工具 100% 开源、纯 Python 标准库零第三方依赖，仅采集本机硬件型号、测速数值与本地随机匿名 <code>client_id</code>（可在高级设置关闭），<strong>绝不收集</strong>用户名、主机名、硬件序列号、本地路径、原始 IP 或 API Key。测速完成后可先完整审查下方明文 JSON，默认手动确认。开启自动发布后，后续网页测速完成即提交，可随时关闭。",
@@ -323,13 +323,40 @@ def render_page(token: str, default_submit_url: str, lang: str = "zh", defaults:
     return html.replace("<!--LANG_SWITCH-->", switch, 1)
 
 
+# README 横幅（assets/banner-dark.svg）里的像素字，每个字 5×7 格
+_PIXEL_FONT = {
+    "L": "#.... #.... #.... #.... #.... #.... #####",
+    "M": "#...# ##.## #.#.# #.#.# #...# #...# #...#",
+    "S": ".#### #.... #.... .###. ....# ....# ####.",
+    "P": "####. #...# #...# ####. #.... #.... #....",
+    "E": "##### #.... #.... ####. #.... #.... #####",
+    "D": "####. #...# #...# #...# #...# #...# ####.",
+    "T": "##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#..",
+}
+
+
+def _pixel_logo() -> str:
+    """The LLM-SPEEDTEST pixel lettering of the README banner as an inline SVG (same grid as the banner)."""
+    def word(text: str, left: int) -> str:
+        return "".join(
+            f"M{left + n * 58 + col * 10} {row * 10}h8v8h-8z"
+            for n, ch in enumerate(text)
+            for row, line in enumerate(_PIXEL_FONT[ch].split())
+            for col, cell in enumerate(line) if cell == "#")
+
+    return (
+        '<svg class="logo" viewBox="0 0 724 68" role="img" aria-label="LLM-SPEEDTEST"><defs>'
+        '<linearGradient id="logo-cyan" x2="0" y2="1"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>'
+        '<linearGradient id="logo-gold" x2="0" y2="1"><stop stop-color="#fde047"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>'
+        f'<path fill="url(#logo-cyan)" d="{word("LLM", 0)}"/>'
+        '<path fill="#64748b" d="M174 30h8v8h-8zM184 30h8v8h-8zM194 30h8v8h-8z"/>'
+        f'<path fill="url(#logo-gold)" d="{word("SPEEDTEST", 212)}"/></svg>')
+
+
 def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[str, Any]] = None) -> str:
     # 写进 <script> 里，"<" 要转义，防止备注之类的内容提前结束脚本
     defaults_js = json.dumps(defaults or {}).replace("<", "\\u003c")
-    wave = "".join(
-        f'<path d="M0 {135-i*2} C175 {155-i*5} 185 {-90+i*7} 330 {55+i*3} S490 {-10+i*6} 560 {-15+i*3}" opacity=".55"/>'
-        for i in range(28)
-    )
+    logo = _pixel_logo()
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -418,7 +445,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     margin-bottom: 12px;
   }}
   .row {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }}
-  .row-3 {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+  .row-3 {{ grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }}
   .row-1 {{ grid-template-columns: 1fr; }}
   @media (max-width: 640px) {{ .row, .row-3 {{ grid-template-columns: 1fr; }} }}
   label {{ display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }}
@@ -554,14 +581,17 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   }}
   header {{
     position: relative; isolation: isolate; overflow: hidden; padding: 14px 26px;
-    background: linear-gradient(110deg,#101c26 35%,#103f43); color: white;
-    border-radius: 18px; margin-bottom: 0;
+    background:
+      radial-gradient(ellipse 34% 150% at 12% 40%,#38bdf82e,transparent),
+      radial-gradient(ellipse 42% 170% at 78% 40%,#fde04726,transparent),
+      radial-gradient(circle at 2px 2px,#33415599 1px,transparent 1.5px) 0 0/16px 16px,
+      linear-gradient(135deg,#0b1120,#111827);
+    color: white; border: 1px solid #1e293b; border-radius: 18px; margin-bottom: 0;
   }}
-  .wave {{ position: absolute; right: 0; top: 0; height: 100%; width: 51%; z-index: -1; }}
-  .brand {{ color: #7bf3cc; font: bold 11px ui-monospace, monospace; letter-spacing: .17em; }}
+  .logo {{ display: block; width: 235px; max-width: 100%; height: auto; margin-bottom: 9px; }}
   h1 {{ font-size: 25px; margin: 2px 0; letter-spacing: -.02em; }}
-  header .sub {{ color: #bfd1da; max-width: 54%; font-size: 12px; }}
-  .lang-switch {{ align-self: flex-start; background: #102934; border: 1px solid #ffffff40; padding: 5px 12px; border-radius: 20px; text-decoration: none; opacity: 1; }}
+  header .sub {{ color: #a9b8ca; max-width: 54%; font-size: 12px; }}
+  .lang-switch {{ align-self: flex-start; background: #0f172acc; border: 1px solid #475569; padding: 5px 12px; border-radius: 20px; text-decoration: none; opacity: 1; }}
   .wrap > details:first-of-type {{ margin: 2px 0; }}
   .wrap > details:first-of-type summary {{ color: #536773; font-weight: 400; font-size: 12px; }}
   .bench {{ display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:16px; align-items:start; }}
@@ -598,7 +628,6 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
     .cockpit {{ position:static; max-height:none; }}
     header {{ padding: 18px; flex-wrap: nowrap; }}
     header .sub {{ max-width: none; }}
-    .wave {{ opacity: .25; }}
     h1 {{ font-size: 23px; }}
     .lang-switch {{ white-space: nowrap; }}
   }}
@@ -615,6 +644,10 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   #mtp-chips {{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; }}
   #mtp-chips .chip {{ min-height:39px; border-radius:9px; font-size:14px; }}
   #ctx-chips .chip {{ min-height:36px; min-width:58px; font-size:14px; }}
+  .mode-note {{ margin-top:6px; font-size:12px; opacity:.75; }}
+  .checks {{ display:grid; justify-items:start; gap:10px; margin-top:14px; }}
+  #settings .checks label {{ display:flex; align-items:flex-start; gap:8px; margin:0; line-height:1.5; color:var(--text); cursor:pointer; }}
+  .checks input {{ flex:none; width:16px; height:16px; margin:1px 0 0; padding:0; }}
   .combo {{ position:relative; }}
   #quant-options {{ position:absolute; z-index:20; top:calc(100% + 4px); left:0; right:0; max-height:250px; overflow:auto; padding:5px; background:#fff; border:1px solid #cbd8de; border-radius:10px; box-shadow:0 10px 26px #19384a26; }}
   #quant-options div {{ padding:7px 10px; border-radius:7px; font-size:14px; cursor:pointer; }}
@@ -711,19 +744,68 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .rank-grid div:first-child b {{ color:#ffdb78; }}
   .rank-grid small {{ font-size:14px; color:#c9e1ee; }}
   .rank-grid:empty {{ display:none; }}
+  /* Desktop: everything needed before a run fits one screen (1366x768 laptop browser); advanced settings float */
+  @media(min-width:861px) {{
+    .wrap {{ max-width:1240px; margin:8px auto; }}
+    header {{ padding:6px 20px; border-radius:14px; }}
+    header > div {{ display:flex; align-items:center; gap:14px; min-width:0; }}
+    .logo {{ flex:none; width:auto; height:22px; margin:0 4px 0 0; }}
+    header .sub {{ max-width:none; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+    header h1 {{ font-size:20px; margin:0; white-space:nowrap; }}
+    .lang-switch {{ align-self:center; padding:3px 12px; }}
+    .wrap > details:first-of-type {{ margin:0; }}
+    .wrap > details:first-of-type summary {{ padding:2px 0; }}
+    .bench {{ gap:12px; }}
+    .side {{ display:flex; flex-direction:column; }}
+    #outcome:has(> #result-box.hidden) {{ order:1; margin:7px 0 0; padding:2px 16px; }}
+    #outcome > #logs {{ margin-top:0; }}
+    .bench .card {{ padding:8px 16px; margin-bottom:7px; }}
+    .bench .cockpit, #settings > .card:last-child {{ margin-bottom:0; }}
+    #settings .card-title {{ margin-bottom:7px; font-size:15px; }}
+    #settings .card-title span:first-child::before {{ padding:2px 6px; }}
+    #settings label {{ margin-bottom:2px; }}
+    #settings input:not([type=checkbox]), #settings select, #mtp-chips .chip {{ min-height:34px; height:34px; padding-top:4px; padding-bottom:4px; }}
+    #settings .inline .btn {{ height:34px; padding-top:0; padding-bottom:0; }}
+    #settings .row {{ gap:8px 12px; margin:0 0 7px !important; }}
+    #settings .row:last-child {{ margin-bottom:0 !important; }}
+    #mode-chips {{ gap:6px; }}
+    .mode-note {{ margin-top:3px; }}
+    #mode-chips .chip {{ padding:5px 10px; }}
+    #mode-chips b {{ display:inline-block; margin-right:8px; }}
+    .modes {{ position:relative; z-index:5; }}
+    #advanced {{ margin-top:0; }}
+    #advanced summary {{ padding:5px 0 0; }}
+    .adv-panel {{ position:absolute; left:-1px; right:-1px; top:calc(100% - 4px); padding:4px 16px 14px; background:#fff; border:1px solid #cbd8de; border-radius:0 0 14px 14px; box-shadow:0 16px 32px #19384a30; }}
+    #settings .adv-panel .row {{ margin-top:9px !important; }}
+    #advanced .checks {{ gap:6px; margin-top:10px; }}
+    .service {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-auto-flow:dense; gap:7px 12px; }}
+    .service > .card-title, .service > .banner {{ grid-column:1 / -1; margin-bottom:0 !important; }}
+    .service > .row {{ display:contents; }}
+    .service #local-bar .row {{ margin:0 !important; }}
+    .hardware .locked-box {{ display:flex; flex-wrap:wrap; align-items:baseline; gap:0 12px; padding:6px 12px; margin-bottom:7px; }}
+    .hardware .locked-main {{ font-size:14px; margin:0; }}
+    .hardware .locked-meta {{ font-size:12px; margin:0; }}
+    #dial {{ padding:8px 0; }}
+    #dial svg {{ max-width:210px; }}
+    #dial-title {{ display:flex; align-items:baseline; gap:10px; }}
+    #dial-label {{ flex:none; }}
+    #tested-model {{ min-width:0; margin:0; font-size:17px; }}
+    #speed {{ font-size:36px; }}
+    #controls {{ margin-top:8px; }}
+    #controls .progress-box {{ margin:8px 0; gap:4px; }}
+    #todo {{ margin:8px 0; padding:5px 10px 8px; }}
+    #todo button {{ padding:4px 10px; }}
+    .cockpit .btn-lg {{ padding:10px 18px; }}
+  }}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <svg class="wave" viewBox="0 0 540 140" preserveAspectRatio="none" aria-hidden="true" fill="none" stroke="url(#mint)">
-      <defs><linearGradient id="mint"><stop stop-color="#50e9bc" stop-opacity="0"/><stop offset=".55" stop-color="#43e6ac"/><stop offset="1" stop-color="#bbffe9"/></linearGradient></defs>
-      {wave}
-    </svg>
     <div>
-      <div class="brand">/// &nbsp; LLM SPEEDTEST</div>
+      {logo}
       <h1>本地模型测速</h1>
-      <div class="sub">对比同款硬件的实测速度 · 首次发布需确认，可选后续自动发布</div>
+      <div class="sub">你的电脑跑大模型有多快？测一次，和同款硬件比一比</div>
     </div>
 
     <!--LANG_SWITCH-->
@@ -833,11 +915,12 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
         <button type="button" class="chip" data-mode="full"><b>完整测速</b>加测 64k、256k · 约 3 倍耗时</button>
         <button type="button" class="chip" data-mode="pro"><b>专业测速</b>多轮采样 · 显示波动率</button>
       </div>
-      <div style="margin-top:6px;font-size:12px;opacity:0.75;">标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。</div>
+      <div class="mode-note">标准和专业测 1k、代码、32k、128k。耗时较长的档位会先问你要不要继续。</div>
     </div>
 
-    <details>
+    <details id="advanced">
       <summary>高级设置（自定义上下文、轮数、本地 API Key、匿名选项）</summary>
+      <div class="adv-panel">
       <div style="margin-top:10px;">
         <label>自选档位</label>
         <div class="chips" id="ctx-chips">
@@ -854,7 +937,6 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
           <input id="ctx-input" value="1k,32k,128k" placeholder="1k,32k,128k" />
         </div>
         <div>
-          <label><input type="checkbox" id="pro-input" /> 专业模式（32k 测 3 轮，更长档位 1 轮）</label>
           <label for="runs-input" id="runs-label">短上下文轮数（32k 及以上 1 轮）</label>
           <input id="runs-input" type="number" min="1" max="10" value="3" />
         </div>
@@ -863,16 +945,21 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
           <input id="apikey-input" type="password" placeholder="选填" />
         </div>
       </div>
-      <div style="margin-top:10px;">
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0;color:var(--text);">
-          <input id="anonymous-toggle" type="checkbox" style="width:auto;" />
-          完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）
+      <div class="checks">
+        <label>
+          <input id="pro-input" type="checkbox" />
+          <span>专业模式（32k 测 3 轮，更长档位 1 轮）</span>
         </label>
+        <label>
+          <input id="anonymous-toggle" type="checkbox" />
+          <span>完全匿名（不附带本地随机匿名 client_id，不关联后续硬件升级记录）</span>
+        </label>
+      </div>
       </div>
     </details>
   </section>
   <!-- Step 1: Server & Model -->
-  <section class="card">
+  <section class="card service">
     <div class="card-title">
       <span>服务与模型</span>
       <span id="conn-badge" class="sub">检测中...</span>
@@ -915,7 +1002,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   </section>
 
   <!-- Step 2: Hardware & Software -->
-  <section class="card">
+  <section class="card hardware">
     <div class="card-title">
       <span>硬件与推理</span>
       <span id="hw-hint" class="sub">本机硬件已锁定</span>
@@ -1452,6 +1539,17 @@ function syncCtxFromChips() {{
   const picked = Array.from(document.querySelectorAll('#ctx-chips .chip.active')).map((b) => b.dataset.ctx);
   if (picked.length) $('ctx-input').value = picked.join(',');
 }}
+// 电脑端的高级设置是浮层：点外面或按 Esc 收起；手机上是普通折叠区，不自动收起
+const floatingAdvanced = () => $('advanced').open && matchMedia('(min-width:861px)').matches;
+document.addEventListener('click', (e) => {{
+  if (floatingAdvanced() && !$('advanced').contains(e.target)) $('advanced').open = false;
+}});
+document.addEventListener('keydown', (e) => {{
+  if (e.key === 'Escape' && floatingAdvanced()) {{
+    $('advanced').open = false;
+    $('advanced').querySelector('summary').focus();
+  }}
+}});
 document.querySelectorAll('#ctx-chips .chip').forEach((b) => {{
   b.onclick = () => {{
     const active = document.querySelectorAll('#ctx-chips .chip.active');
