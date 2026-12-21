@@ -358,7 +358,7 @@ class MappingTests(unittest.TestCase):
         self.assertNotIn("距同配置第一", out_not_pb)
         self.assertNotIn("较同配置中位", out_not_pb)
         self.assertIn("本次较个人历史最佳低 6 tok/s", out_not_pb)
-        self.assertIn("参考基准：71.6 tok/s（共 1 位实测用户）", out_not_pb)
+        self.assertIn("参考基准：71.6 tok/s", out_not_pb)
         self.assertNotIn("71.6–71.6", out_not_pb)
         # Duplicate model_raw / quant should not render as "iq3_s · IQ3_S"
         self.assertNotIn("iq3_s · IQ3_S", out_not_pb)
@@ -773,7 +773,7 @@ class EndToEndMockTests(unittest.TestCase):
         self.assertIn("首位开荒", err_text)
         self.assertIn("同配置同模型速度排名", err_text)
         self.assertIn("同模型速度排名", err_text)
-        self.assertIn("位实测用户", err_text)
+        self.assertNotRegex(err_text, "位实测用户|位贡献者|全站已汇聚|/ \\d+ 名")
         self.assertNotIn("同好", err_text)
         self.assertIn("实测编号 #1", err_text)
         self.assertIn("https://itbanana.com/llm-speed?highlight=1", err_text)
@@ -2415,7 +2415,7 @@ class TitleSemanticsTests(unittest.TestCase):
         self.assertNotIn("首个基准", out)
         self.assertIn("刷新个人纪录", out)
         self.assertIn("+0.2 tok/s", out)
-        self.assertIn("该配置目前仅你一人实测", out)
+        self.assertNotIn("仅你一人", out)
 
     def test_r9700_case_already_top_is_defend_not_new_king(self):
         out = self._out({"same_hw_rank": 1, "same_hw_total": 2, "same_hw_median": 121.2, "vs_median_pct": 2,
@@ -2442,6 +2442,24 @@ class TitleSemanticsTests(unittest.TestCase):
         self.assertIn("刷新个人纪录", out)
         self.assertIn("距同配置第一仅差 4 tok/s", out)
 
+    def test_community_counts_are_hidden_for_now(self):
+        ranking = {"same_hw_rank": 2, "same_hw_total": 8, "same_model_rank": 3, "same_model_total": 60, "gap_to_first": 4}
+        group = {"group": {"tg_min": 1, "tg_max": 2, "tg_median": 1.5, "contributors": 8}}
+        for lang in ("zh", "en"):
+            for shown in (False, True):
+                buf = io.StringIO()
+                with mock.patch("sys.stderr", buf), mock.patch.object(speedtest, "_terminal_columns", return_value=200), \
+                        mock.patch.object(speedtest, "LANG", lang), \
+                        mock.patch.object(speedtest, "SHOW_COMMUNITY_COUNTS", shown):
+                    speedtest.print_upload_ceremony(self.payload, {
+                        "record_id": 9, "total_runs": 159, "total_contributors": 23, "contributor_no": 7, "ranking": ranking}, group)
+                out = speedtest.strip_ansi(buf.getvalue())
+                self.assertIn({"zh": "第 2", "en": "#2"}[lang], out)
+                self.assertIn("1.5 tok/s", out)
+                for count in ("159", "23", "/ 8" if lang == "zh" else "of 8", "8 位" if lang == "zh" else "8 testers"):
+                    self.assertEqual(count in out, shown, (lang, count, out))
+
+    @mock.patch.object(speedtest, "SHOW_COMMUNITY_COUNTS", True)
     def test_contributor_line_says_which_contributor_you_are(self):
         out = self._out({"same_hw_rank": 1, "same_hw_total": 1, "prev_personal_best": None},
                         total_runs=23, contributor_no=1)

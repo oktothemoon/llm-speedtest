@@ -37,10 +37,11 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.88"
+CLIENT_VERSION = "0.3.89"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
+SHOW_COMMUNITY_COUNTS = False  # 测速次数、贡献者人数、名次后面的总人数；数据还少，暂时不展示（终端和网页版共用）
 DEFAULT_SUBMIT_URL = "https://itbanana.com/api/llm-speedtest/submit"
 DEFAULT_STATS_URL = "https://itbanana.com/api/llm-speedtest/stats"
 
@@ -6339,6 +6340,13 @@ def server_busy(endpoint: str, api_key: Optional[str] = None) -> Optional[bool]:
     return busy
 
 
+def rank_total(total: Any, zh: bool) -> str:
+    """名次后面的总人数：「第 3 / 8 名」「#3 of 8」；不展示人数时为空。"""
+    if not SHOW_COMMUNITY_COUNTS:
+        return ""
+    return f" / {total}" if zh else f" of {total}"
+
+
 def community_text(resp: Dict[str, Any]) -> str:
     """'全站已汇聚 N 次真实测速（M 位贡献者），你是第 K 位加入的贡献者，感谢！' (falls back for older backends)."""
     total_c = resp.get("total_contributors")
@@ -6592,8 +6600,8 @@ def print_upload_ceremony(
     if is_unlisted:
         u_name = ranking.get("hw_raw") or hw.get("hw_raw") or T("这张显卡", "this GPU")
         u_rank, u_total = ranking.get("unlisted_rank"), ranking.get("unlisted_total")
-        rank_txt = T(f"（该分区第 {_c(str(u_rank), '1;33')} / {u_total} 名）",
-                     f" (#{_c(str(u_rank), '1;33')} of {u_total} in that section)") if (u_rank and u_total) else ""
+        rank_txt = T(f"（该分区第 {_c(str(u_rank), '1;33')}{rank_total(u_total, True)} 名）",
+                     f" (#{_c(str(u_rank), '1;33')}{rank_total(u_total, False)} in that section)") if (u_rank and u_total) else ""
         ranking_lines.append(T(f"  ★ 显卡「{u_name}」暂未收录进天梯硬件库，成绩已先列在「暂未收录的显卡」分区{rank_txt}",
                                f"  ★ The GPU \"{u_name}\" is not in the hardware database yet; the result is listed under \"Unlisted GPUs\"{rank_txt}"))
         ranking_lines.append(T("  ★ 我们会尽快收录这张卡，收录后成绩自动并入主榜参与排名，不用重测",
@@ -6602,9 +6610,9 @@ def print_upload_ceremony(
         low_rank, low_total = ranking.get("low_rank"), ranking.get("low_total")
         if low_rank is not None and low_total is not None:
             ranking_lines.append(T(
-                f"  ★ 1-bit 极限量化分区排名：第 {_c(str(low_rank), '1;33')} / {low_total} 名"
+                f"  ★ 1-bit 极限量化分区排名：第 {_c(str(low_rank), '1;33')}{rank_total(low_total, True)} 名"
                 "（2-bit 及以上才计入主榜和同配置排名）",
-                f"  ★ 1-bit extreme quant section: #{_c(str(low_rank), '1;33')} of {low_total}"
+                f"  ★ 1-bit extreme quant section: #{_c(str(low_rank), '1;33')}{rank_total(low_total, False)}"
                 " (only 2-bit and above count for the main board and same-setup ranking)",
             ))
         else:
@@ -6631,7 +6639,8 @@ def print_upload_ceremony(
             if not pb["is_pb"]:
                 hw_tail = pb_tail
             elif is_sole_hw:
-                hw_tail = (new_pb_tail + T("（该配置目前仅你一人实测）", " (you are the only one with this setup so far)")) if returning \
+                only_you = T("（该配置目前仅你一人实测）", " (you are the only one with this setup so far)") if SHOW_COMMUNITY_COUNTS else ""
+                hw_tail = (new_pb_tail + only_you) if returning \
                     else T(" · ★ 同配置首个基准！", " · ★ first benchmark for this setup!")
             elif returning and pb["was_top"]:
                 hw_tail = T(" · ★ 卫冕同配置榜首", " · ★ still #1 for this setup") + (T(f"，刷新个人纪录 {gain_txt}", f", new personal best {gain_txt}") if gain_txt else "")
@@ -6644,15 +6653,15 @@ def print_upload_ceremony(
 
         if same_hw_rank is not None and same_hw_total is not None:
             ranking_lines.append(T(
-                f"  ★ 同配置同模型速度排名：第 {_c(str(same_hw_rank), '1;33')} / {same_hw_total} 名{med_txt}{hw_tail}",
-                f"  ★ Rank for this setup and model: #{_c(str(same_hw_rank), '1;33')} of {same_hw_total}{med_txt}{hw_tail}",
+                f"  ★ 同配置同模型速度排名：第 {_c(str(same_hw_rank), '1;33')}{rank_total(same_hw_total, True)} 名{med_txt}{hw_tail}",
+                f"  ★ Rank for this setup and model: #{_c(str(same_hw_rank), '1;33')}{rank_total(same_hw_total, False)}{med_txt}{hw_tail}",
             ))
         same_model_rank = ranking.get("same_model_rank") or ranking.get("overall_rank")
         same_model_total = ranking.get("same_model_total") or ranking.get("overall_total")
         if same_model_rank is not None and same_model_total is not None:
             ranking_lines.append(T(
-                f"  ★ 同模型速度排名：第 {_c(str(same_model_rank), '1;36')} / {same_model_total} 名",
-                f"  ★ Rank for this model: #{_c(str(same_model_rank), '1;36')} of {same_model_total}",
+                f"  ★ 同模型速度排名：第 {_c(str(same_model_rank), '1;36')}{rank_total(same_model_total, True)} 名",
+                f"  ★ Rank for this model: #{_c(str(same_model_rank), '1;36')}{rank_total(same_model_total, False)}",
             ))
 
     prompt_note = prompt_change_note(payload, ranking)
@@ -6662,19 +6671,22 @@ def print_upload_ceremony(
     community_lines: List[str] = [f"  ! {line}" for line in review]
     if not_on_board:
         community_lines.append(f"  ◆ {not_on_board}")
-    if resp.get("total_contributors"):
+    if SHOW_COMMUNITY_COUNTS and resp.get("total_contributors"):
         community_lines.append(f"  ◆ {community_text(resp)}")
     if stats and isinstance(stats.get("group"), dict) and stats["group"].get("contributors"):
         g = stats["group"]
+        testers = g["contributors"]
+        testers_zh = f"共 {testers} 位实测用户" if SHOW_COMMUNITY_COUNTS else ""
+        testers_en = f"{testers} tester{'s' if testers != 1 else ''}" if SHOW_COMMUNITY_COUNTS else ""
         if g.get("contributors") == 1 and g.get("tg_min") == g.get("tg_max"):
             community_lines.append(T(
-                f"  ◆ 同配置同模型参考基准：{g['tg_median']} tok/s（共 1 位实测用户）",
-                f"  ◆ Reference for this setup and model: {g['tg_median']} tok/s (1 tester)",
+                f"  ◆ 同配置同模型参考基准：{g['tg_median']} tok/s" + (f"（{testers_zh}）" if testers_zh else ""),
+                f"  ◆ Reference for this setup and model: {g['tg_median']} tok/s" + (f" ({testers_en})" if testers_en else ""),
             ))
         else:
             community_lines.append(T(
-                f"  ◆ 同配置同模型参考区间：{g['tg_min']}–{g['tg_max']} tok/s（中位 {g['tg_median']} tok/s，共 {g['contributors']} 位实测用户）",
-                f"  ◆ Range for this setup and model: {g['tg_min']}–{g['tg_max']} tok/s (median {g['tg_median']} tok/s, {g['contributors']} testers)",
+                f"  ◆ 同配置同模型参考区间：{g['tg_min']}–{g['tg_max']} tok/s（中位 {g['tg_median']} tok/s{'，' + testers_zh if testers_zh else ''}）",
+                f"  ◆ Range for this setup and model: {g['tg_min']}–{g['tg_max']} tok/s (median {g['tg_median']} tok/s{', ' + testers_en if testers_en else ''})",
             ))
 
     ladder_url = (ranking or {}).get("ladder_url") or (

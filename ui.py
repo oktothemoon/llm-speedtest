@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.88"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.89"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -240,8 +240,8 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("'🏆 恭喜！你已登上速度天梯图' : '📮 实测已提交，成绩收到啦！'",
      "'🏆 Congrats! You are on the speed leaderboard' : '📮 Submitted, result received!'"),
     ("'🧪 已收录！1-bit 极限量化成绩单独排名，不计入主榜'", "'🧪 Recorded! 1-bit quants are ranked separately, not on the main board'"),
-    ("`1-bit 极限量化分区排名第 ${ranking.low_rank} / ${ranking.low_total} 名（2-bit 及以上才计入主榜和同配置排名）`",
-     "`#${ranking.low_rank} of ${ranking.low_total} in the 1-bit extreme quant section (only 2-bit and above count for the main board and same-setup ranking)`"),
+    ("`1-bit 极限量化分区排名第 ${ranking.low_rank}${ofTotal(ranking.low_total)} 名（2-bit 及以上才计入主榜和同配置排名）`",
+     "`#${ranking.low_rank}${ofTotal(ranking.low_total)} in the 1-bit extreme quant section (only 2-bit and above count for the main board and same-setup ranking)`"),
     ("'已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）'",
      "'Recorded in the \"1-bit extreme quant\" section (only 2-bit and above count for the main board and same-setup ranking)'"),
     ("'👑 新王登基！你的实测已登顶同配置同模型榜首'", "'👑 New champion! You are now #1 for this setup and model'"),
@@ -252,26 +252,26 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("`（中位 ${ranking.same_hw_median} tok/s）`", "` (median ${ranking.same_hw_median} tok/s)`"),
     ("`，本次较个人历史最佳低 ${belowPb} tok/s${bestTg != null ? `（最佳 ${bestTg} tok/s）` : ''}，未刷新纪录`",
      "`, ${belowPb} tok/s below your personal best${bestTg != null ? ` (best ${bestTg} tok/s)` : ''}, no new record`"),
-    ("`，刷新个人纪录 ${gainTxt}（该配置目前仅你一人实测）` : '，同配置首个基准！'",
-     "`, new personal best ${gainTxt} (you are the only one with this setup so far)` : ', first benchmark for this setup!'"),
+    ("`，刷新个人纪录 ${gainTxt}${SHOW_COUNTS ? '（该配置目前仅你一人实测）' : ''}` : '，同配置首个基准！'",
+     "`, new personal best ${gainTxt}${SHOW_COUNTS ? ' (you are the only one with this setup so far)' : ''}` : ', first benchmark for this setup!'"),
     ("`，卫冕同配置榜首，刷新个人纪录 ${gainTxt}` : '，卫冕同配置榜首'",
      "`, still #1 for this setup, new personal best ${gainTxt}` : ', still #1 for this setup'"),
     ("'，当前同配置榜首！'", "', currently #1 for this setup!'"),
     ("`，距同配置第一差 ${gap} tok/s${pbTail}` : `，距同配置第一仅差 ${gap} tok/s，调优后再冲一次！`",
      "`, ${gap} tok/s behind #1 for this setup${pbTail}` : `, only ${gap} tok/s behind #1 for this setup, tune and try again!`"),
-    ("`🏆 同配置同模型速度排名第 ${sameHwRank} / ${sameHwTotal} 名${medTxt}${hwTail}`",
-     "`🏆 Rank for this setup and model: #${sameHwRank} of ${sameHwTotal}${medTxt}${hwTail}`"),
-    ("`同模型速度排名第 ${sameModelRank} / ${sameModelTotal} 名`", "`Rank for this model: #${sameModelRank} of ${sameModelTotal}`"),
+    ("`🏆 同配置同模型速度排名第 ${sameHwRank}${ofTotal(sameHwTotal)} 名${medTxt}${hwTail}`",
+     "`🏆 Rank for this setup and model: #${sameHwRank}${ofTotal(sameHwTotal)}${medTxt}${hwTail}`"),
+    ("`同模型速度排名第 ${sameModelRank}${ofTotal(sameModelTotal)} 名`", "`Rank for this model: #${sameModelRank}${ofTotal(sameModelTotal)}`"),
     ("`全站已汇聚 ${resp.total_runs} 次真实测速（${tc} 位贡献者），你是第 ${resp.contributor_no} 位加入的贡献者，感谢！`",
      "`${resp.total_runs} real benchmark runs from ${tc} contributors so far. You are contributor #${resp.contributor_no}. Thank you!`"),
     ("`全站已汇聚 ${resp.total_runs} 次真实测速，来自 ${tc} 位贡献者，感谢参与！`",
      "`${resp.total_runs} real benchmark runs from ${tc} contributors so far. Thanks for taking part!`"),
     ("`全站已汇聚 ${resp.total_samples || 1} 条测速记录，来自 ${tc} 位贡献者，感谢参与！`",
      "`${resp.total_samples || 1} benchmark records from ${tc} contributors so far. Thanks for taking part!`"),
-    ("`同配置同模型参考基准 ${g.tg_median} tok/s（共 1 位实测用户）。`",
-     "`Reference for this setup and model: ${g.tg_median} tok/s (1 tester).`"),
-    ("`同配置同模型参考区间 ${g.tg_min}–${g.tg_max} tok/s（中位 ${g.tg_median} tok/s，共 ${g.contributors} 位实测用户）。`",
-     "`Range for this setup and model: ${g.tg_min}–${g.tg_max} tok/s (median ${g.tg_median} tok/s, ${g.contributors} testers).`"),
+    ("`同配置同模型参考基准 ${g.tg_median} tok/s${SHOW_COUNTS ? '（共 1 位实测用户）' : ''}。`",
+     "`Reference for this setup and model: ${g.tg_median} tok/s${SHOW_COUNTS ? ' (1 tester)' : ''}.`"),
+    ("`同配置同模型参考区间 ${g.tg_min}–${g.tg_max} tok/s（中位 ${g.tg_median} tok/s${SHOW_COUNTS ? `，共 ${g.contributors} 位实测用户` : ''}）。`",
+     "`Range for this setup and model: ${g.tg_min}–${g.tg_max} tok/s (median ${g.tg_median} tok/s${SHOW_COUNTS ? `, ${g.contributors} testers` : ''}).`"),
     ("'📮 实测已提交，成绩收到啦！'", "'📮 Submitted, result received!'"),
     ("'⏳ 成绩已提交，等待人工审核后上榜'", "'⏳ Submitted! It joins the leaderboard after manual review'"),
     ("`🏆 去速度天梯图查看本次 #${recId} 与个人最佳 #${bestRecId} →`",
@@ -1799,6 +1799,9 @@ $('btn-copy').onclick = () => {{
   setTimeout(() => {{ $('btn-copy').textContent = '复制 JSON'; }}, 1500);
 }};
 
+// 测速次数、人数暂不展示，开关是 speedtest.py 的 SHOW_COMMUNITY_COUNTS
+const SHOW_COUNTS = DEFAULTS.show_counts === true;
+const ofTotal = (n) => SHOW_COUNTS ? ' / ' + n : '';
 let autoUpload = false;
 function setAutoUpload(enabled) {{
   autoUpload = enabled === true && !DEFAULTS.dry_run;
@@ -1886,7 +1889,7 @@ async function submitResult(automatic) {{
       // 1-bit 极限量化：单独分区排名，不计入主榜 / 同配置排名
       celebTitle = '🧪 已收录！1-bit 极限量化成绩单独排名，不计入主榜';
       extraLine = (ranking.low_rank != null && ranking.low_total != null)
-        ? `1-bit 极限量化分区排名第 ${{ranking.low_rank}} / ${{ranking.low_total}} 名（2-bit 及以上才计入主榜和同配置排名）`
+        ? `1-bit 极限量化分区排名第 ${{ranking.low_rank}}${{ofTotal(ranking.low_total)}} 名（2-bit 及以上才计入主榜和同配置排名）`
         : '已收录到「1-bit 极限量化」分区（2-bit 及以上才计入主榜和同配置排名）';
     }} else if (ranking) {{
       const sameHwRank = ranking.same_hw_rank;
@@ -1936,7 +1939,7 @@ async function submitResult(automatic) {{
         if (!isPb) {{
           hwTail = pbTail;
         }} else if (isSoleHw) {{
-          hwTail = returning ? `，刷新个人纪录 ${{gainTxt}}（该配置目前仅你一人实测）` : '，同配置首个基准！';
+          hwTail = returning ? `，刷新个人纪录 ${{gainTxt}}${{SHOW_COUNTS ? '（该配置目前仅你一人实测）' : ''}}` : '，同配置首个基准！';
         }} else if (returning && wasTop) {{
           hwTail = gainTxt ? `，卫冕同配置榜首，刷新个人纪录 ${{gainTxt}}` : '，卫冕同配置榜首';
         }} else {{
@@ -1951,14 +1954,14 @@ async function submitResult(automatic) {{
       }}
       const parts = [];
       if (sameHwRank != null && sameHwTotal != null) {{
-        parts.push(`🏆 同配置同模型速度排名第 ${{sameHwRank}} / ${{sameHwTotal}} 名${{medTxt}}${{hwTail}}`);
+        parts.push(`🏆 同配置同模型速度排名第 ${{sameHwRank}}${{ofTotal(sameHwTotal)}} 名${{medTxt}}${{hwTail}}`);
       }}
       if (sameModelRank != null && sameModelTotal != null) {{
-        parts.push(`同模型速度排名第 ${{sameModelRank}} / ${{sameModelTotal}} 名`);
+        parts.push(`同模型速度排名第 ${{sameModelRank}}${{ofTotal(sameModelTotal)}} 名`);
       }}
       if (!inGrid) extraLine = parts.join('；');
     }}
-    if (resp.total_contributors) {{
+    if (SHOW_COUNTS && resp.total_contributors) {{
       const tc = resp.total_contributors;
       const commTxt = (resp.total_runs && resp.contributor_no)
         ? `全站已汇聚 ${{resp.total_runs}} 次真实测速（${{tc}} 位贡献者），你是第 ${{resp.contributor_no}} 位加入的贡献者，感谢！`
@@ -1970,8 +1973,8 @@ async function submitResult(automatic) {{
     if (!inGrid && res.stats && res.stats.group && res.stats.group.contributors) {{
       const g = res.stats.group;
       const refTxt = (g.contributors === 1 && g.tg_min === g.tg_max)
-        ? `同配置同模型参考基准 ${{g.tg_median}} tok/s（共 1 位实测用户）。`
-        : `同配置同模型参考区间 ${{g.tg_min}}–${{g.tg_max}} tok/s（中位 ${{g.tg_median}} tok/s，共 ${{g.contributors}} 位实测用户）。`;
+        ? `同配置同模型参考基准 ${{g.tg_median}} tok/s${{SHOW_COUNTS ? '（共 1 位实测用户）' : ''}}。`
+        : `同配置同模型参考区间 ${{g.tg_min}}–${{g.tg_max}} tok/s（中位 ${{g.tg_median}} tok/s${{SHOW_COUNTS ? `，共 ${{g.contributors}} 位实测用户` : ''}}）。`;
       extraLine += `${{extraLine ? ' ' : ''}}${{refTxt}}`;
     }}
 
@@ -2031,7 +2034,7 @@ async function submitResult(automatic) {{
       grid.append(cell);
     }}
     function rank(label, n, total) {{
-      if (Number(n) > 0 && Number(total) >= Number(n)) metric(label, '#' + n, '/ ' + total);
+      if (Number(n) > 0 && Number(total) >= Number(n)) metric(label, '#' + n, SHOW_COUNTS ? '/ ' + total : '');
     }}
     function speed(label, n) {{
       if (Number(n) > 0) metric(label, Number(n), 'tok/s');
@@ -2063,7 +2066,7 @@ async function submitResult(automatic) {{
         if (!group?.tg_max) speed('距同配置第一', ranking?.gap_to_first);
       }}
       if (ranking?.is_personal_best === false) grid.before('排名按个人最佳计算');
-      if (count === 1) grid.after('同配置暂无其他用户');
+      if (count === 1) grid.after(SHOW_COUNTS ? '同配置暂无其他用户' : '暂无同配置对比数据');
       else if (ranking && !ranking.same_hw_rank && !group) grid.after('暂无同配置对比数据');
     }}
     if (!grid.children.length && !boardNotice && !reviewNotes.length) grid.after('暂无排名数据');
@@ -2229,6 +2232,8 @@ def create_ui_server(
         page_defaults["custom_context"] = not opts.get("quick")
     if opts.get("api_key"):
         page_defaults["has_api_key"] = True
+    if st_module.SHOW_COMMUNITY_COUNTS:
+        page_defaults["show_counts"] = True
     # WebUI ports change between runs. Scope consent to this OS account and destination.
     def preference_path() -> Path:
         target = hashlib.sha256(submit_url.encode()).hexdigest()[:24]
