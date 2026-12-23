@@ -8,6 +8,7 @@
 #   LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   LLM_SPEEDTEST_DIR       本地安装目录（默认 ~/llm-speedtest）
 #   LLM_SPEEDTEST_LANG      界面语言 zh / en（设置后不再询问）
+#   LLM_SPEEDTEST_NO_COMMAND=1  不安装短命令 llmspeed
 
 set -euo pipefail
 
@@ -32,6 +33,8 @@ info()  { printf '\033[36m[llm-speedtest]\033[0m %s\n' "$*"; }
 ok()    { printf '\033[32m[llm-speedtest]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[33m[llm-speedtest]\033[0m %s\n' "$*" >&2; }
 err()   { printf '\033[31m[llm-speedtest]\033[0m %s\n' "$*" >&2; }
+
+NO_ASK=0   # 带了 --yes 等参数时不提问
 
 has_tty() {
   [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null
@@ -115,7 +118,7 @@ choose_lang() {
     [ "$prev" = "--lang" ] && want="$arg"
     case "$arg" in
       --lang=*) want="${arg#--lang=}" ;;
-      --non-interactive|--yes|-y|--detect-only) noask=1 ;;
+      --non-interactive|--yes|-y|--detect-only) noask=1; NO_ASK=1 ;;
     esac
     prev="$arg"
   done
@@ -413,6 +416,13 @@ sync_files() {
           rm -f "$INSTALL_DIR/prompt-corpus.txt.new"
         fi
       fi
+      # 短命令 llmspeed 靠它再次启动；下不到或内容不对就保留旧的，不影响这次测速
+      if download_file "$base/run.sh" "$INSTALL_DIR/run.sh.new" 2>/dev/null \
+          && head -n 1 "$INSTALL_DIR/run.sh.new" | grep -q '^#!.*bash' && bash -n "$INSTALL_DIR/run.sh.new" 2>/dev/null; then
+        mv -f "$INSTALL_DIR/run.sh.new" "$INSTALL_DIR/run.sh"
+      else
+        rm -f "$INSTALL_DIR/run.sh.new"
+      fi
       downloaded=1
       break
     fi
@@ -443,6 +453,74 @@ sync_files() {
   ok "$(t "脚本已就绪。" "Script is ready.")"
 }
 
+COMMAND_MARK="# llm-speedtest launcher"
+
+write_command() {
+  local dest="$1/llmspeed"
+  {
+    printf '#!/usr/bin/env bash\n%s\n' "$COMMAND_MARK"
+    printf 'export LLM_SPEEDTEST_DIR=%q\n' "$INSTALL_DIR"
+    printf 'exec bash "$LLM_SPEEDTEST_DIR/run.sh" "$@"\n'
+  } 2>/dev/null >"$dest" && chmod +x "$dest" 2>/dev/null
+}
+
+# 安装短命令 llmspeed。优先放进已在 PATH 里、不用 sudo 就能写的目录；都没有时先问用户，同意才改终端配置文件。
+# 别的软件已占用这个名字时不覆盖。任何一步失败都不影响测速。
+install_command() {
+  [ -f "$INSTALL_DIR/run.sh" ] && [ -z "${LLM_SPEEDTEST_NO_COMMAND:-}" ] || return 0
+  local existing d rc reply line
+  existing="$(command -v llmspeed 2>/dev/null || true)"
+  if [ -n "$existing" ]; then
+    grep -qF "$COMMAND_MARK" "$existing" 2>/dev/null || return 0
+    write_command "$(dirname "$existing")" || true
+    export LLM_SPEEDTEST_COMMAND=llmspeed
+    return 0
+  fi
+  for d in "$HOME/.local/bin" "$HOME/bin" /opt/homebrew/bin /usr/local/bin; do
+    case ":$PATH:" in *":$d:"*) ;; *) continue ;; esac
+    if [ -d "$d" ] && [ -w "$d" ] && [ ! -e "$d/llmspeed" ] && write_command "$d"; then
+      export LLM_SPEEDTEST_COMMAND=llmspeed
+      ok "$(t "已添加短命令，以后再测直接输入：llmspeed" "Short command added. To run again, just type: llmspeed")"
+      return 0
+    fi
+  done
+
+  case "$(basename "${SHELL:-}")" in
+    zsh) rc="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    bash)
+      rc="$HOME/.bashrc"
+      if [ "$OS_NAME" = "Darwin" ]; then
+        rc="$HOME/.bash_profile"
+        if [ ! -f "$rc" ] && [ -f "$HOME/.profile" ]; then rc="$HOME/.profile"; fi
+      fi ;;
+    *) return 0 ;;
+  esac
+  d="$HOME/.local/bin"
+  line='export PATH="$HOME/.local/bin:$PATH"  # llmspeed (llm-speedtest)'
+  if grep -qF "$line" "$rc" 2>/dev/null; then
+    # 上次已经加过，只是当前终端还没重新打开
+    if [ ! -e "$d/llmspeed" ] || grep -qF "$COMMAND_MARK" "$d/llmspeed" 2>/dev/null; then
+      mkdir -p "$d" 2>/dev/null && write_command "$d" || true
+    fi
+    return 0
+  fi
+  local declined="${XDG_CONFIG_HOME:-$HOME/.config}/llm-speedtest/no_command"
+  if [ "$NO_ASK" -eq 1 ] || [ -e "$declined" ] || [ -e "$d/llmspeed" ] || ! has_tty; then
+    return 0
+  fi
+  printf '%s' "$(t "要添加短命令 llmspeed 吗？以后输入它就能再测（会在 $rc 末尾加一行）[Y/n]：" "Add the short command llmspeed to run this again? (adds one line to $rc) [Y/n]: ")" >/dev/tty
+  read -r reply </dev/tty || return 0
+  case "$(printf '%s' "$reply" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    ""|y|yes) ;;
+    *) save_lang_file "$declined" 1; return 0 ;;
+  esac
+  if mkdir -p "$d" 2>/dev/null && write_command "$d" && printf '\n%s\n' "$line" 2>/dev/null >>"$rc"; then
+    ok "$(t "已添加。新开一个终端窗口后，输入 llmspeed 就能再测。" "Added. Open a new terminal window, then type llmspeed to run again.")"
+  else
+    warn "$(t "短命令没有添加成功，不影响这次测速。" "Could not add the short command; this run is not affected.")"
+  fi
+}
+
 main() {
   choose_lang "$@"
 
@@ -453,6 +531,8 @@ main() {
   sync_files
 
   cd "$INSTALL_DIR"
+  INSTALL_DIR="$(pwd)"
+  install_command || true
   if [ ! -t 0 ] && has_tty; then
     exec "$PYTHON_BIN" "$INSTALL_DIR/speedtest.py" "$@" </dev/tty
   else

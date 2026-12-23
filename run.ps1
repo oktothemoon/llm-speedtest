@@ -8,6 +8,7 @@
 #   $env:LLM_SPEEDTEST_BASE_URL  自定义下载源（设置后只用这一个源；默认依次尝试 GitHub raw 与 jsDelivr 各节点）
 #   $env:LLM_SPEEDTEST_DIR       本地安装目录（默认 $HOME\llm-speedtest）
 #   $env:LLM_SPEEDTEST_LANG      界面语言 zh / en（设置后不再询问，并记住这次的选择）
+#   $env:LLM_SPEEDTEST_NO_COMMAND=1  不安装短命令 llmspeed
 
 function Invoke-LlmSpeedtest {
     param(
@@ -370,6 +371,14 @@ function Invoke-LlmSpeedtest {
                         Remove-Item -Path "$corpusPath.new" -Force -ErrorAction SilentlyContinue
                     }
                 }
+                # 短命令 llmspeed 靠它再次启动；下不到就保留旧的，不影响这次测速
+                $ps1Path = Join-Path $InstallDir "run.ps1"
+                if ((Download-FileSafe -Url "$base/run.ps1" -Dest "$ps1Path.new") -and
+                    (Select-String -Path "$ps1Path.new" -Pattern "function Invoke-LlmSpeedtest" -SimpleMatch -Quiet)) {
+                    Move-Item -Path "$ps1Path.new" -Destination $ps1Path -Force
+                } else {
+                    Remove-Item -Path "$ps1Path.new" -Force -ErrorAction SilentlyContinue
+                }
                 $downloaded = $true
                 break
             }
@@ -400,8 +409,43 @@ function Invoke-LlmSpeedtest {
         }
     }
 
+    # --- 安装短命令 llmspeed ---
+    # 放进系统默认就在 PATH 里的用户目录 WindowsApps，不改 PATH、不要管理员权限；名字被别的软件占用时不覆盖。
+    # 任何一步失败都不影响测速。
+    function Install-ShortCommand {
+        if ($env:LLM_SPEEDTEST_NO_COMMAND -or -not $env:LOCALAPPDATA -or -not $env:APPDATA) { return $false }
+        $source = Join-Path $InstallDir "run.ps1"
+        if (-not (Test-Path $source)) { return $false }
+        $binDir = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"
+        $onPath = @($env:PATH -split ";" | Where-Object { $_.TrimEnd("\") -eq $binDir }).Count -gt 0
+        if (-not $onPath -or -not (Test-Path $binDir)) { return $false }
+        $cmdPath = Join-Path $binDir "llmspeed.cmd"
+        $found = Get-Command llmspeed -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found -and $found.Source -ne $cmdPath) { return $false }
+        $isNew = -not (Test-Path $cmdPath)
+        if (-not $isNew -and -not (Select-String -Path $cmdPath -Pattern "llm-speedtest launcher" -SimpleMatch -Quiet)) { return $false }
+
+        # Windows PowerShell 5.1 把没有 BOM 的文件当成 ANSI 读，中文会乱码甚至报错，所以另存一份带 BOM 的
+        $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+        $launchDir = Join-Path $env:APPDATA "llm-speedtest"
+        New-Item -ItemType Directory -Path $launchDir -Force | Out-Null
+        $text = [System.IO.File]::ReadAllText($source, [System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText((Join-Path $launchDir "run.ps1"), $text, $utf8Bom)
+
+        $lines = @("@echo off", "rem llm-speedtest launcher", "setlocal")
+        if ($env:LLM_SPEEDTEST_DIR) { $lines += "set `"LLM_SPEEDTEST_DIR=$InstallDir`"" }
+        $lines += 'powershell -NoProfile -ExecutionPolicy Bypass -File "%APPDATA%\llm-speedtest\run.ps1" %*'
+        Set-Content -Path $cmdPath -Value $lines -Encoding Oem
+        if ($isNew) { Write-Ok (Tr "已添加短命令，以后再测直接输入：llmspeed" "Short command added. To run again, just type: llmspeed") }
+        return $true
+    }
+    $hasCommand = $false
+    try { $hasCommand = Install-ShortCommand } catch {}
+
     # --- 第 3 步：启动测速工具 ---
     Push-Location $InstallDir
+    $prevCommandEnv = $env:LLM_SPEEDTEST_COMMAND
+    if ($hasCommand) { $env:LLM_SPEEDTEST_COMMAND = "llmspeed" }
     $prevLangEnv = $env:LLM_SPEEDTEST_LANG
     $env:LLM_SPEEDTEST_LANG = $script:UiLang
     try {
@@ -416,6 +460,7 @@ function Invoke-LlmSpeedtest {
         & $py.Exe @pyArgs
     } finally {
         $env:LLM_SPEEDTEST_LANG = $prevLangEnv
+        $env:LLM_SPEEDTEST_COMMAND = $prevCommandEnv
         Pop-Location
     }
 }

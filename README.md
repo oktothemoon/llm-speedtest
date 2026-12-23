@@ -29,7 +29,7 @@
 >
 > 🧭 **还没装模型？** 不用跑命令，先打开 [本地大模型配置选择器（itbanana.com/llm-hardware）](https://itbanana.com/llm-hardware)，选好显卡和内存，就能看到预估速度和同款硬件的实测成绩。
 
-支持所有本机运行中的 OpenAI 兼容接口（`llama.cpp`、`Strata`、`Basalt`、`vLLM`、`SGLang`、`Ollama`、`LM Studio`、`Unsloth Desktop`、`Jan`、`Atomic Chat`、`MLX`、`Splash`、`Radiance`、`Project Maya`、`Avalon`、`NInfer`、`Seppia`、`Halocline`、`Xolotl`、`qwen4_fast` 等）。
+支持所有本机运行中的 OpenAI 兼容接口（`llama.cpp`、`Strata`、`Basalt`、`vLLM`、`SGLang`、`Ollama`、`LM Studio`、`Unsloth Desktop`、`Jan`、`Atomic Chat`、`MLX`、`Splash`、`Radiance`、`Project Maya`、`Avalon`、`NInfer`、`Seppia`、`Halocline`、`Xolotl`、`qwen4_fast`、`Gufo`、`Halogen`、`Loom`、`Crimson`、`Saber`、`B-Line` 等）。
 
 > **仅限本机实测**：为保证硬件规格 100% 真实可信，本工具仅允许在运行大模型的本机测速（`127.0.0.1` / `localhost` / 本机网卡 IP）。如果模型跑在远端 Linux 服务器上，请先 SSH 登录后直接在该服务器上运行。
 
@@ -48,6 +48,8 @@ curl -fsSL https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.
 ```powershell
 irm https://raw.githubusercontent.com/oktothemoon/llm-speedtest/main/run.ps1 | iex
 ```
+
+> ⚡ **再测一次不用找这条命令**：安装时会顺便添加短命令，以后在终端输入 `llmspeed` 即可（会自动更新到最新版，参数照常可用，如 `llmspeed --quick`）。它只放进你自己就能写入的目录，不需要管理员权限；macOS / Linux 需要修改终端配置文件时会先问你。不想要的话，运行前设置环境变量 `LLM_SPEEDTEST_NO_COMMAND=1`；想删除，删掉 `llmspeed` 这个文件（Windows 为 `llmspeed.cmd`）即可。
 
 > 🌐 **报 `curl: (35) TLS connect error`、`unexpected eof`，或者长时间没反应？** 这是网络临时连不上 GitHub（国内网络常见），过一两分钟重新运行即可。多次失败的话，macOS / Linux 可以改用 jsDelivr 镜像：`curl -fsSL https://cdn.jsdelivr.net/gh/oktothemoon/llm-speedtest@main/run.sh | bash`。
 
@@ -110,7 +112,8 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 - **只在本机看一眼、不上传**：接口和模型名都认不出量化时，会读取占用该端口的推理进程的启动命令和它打开的权重文件名，只从中取出量化名（如 `IQ3_XXS`），命令和路径本身不保存、不上传。Splash 和 qwen4_fast 的接口不报版本号，会读取它们在本机的安装记录（Splash 安装目录里的 `release.json`、`~/.qwen4_fast/state.json`），只取版本号。
 - **本地随机匿名 `client_id`**：首次运行时会在本地生成并保存一个纯随机 UUID（`~/.config/llm-speedtest/client_id`，不含任何机器或个人隐私），方便你日后升级显卡/内存或调优后再测速时关联历史成绩；如需完全不附带可加 `--anonymous` 或删除本地文件。
 - **署名只记在本机**：填过的天梯署名保存在 `~/.config/llm-speedtest/nickname`，终端和网页共用，方便下次直接沿用；清空署名或终端里输入 `-` 即删除。加 `--anonymous` 时不会带出，`--yes` / `--non-interactive` 也不会自动使用。
-- **上传前明文可见**：界面和终端都会完整展示即将发送的 JSON，默认需你手动确认才会上传。
+- **上传前明文可见**：网页会完整展示即将发送的 JSON；终端先显示成绩单，确认上传时按 `v` 查看完整 JSON（`--dry-run`、`--yes` 和非交互运行会直接打印）。默认需你手动确认才会上传。
+- **补传提醒**：你确认过上传、但因网络或服务端故障没传上去的成绩，下次在终端启动时会问你要不要补传；选择不上传的成绩不会提醒。
 - **网页自动发布**：首次需要确认。勾选「以后测速完成后自动发布成绩」并成功提交后，测速机当前系统账号向同一地址提交的后续网页测速会自动发布成绩，只带选填的署名，不带备注。可在测速按钮上方关闭。共享账号请保持手动确认。
 - **服务端不保存原始 IP**：接收端仅使用加盐单向哈希做每小时限流与同机去重。
 - **零第三方依赖**：全部代码只有 `speedtest.py` 和 `ui.py` 两个纯 Python 标准库文件（另有测速题目文本 `prompt-corpus.txt`，取自公版的福尔摩斯小说），不放心可以直接丢给你的 AI 检查源码后再运行。
@@ -149,7 +152,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 - 优先读取引擎精确返回的 `timings`（`predicted_per_second` / `prompt_per_second`），同时独立记录客户端 SSE 流式测算的 `sse_tg_tps` 供服务端交叉校验。
 - Ollama 自动改走原生 `/api/chat` 接口，读取引擎内部计时（`prompt_eval_duration` / `eval_duration`），并通过 `/api/ps` 读取实际分配的上下文长度，超出的档位自动跳过（Ollama 的 OpenAI 兼容接口会静默截断超长输入）。
 - 用 llama.cpp 跑自带 MTP 层的模型（如 Qwen4）却没有草稿统计时，会提示：llama-server 默认不开投机解码，要加 `--spec-type draft-mtp` 才会用上。
-- 引擎、版本、量化、KV Cache 精度和草稿器优先读取推理服务自报的信息（如 Strata / Maya 的 `/metrics`、`/health`（Strata 记的是引擎版本号，如 `0.1.81`，不是应用版本号 `0.2.x`；决定速度的是引擎），SGLang 的 `/get_server_info`，vLLM 的 `/version` 和 `/metrics`，Splash 的 `/status`，Ollama 的 `/api/version`、`/api/ps` 和 `/api/show`（Mac 上用 MLX 跑的 safetensors 模型记为 `mlx`，GGUF 模型记为 `llamacpp`），llama.cpp 的 `/props`（读不到时用测速回复里的 `system_fingerprint` 补版本号），LM Studio 的 `/api/v0/models`（同一个模型可能用 llama.cpp、MLX 或 Splash 跑，会发一个只生成 1 个 token 的原生请求，从回复的 `runtime` 读出实际用的引擎；用 Splash 时同时记下 Splash 版本号），Unsloth 的 `/api/inference/status`；Avalon 的进程名和 `build_info` 与 llama.cpp 相同，靠 `/props` 里模型文件名带的 `-Avalon-` 或开了 `--metrics` 后的 `avalon:` 指标认出；Xolotl 的 `service` 仍写 `strata`，以 `service_name` 为准；qwen4_fast 的引擎、量化、投机解码模式和上下文上限都读自 `/health`，用 `--engine-cmd` 自定义启动时读不到 KV 精度，需手动填写）。接口和模型名都没有量化信息时，再从推理进程的启动命令和权重文件名里找（Docker 里的服务、其他用户的进程读不到；同时有两种量化、分不清时不猜），还认不出才会询问：终端按引擎列出常见量化，输入编号或名称即可，回车跳过；网页版在量化输入框里提供同样的下拉建议。读哪个接口、哪个字段写在 [`probe-rules.json`](probe-rules.json) 里，脚本会尝试从天梯图服务端拉取最新版，引擎改了字段名无需更新脚本。上传数据中的 `detected_from` 标明每项是服务自报（`server`）、实测草稿统计（`timings`）、模型名推断（`name`）、弱信号猜测（`guess`）还是用户填写（`user`）。
+- 引擎、版本、量化、KV Cache 精度和草稿器优先读取推理服务自报的信息（如 Strata / Maya 的 `/metrics`、`/health`（Strata 记的是引擎版本号，如 `0.1.81`，不是应用版本号 `0.2.x`；决定速度的是引擎），SGLang 的 `/get_server_info`，vLLM 的 `/version` 和 `/metrics`，Splash 的 `/status`，Ollama 的 `/api/version`、`/api/ps` 和 `/api/show`（Mac 上用 MLX 跑的 safetensors 模型记为 `mlx`，GGUF 模型记为 `llamacpp`），llama.cpp 的 `/props`（读不到时用测速回复里的 `system_fingerprint` 补版本号），LM Studio 的 `/api/v0/models`（同一个模型可能用 llama.cpp、MLX 或 Splash 跑，会发一个只生成 1 个 token 的原生请求，从回复的 `runtime` 读出实际用的引擎；用 Splash 时同时记下 Splash 版本号），Unsloth 的 `/api/inference/status`；Avalon 的进程名和 `build_info` 与 llama.cpp 相同，靠 `/props` 里模型文件名带的 `-Avalon-` 或开了 `--metrics` 后的 `avalon:` 指标认出；Xolotl 的 `service` 仍写 `strata`，以 `service_name` 为准；qwen4_fast 的引擎、量化、投机解码模式和上下文上限都读自 `/health`，用 `--engine-cmd` 自定义启动时读不到 KV 精度，需手动填写；Gufo、Saber、B-Line 靠 `/v1/models` 的 `owned_by` 认出，Halogen、Loom、Crimson 靠 `/metrics` 的指标前缀认出；服务自报了不认识的引擎名时不猜，由你填写）。接口和模型名都没有量化信息时，再从推理进程的启动命令和权重文件名里找（Docker 里的服务、其他用户的进程读不到；同时有两种量化、分不清时不猜），还认不出才会询问：终端按引擎列出常见量化，输入编号或名称即可，回车跳过；网页版在量化输入框里提供同样的下拉建议。读哪个接口、哪个字段写在 [`probe-rules.json`](probe-rules.json) 里，脚本会尝试从天梯图服务端拉取最新版（比脚本自带的旧就不用），引擎改了字段名无需更新脚本。上传数据中的 `detected_from` 标明每项是服务自报（`server`）、实测草稿统计（`timings`）、模型名推断（`name`）、弱信号猜测（`guess`）还是用户填写（`user`）。
 - 服务端返回草稿统计（`draft_n` / `draft_n_accepted`）时自动记为开启投机解码，并记录每档的草稿接受率；Strata / Basalt / Maya / Avalon 默认开启 MTP，NInfer / Seppia / Halocline / Xolotl / qwen4_fast 也支持投机解码（qwen4_fast 的 Hybrid 是 DFlash2 + Prompt Lookup，不是 MTP），开关对成绩影响极大，服务端没报告时会先发一个很短的请求确认，仍无法确认才会询问。
 - 本机同时运行多个推理服务时，会列出来让你选择要测哪一个，并提醒其它服务会占用显存 / 内存、拉低成绩。
 - 多张不同型号显卡都加载了模型时（如 RTX 5090 + RTX 5060 Ti），成绩会附带 `gpu_mix` 标记为混搭配置，不按单卡排名。
@@ -160,6 +163,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 
 ```bash
 python3 -m unittest test_speedtest.py
+python3 run_tests.py   # 同样的测试，多进程并行，快几倍
 # Windows:
 python -m unittest test_speedtest.py
 ```

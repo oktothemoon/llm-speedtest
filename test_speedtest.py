@@ -1909,6 +1909,171 @@ class SavedNicknameTests(unittest.TestCase):
         self.assertEqual((found["local_endpoint"], found["local_models"]), (ep, ["m-Q4_K_M"]))
 
 
+class RetryAndReviewTests(unittest.TestCase):
+    """没传上去的成绩下次启动时提醒补传；终端确认上传时按 v 才打印完整 JSON。"""
+    URL = "http://127.0.0.1:9/submit"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"LLM_SPEEDTEST_CLIENT_ID_FILE": os.path.join(tmp.name, "client_id")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _payload(self, name="m"):
+        return {"client_id": "c", "hardware": {}, "model": {"model_raw": name},
+                "results": [{"ctx_prompt": 1024, "tg_tps": 50.0}]}
+
+    def _upload(self, effect, flags="", path=None):
+        path = path or speedtest.save_pending_payload(self._payload())
+        with mock.patch.object(speedtest, "http_json", side_effect=effect), \
+                mock.patch.object(speedtest, "print_upload_ceremony"), mock.patch("sys.stderr", io.StringIO()):
+            speedtest.upload_payload(self._payload(), self.URL, None, path, retry_flags=flags)
+        return path
+
+    def _http_error(self, code):
+        return speedtest.urllib.error.HTTPError(self.URL, code, "x", {}, io.BytesIO(b"{}"))
+
+    def _offer(self, answer, effect=None):
+        """返回 (提问次数, 发出去的内容)。"""
+        sent = []
+
+        def send(_url, payload=None, **_kw):
+            sent.append(payload)
+            if effect:
+                raise effect
+            return {"ok": True}
+
+        with mock.patch("builtins.input", side_effect=answer if isinstance(answer, type) else lambda _p="": answer) as ask, \
+                mock.patch.object(speedtest, "http_json", side_effect=send), \
+                mock.patch.object(speedtest, "print_upload_ceremony"), mock.patch("sys.stderr", io.StringIO()):
+            speedtest.offer_retries(self.URL, None)
+        return ask.call_count, sent
+
+    def test_only_failures_worth_retrying_are_remembered(self):
+        speedtest.save_pending_payload(self._payload())   # 用户自己没上传的
+        self.assertEqual(speedtest.find_retries(self.URL), [])
+        self._upload(self._http_error(400))
+        self.assertEqual(speedtest.find_retries(self.URL), [])
+        a, b = self._upload(self._http_error(503)), self._upload(OSError("offline"))
+        self.assertEqual([p for p, _d, _a in speedtest.find_retries(self.URL)], [a, b])
+        self.assertEqual(speedtest.find_retries("https://other.example/submit"), [])
+        self._upload(None, path=a)   # 传上去了就不再提醒
+        self.assertEqual([p for p, _d, _a in speedtest.find_retries(self.URL)], [b])
+
+    def test_enter_uploads_everything_and_keeps_anonymity(self):
+        self._upload(OSError("offline"))
+        self._upload(OSError("offline"), flags=" --anonymous")
+        asked, sent = self._offer("")
+        self.assertEqual((asked, len(sent)), (1, 2))
+        self.assertIn("client_id", sent[0])
+        self.assertNotIn("client_id", sent[1])
+        self.assertEqual(self._offer("")[0], 0)
+
+    def test_no_stops_reminding_but_keeps_the_file(self):
+        path = self._upload(OSError("offline"))
+        self.assertEqual(self._offer("n"), (1, []))
+        self.assertEqual(self._offer("")[0], 0)
+        self.assertTrue(os.path.exists(path))
+
+    def test_ctrl_c_never_uploads_and_asks_again_next_time(self):
+        self._upload(OSError("offline"))
+        self.assertEqual(self._offer(KeyboardInterrupt), (1, []))
+        self.assertEqual(len(speedtest.find_retries(self.URL)), 1)
+
+    def test_still_offline_stops_after_the_first(self):
+        self._upload(OSError("offline"))
+        self._upload(OSError("offline"))
+        self.assertEqual(len(self._offer("y", OSError("offline"))[1]), 1)
+        self.assertEqual(len(speedtest.find_retries(self.URL)), 2)
+
+    def _finish(self, answers, *flags):
+        left, out = iter(answers), io.StringIO()
+        with mock.patch.object(speedtest, "resolve_endpoint", return_value=("http://127.0.0.1:9/v1", ["m"])), \
+                mock.patch.object(speedtest, "run_interactive_wizard", return_value=("m", "1k")), \
+                mock.patch.object(speedtest, "run_benchmark_tiers", return_value=[
+                    {"ctx_prompt": 1024, "tg_tps": 10.0, "pp_tps": 100.0, "ttft_ms": 5, "runs": 1, "source": "timings"}]), \
+                mock.patch.object(speedtest, "upload_payload", return_value=0) as up, \
+                mock.patch("builtins.input", side_effect=lambda _p="": next(left)), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", io.StringIO()):
+            speedtest.main(["--endpoint", "9", "--hw-raw", "x", *flags])
+        return up.call_count, out.getvalue().count('"schema_version"')
+
+    def test_json_is_shown_on_demand(self):
+        self.assertEqual(self._finish(["", "", ""], "--interactive"), (1, 0))
+        self.assertEqual(self._finish(["", "", "v", ""], "--interactive"), (1, 1))
+        self.assertEqual(self._finish(["", "", "v", "n"], "--interactive"), (0, 1))
+        # 没人看着提问时照旧完整打印
+        self.assertEqual(self._finish([], "--yes"), (1, 1))
+        self.assertEqual(self._finish([], "--interactive", "--dry-run"), (0, 1))
+
+
+@unittest.skipIf(os.name == "nt" or not shutil.which("bash") or not shutil.which("curl"), "needs bash and curl")
+class ShortCommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = os.path.realpath(tmp.name)
+        self.web, self.inst = os.path.join(self.home, "web"), os.path.join(self.home, "my inst")
+        self.bin = os.path.join(self.home, ".local", "bin")
+        os.makedirs(self.web)
+        self.script = os.path.join(os.path.dirname(os.path.abspath(speedtest.__file__)), "run.sh")
+        shutil.copy(self.script, self.web)
+        self._write(os.path.join(self.web, "speedtest.py"),
+                    'CLIENT_VERSION = "1"\nimport os, sys\nprint("RAN", os.environ.get("LLM_SPEEDTEST_COMMAND"), sys.argv[1:])\n')
+        self._write(os.path.join(self.web, "ui.py"), 'UI_VERSION = "1"\n')
+        self._write(os.path.join(self.web, "prompt-corpus.txt"), "x")
+
+    def _write(self, path, text):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _run(self, *cmd, on_path=True, **extra):
+        # PATH 里只放系统目录和临时目录，不会写到真实的 /opt/homebrew/bin 等位置
+        dirs = [os.path.dirname(sys.executable), "/usr/bin", "/bin"]
+        dirs = [d for d in dirs if d not in ("/opt/homebrew/bin", "/usr/local/bin")]
+        os.makedirs(os.path.join(self.home, "py"), exist_ok=True)
+        link = os.path.join(self.home, "py", "python3")
+        if not os.path.exists(link):
+            os.symlink(sys.executable, link)
+        path = [os.path.join(self.home, "py")] + ([self.bin] if on_path else []) + dirs
+        env = {"HOME": self.home, "PATH": ":".join(path), "SHELL": "/bin/zsh", "LLM_SPEEDTEST_LANG": "zh",
+               "LLM_SPEEDTEST_DIR": self.inst, "LLM_SPEEDTEST_BASE_URL": "file://" + self.web, **extra}
+        p = subprocess.run(list(cmd) or ["bash", self.script], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", timeout=60, start_new_session=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p.stdout
+
+    def test_command_is_installed_and_starts_the_tool_again(self):
+        os.makedirs(self.bin)
+        out = self._run()
+        self.assertIn("以后再测直接输入：llmspeed", out)
+        self.assertIn("RAN llmspeed []", out)
+        # 短命令自己记得安装目录（含空格），参数原样传过去
+        out = self._run("llmspeed", "--note", "a b", LLM_SPEEDTEST_DIR="")
+        self.assertIn("RAN llmspeed ['--note', 'a b']", out)
+        self.assertNotIn("已添加短命令", out)
+
+    def test_other_program_with_the_same_name_is_left_alone(self):
+        os.makedirs(self.bin)
+        other = os.path.join(self.bin, "llmspeed")
+        self._write(other, "#!/bin/sh\necho other\n")
+        os.chmod(other, 0o755)
+        self.assertIn("RAN None", self._run())
+        with open(other, encoding="utf-8") as f:
+            self.assertIn("echo other", f.read())
+
+    def test_profile_is_never_changed_without_asking(self):
+        self.assertIn("RAN None", self._run(on_path=False))   # 没有终端可问
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".zshrc")))
+        self.assertFalse(os.path.exists(self.bin))
+
+    def test_opt_out(self):
+        os.makedirs(self.bin)
+        self.assertIn("RAN None", self._run(LLM_SPEEDTEST_NO_COMMAND="1"))
+        self.assertEqual(os.listdir(self.bin), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -3200,6 +3365,22 @@ class ProbeRulesTests(unittest.TestCase):
         self.assertEqual(speedtest._PROBE_RULES_SOURCE, "builtin")
 
 
+    def test_older_server_copy_is_not_used(self):
+        # the site's copy may lag behind a new release: it must not take away the new engines' rules
+        rule = {"field": "kv", "get": "/metrics", "key": "engine.kv_dtype"}
+        now = speedtest.PROBE_RULES_REVISION
+        os.environ["LLM_SPEEDTEST_PROBE_RULES"] = ""
+        for revision, source in ((None, "builtin"), (now - 1, "builtin"), (now, "remote"), (now + 1, "remote")):
+            body = {"version": 1, "rules": [rule]}
+            if revision is not None:
+                body["revision"] = revision
+            ep = _serve_routes(self, {"GET /probe-rules": (200, body)})
+            speedtest._PROBE_RULES_CACHE = None
+            with mock.patch.object(speedtest, "DEFAULT_PROBE_RULES_URL", ep[:-3] + "/probe-rules"):
+                speedtest.load_probe_rules()
+            self.assertEqual(speedtest._PROBE_RULES_SOURCE, source, revision)
+
+
 class ApplySelfReportTests(unittest.TestCase):
     def _args(self, **kw):
         import argparse
@@ -3779,6 +3960,68 @@ class ForkAndCudaEngineTests(unittest.TestCase):
                 mock.patch.object(speedtest, "_detect_local_process_engine", return_value=None):
             for name, want in (("Bonsai-GSQ-RCO.ninfer", "ninfer"), ("Qwen3.8-27B-UD-Q4_K_XL-vision.halo", "halocline")):
                 self.assertEqual(speedtest.infer_engine_auto("http://127.0.0.1:1/v1", name), want)
+
+
+class AmdAndIntelEngineTests(unittest.TestCase):
+    """Gufo, Halogen, Loom, Crimson, Saber and B-Line, with routes shaped like their sources and docs (2026-12)."""
+
+    MODEL = "qwen4-35b-a3b"
+
+    def _props(self, build):
+        return (200, {"build_info": build, "total_slots": 1, "default_generation_settings": {"n_ctx": 131072}})
+
+    def _models(self, owner, **extra):
+        return (200, {"object": "list", "data": [{"id": self.MODEL, "object": "model", "owned_by": owner, **extra}]})
+
+    def _check(self, routes, engine, version=None, drafter=None):
+        ep = _serve_routes(self, routes, model=self.MODEL)
+        rep = speedtest.probe_server(ep, self.MODEL)
+        self.assertEqual((rep.get("engine"), rep.get("engine_version"), rep.get("drafter")), (engine, version, drafter))
+        self.assertEqual(speedtest.infer_engine_auto(ep, self.MODEL), engine)
+
+    def test_llama_shaped_servers_are_not_llamacpp(self):
+        self._check({"GET /v1/models": self._models("gufo"), "GET /props": self._props("0.40.0 (37f2000)"),
+                     "GET /metrics": (200, "llamacpp:requests_processing 0\n")}, "gufo", "0.40.0")
+        self._check({"GET /v1/models": self._models("x"), "GET /props": self._props("0.24.1"),
+                     "GET /metrics": (200, "llamacpp:requests_processing 0\nhalogen:requests_total 3\n")},
+                    "halogen", "0.24.1")
+
+    def test_bline_is_not_vllm(self):
+        metrics = (200, "vllm:prompt_tokens_total 0\nxenithium:kv_pool_tokens 9\n")
+        self._check({"GET /v1/models": self._models("xenithium", build="v1.5.1-3-gabc", drafter="/m/Qwen4-DFlash2 int8"),
+                     "GET /metrics": metrics, "GET /version": (200, {"version": "0.2.0"})}, "bline", "1.5.1", "dflash2")
+        self._check({"GET /v1/models": self._models("xenithium", drafter="something new"), "GET /metrics": metrics}, "bline")
+
+    def test_saber_loom_crimson(self):
+        self._check({"GET /v1/models": self._models("saber"), "GET /metrics": (200, "saber:prompt_tokens_total 1\n"),
+                     "GET /v1/stats": (200, {"object": "saber.stats", "system_fingerprint": "saber-0.3.1"})},
+                    "saber", "0.3.1")
+        self._check({"GET /v1/models": self._models("local"),
+                     "GET /metrics": (200, "loom_serve_server_latency_available 1\n")}, "loom")
+        self._check({"GET /metrics": (200, "# TYPE amd_engine_model_loaded gauge\namd_engine_model_loaded 1\n")}, "crimson")
+
+    def test_unlisted_engine_is_left_for_the_user(self):
+        # MBufo (a Gufo fork) copies llama-server's /props but is not llama.cpp
+        for routes in ({"GET /v1/models": self._models("mbufo"), "GET /props": self._props("b1")},
+                       {"GET /v1/models": self._models("local"), "GET /props": self._props("NewEngine 1.2.0")}):
+            ep = _serve_routes(self, routes, model=self.MODEL)
+            self.assertIsNone(speedtest.infer_engine_auto(ep, self.MODEL))
+
+    def test_llamacpp_and_wrappers_still_recognized(self):
+        for owner, build in (("llamacpp", "b6123-abcdef0"), ("llama-swap", "b1-abc1234"), ("local", "llama.cpp 1.2.3"),
+                             ("user", "unknown"), ("organization_owner", "build 0.1.2")):
+            ep = _serve_routes(self, {"GET /v1/models": self._models(owner), "GET /props": self._props(build)}, model=self.MODEL)
+            self.assertEqual(speedtest.infer_engine_auto(ep, self.MODEL), "llamacpp", (owner, build))
+
+    def test_names_ports_and_quants(self):
+        for text, want in (("gufo", "gufo"), ("halogen-flash-server", "halogen"), ("loom-serve", "loom"), ("crimson", "crimson"),
+                           ("amd-engine", "crimson"), ("saber", "saber"), ("xenithium-ds41-1214", "bline"),
+                           ("B-Line", "bline"), ("mbufo", None), ("bloom-7b", None)):
+            self.assertEqual(speedtest.infer_engine_from_text(text), want, text)
+        for port in (8731, 8090):
+            self.assertIn(port, speedtest.COMMON_PORTS)
+            self.assertIn(f"http://127.0.0.1:{port}/v1", speedtest.COMMON_ENDPOINTS)
+        self.assertEqual(speedtest.infer_quant("Qwen4-35B-A3B-FITQ"), "FITQ")
 
 
 class ProcessQuantTests(unittest.TestCase):
@@ -4862,7 +5105,8 @@ class EngineUpgradeTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(speedtest._KNOWN_ENGINES, tuple(ids))
         self.assertEqual(set(speedtest.MTP_SENSITIVE_ENGINES),
-                         {"strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast"})
+                         {"strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast",
+                          "gufo", "halogen", "loom", "crimson", "saber", "bline"})
         for e in speedtest.ENGINES:
             self.assertTrue(e["zh"] and e["en"], e["id"])
             self.assertFalse(self.CJK.search(e["en"]), e["id"])

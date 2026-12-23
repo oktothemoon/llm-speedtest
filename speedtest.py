@@ -38,7 +38,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.96"
+CLIENT_VERSION = "0.3.97"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -800,6 +800,14 @@ ENGINES: Tuple[Dict[str, Any], ...] = (
     {"id": "xolotl", "zh": "Xolotl（Strata 分叉）", "en": "Xolotl (Strata fork)", "mtp": True, "quants": _GSQ_QUANT_CHOICES},
     {"id": "qwen4_fast", "zh": "qwen4_fast（Qwen4-35B-A3B 专用）", "en": "qwen4_fast (Qwen4-35B-A3B only)", "mtp": True,
      "quants": ("IQ3_XXS", "UD-IQ4_XS", "NVFP4")},
+    {"id": "gufo", "zh": "Gufo（AMD Strix Halo）", "en": "Gufo (AMD Strix Halo)", "mtp": True, "quants": _GGUF_QUANT_CHOICES},
+    {"id": "halogen", "zh": "Halogen（AMD Strix Halo）", "en": "Halogen (AMD Strix Halo)", "mtp": True},
+    {"id": "loom", "zh": "Loom（AMD 官方）", "en": "Loom (by AMD)", "mtp": True, "quants": _GGUF_QUANT_CHOICES},
+    {"id": "crimson", "zh": "Crimson（AMD 显卡，原 AMD-Engine）", "en": "Crimson (AMD GPUs, formerly AMD-Engine)", "mtp": True,
+     "quants": ("UD-IQ4_XS", "IQ4_XS")},
+    {"id": "saber", "zh": "Saber（AMD R9700）", "en": "Saber (AMD R9700)", "mtp": True, "quants": ("FITQ", "EXL3-V2")},
+    {"id": "bline", "zh": "B-Line（Intel Arc 显卡）", "en": "B-Line (Intel Arc GPUs)", "mtp": True,
+     "quants": ("INT4", "INT8", "MXFP4")},
 )
 
 
@@ -828,6 +836,20 @@ def infer_engine_from_text(text: str) -> Optional[str]:
         return "basalt"
     if re.search(r"\bstrata\b", low):
         return "strata"
+    # 以下几个也模仿 llama-server 或 vLLM 的接口，名字要在 llama.cpp / vLLM 之前判断
+    if re.search(r"\bgufo\b", low):
+        return "gufo"
+    if re.search(r"\bhalogen\b", low):
+        return "halogen"
+    if re.search(r"\bloom(?:-serve)?\b", low):
+        return "loom"
+    if re.search(r"\bcrimson\b|\bamd[-_]engine\b", low):
+        return "crimson"
+    if re.search(r"\bsaber\b", low):
+        return "saber"
+    # B-Line 的服务自称 xenithium
+    if re.search(r"\bxenithium\b|\bb-?line\b", low):
+        return "bline"
     # Radiance（AMD 专用引擎）也提供 llama-server 兼容接口，必须排在 llama.cpp 之前
     if re.search(r"\bradiance\b", low):
         return "radiance"
@@ -935,6 +957,40 @@ def _detect_http_engine(endpoint: str, api_key: Optional[str] = None, shape_gues
 _AVALON_MODEL_RE = re.compile(r"(?<![a-z0-9])avalon(?![a-z0-9])", re.IGNORECASE)
 
 
+# /v1/models 的 owned_by 里不代表引擎名的常见值（llama.cpp、代理和各种服务的占位写法）
+_GENERIC_OWNERS = {"llamacpp", "llama.cpp", "llama-swap", "litellm", "library", "local", "user", "me", "system", "openai",
+                   "organization", "organization_owner", "organization-owner", "unknown", "none", "null", "custom", "default"}
+
+
+def names_unlisted_engine(endpoint: str, api_key: Optional[str] = None) -> bool:
+    """True when a local server names itself as something we do not know (e.g. MBufo).
+
+    Many engines copy llama-server's /props, so its shape alone must not turn them into llama.cpp."""
+    if not endpoint or not is_local_endpoint(endpoint):
+        return False
+    root = re.sub(r"/v1$", "", endpoint.rstrip("/"), flags=re.IGNORECASE)
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    def _get(path: str) -> Dict[str, Any]:
+        try:
+            with _urlopen(urllib.request.Request(root + path, headers=headers), timeout=1.5) as resp:
+                obj = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore"))
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+
+    owner = _dig(_get("/v1/models"), "data.0.owned_by")
+    if isinstance(owner, str) and owner.strip() and owner.strip().lower() not in _GENERIC_OWNERS:
+        if infer_engine_from_text(owner) != "llamacpp":
+            return True
+    # llama.cpp 的 build_info 是 b1234-abc1234；写成「名字 + 版本号」的是别的引擎
+    build = _get("/props").get("build_info")
+    m = re.match(r"\s*([A-Za-z][A-Za-z_.-]{2,}?)[\s/_-]*v?\d+\.\d+", build) if isinstance(build, str) else None
+    return bool(m) and m.group(1).lower() not in ("build", "version") and infer_engine_from_text(m.group(1)) != "llamacpp"
+
+
 def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
     """Best-effort engine detection from model name, local process name, HTTP headers, or port."""
     low_model = (model_name or "").lower()
@@ -969,6 +1025,8 @@ def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = N
     # 模型名带 GSQ-RCO、又没有进程名 / 服务头 / .basalt 文件等明确线索时，按 Strata 兜底（Basalt 也支持该量化）
     if "gsq-rco" in low_model:
         return "strata"
+    if names_unlisted_engine(endpoint, api_key=api_key):
+        return None   # 自报了一个不认识的名字：不猜，留给用户选
     if endpoint and is_local_endpoint(endpoint):
         shape_eng = _detect_http_engine(endpoint, api_key=api_key, shape_guess=True)
         if shape_eng:
@@ -1197,6 +1255,8 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:8888/v1",   # Unsloth Studio / Desktop
     "http://127.0.0.1:1337/v1",   # Jan / Atomic Chat（都跑 llama.cpp）
     "http://127.0.0.1:30000/v1",  # SGLang default
+    "http://127.0.0.1:8731/v1",   # Halogen
+    "http://127.0.0.1:8090/v1",   # Crimson
     "http://127.0.0.1:8081/v1",   # alternate local port
     "http://127.0.0.1:8082/v1",   # alternate local port
     "http://127.0.0.1:18080/v1",  # alternate Strata / llama-server port
@@ -1738,7 +1798,7 @@ def map_model_id(raw: str) -> Optional[str]:
 _QUANT_TOKEN_RE = re.compile(
     r"(?<![a-z0-9])(?:gsq[\s_-]*rco|ista[\s_-]*daslab|modelopt"
     r"|(?:ud-)?(?:iq|tq|q)[1-8](?:r(?:-[sml])?(?:-(?:v\d|rtn))?|ks|k)?(?:_(?:k|xxs|xs|xl|s|m|l|nl|ks|[01]))*"
-    r"|iqr-v\d|w[48]nl\d*(?:a8h?|-i8(?:lm)?)?|exl3(?:-v\d)?"
+    r"|iqr-v\d|fitq|w[48]nl\d*(?:a8h?|-i8(?:lm)?)?|exl3(?:-v\d)?"
     r"|(?:mx|nv)?fp4(?:[-_]dq\d+)?|w\d+a\d+|b?fp?16|fp8|int[48]|awq|gptq|bnb|bitsandbytes|nf4"
     r"|\d(?:\.\d+)?-?bits?|gguf|mlx)(?![a-z0-9])", re.I)
 
@@ -1785,7 +1845,7 @@ def infer_quant(raw: str) -> Optional[str]:
     m = re.search(
         # Radiance 自家格式：IQ4R-V4 / IQ4R-S-V4 / IQ8R-RTN / IQ6R-L、IQR-V4、W4NL64-I8 / W4NL64A8H、EXL3-V3
         # （配方后缀如 -hc8m、-dflash 不算量化名）
-        r"(?<![A-Za-z0-9])(IQ[1-8]R(?:-[SML])?(?:-(?:V\d|RTN))?|IQR-V\d"
+        r"(?<![A-Za-z0-9])(IQ[1-8]R(?:-[SML])?(?:-(?:V\d|RTN))?|IQR-V\d|FITQ"
         r"|W[4-8]NL\d*(?:A8H?|-I8(?:LM)?)?|EXL3(?:-V\d)?)(?![A-Za-z0-9])"
         r"|(UD-(?:IQ[1-4]_[A-Z]+|Q[2-8]_K_[A-Z]+)"
         r"|IQ[1-4]_(?:XXS|XS|S|M|NL|KS|K)"
@@ -2431,7 +2491,7 @@ def http_json(url: str, payload: Optional[Dict[str, Any]] = None, headers: Optio
         return json.loads(resp.read().decode("utf-8"))
 
 
-COMMON_PORTS = [8080, 17880, 9931, 11434, 1234, 1337, 8000, 30000, 8081, 8082, 18080, 8001, 9000, 5000]
+COMMON_PORTS = [8080, 17880, 9931, 11434, 1234, 1337, 8000, 30000, 8731, 8090, 8081, 8082, 18080, 8001, 9000, 5000]
 
 
 def endpoint_candidates(raw: str) -> List[str]:
@@ -2569,6 +2629,7 @@ _LLM_PROC_TIER1 = (
     "strata", "basalt", "llama", "ollama", "lmstudio", "lm-studio", "lms",
     "vllm", "sglang", "mlx", "maya", "radiance", "avalon", "kobold", "tabby", "jan",
     "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast", "atomic",
+    "gufo", "halogen", "loom-serve", "crimson", "amd-engine", "saber", "xenithium", "bline",
     "gpt4all", "localai", "exllama", "ik_llama", "llamafile",
 )
 _LLM_PROC_TIER2 = (
@@ -3029,6 +3090,8 @@ def choose_service_interactive(hits: List[Tuple[str, List[str]]], auth: List[str
 # ---------------------------------------------------------------------------
 DEFAULT_PROBE_RULES_URL = "https://itbanana.com/api/llm-speedtest/probe-rules"
 PROBE_RULES_VERSION = 1
+# 每次改规则加 1（同时更新 probe-rules.json 和网站的副本）；服务端的规则比脚本自带的旧时不采用
+PROBE_RULES_REVISION = 1
 # 远程规则允许的 POST 接口（只读查询；绝不允许 /models/load、/api/pull 这类会改变服务状态的接口）
 _PROBE_POST_ALLOWED = ("/api/show",)
 _PROBE_FIELDS = ("runtime", "engine_version", "kv", "quant", "drafter", "model_hint")
@@ -3047,6 +3110,7 @@ _PROBE_MAPS = ("str", "engine_text", "version_text", "drafter", "after_dot", "lm
 # 同一 field 按顺序取第一个有结果的规则，所以「更权威」的规则要放前面。
 BUILTIN_PROBE_RULES: Dict[str, Any] = {
     "version": PROBE_RULES_VERSION,
+    "revision": PROBE_RULES_REVISION,
     "rules": [
         # ---- runtime：具体是哪个服务（先认「自报身份」最明确的；Maya 的 /props 会自称 Strata，必须排在 /props 之前）
         # Xolotl 的 service 仍写 "strata"，真名在 service_name 和 /props 的 build_info 里，所以要排在 service 之前
@@ -3065,6 +3129,13 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "get": "/api/health", "has": ["studio_root_id", "service"], "value": "unsloth"},
         # Radiance：/version 自报 engine，且它的 /props 模仿 llama-server，所以要排在 /props 之前
         {"field": "runtime", "get": "/version", "key": "engine", "map": "engine_text"},
+        # Gufo、Saber、B-Line 的 owned_by 就是引擎名（B-Line 自称 xenithium）；B-Line 的 /metrics 带 vllm: 指标，
+        # Gufo 和 Halogen 的 /props、/metrics 模仿 llama.cpp，所以都要排在那几条之前
+        {"field": "runtime", "text": "/v1/models", "regex": "\"owned_by\"\\s*:\\s*\"(gufo|saber|xenithium)\"",
+         "map": "engine_text"},
+        {"field": "runtime", "text": "/metrics", "contains": "halogen:", "value": "halogen"},
+        {"field": "runtime", "text": "/metrics", "contains": "loom_serve_", "value": "loom"},
+        {"field": "runtime", "text": "/metrics", "contains": "amd_engine_", "value": "crimson"},
         {"field": "runtime", "get": "/props", "key": "build_info", "map": "engine_text"},
         # Avalon（llama.cpp 的分叉）的 build_info 和上游一样，只能靠 /metrics 的 avalon: 指标（要开 --metrics）
         # 或 /props 里官方模型文件名带的 -Avalon- 认出来
@@ -3094,6 +3165,9 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "engine_version", "only": ["ollama", "ollama-mlx"], "get": "/api/version", "key": "version"},
         {"field": "engine_version", "only": ["unsloth"], "get": "/api/inference/status", "key": "llama_cpp_installed_tag",
          "map": "version_text"},
+        {"field": "engine_version", "only": ["saber"], "get": "/v1/stats", "key": "system_fingerprint", "map": "version_text"},
+        # B-Line 的 /version 是写死的服务端版本，和发布版本号对不上；只认 /v1/models 里的 build
+        {"field": "engine_version", "only": ["bline"], "get": "/v1/models", "key": "data.0.build", "map": "version_text"},
         {"field": "engine_version", "get": "/props", "key": "build_info", "map": "version_text"},
         # ---- kv：KV cache 精度
         {"field": "kv", "get": "/metrics", "key": "engine.kv"},
@@ -3138,6 +3212,9 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
          "equals": False, "value": "off"},
         # qwen4_fast 的 mode：hybrid（默认）/ dflash2 / nospec（不开投机解码）
         {"field": "drafter", "only": ["qwen4_fast"], "get": "/health", "key": "mode", "map": "drafter"},
+        # B-Line 的 drafter 是一段自由文字，只取认识的草稿器名
+        {"field": "drafter", "only": ["bline"], "text": "/v1/models",
+         "regex": "(?i)\"drafter\"\\s*:\\s*\"[^\"]*?(dflash2?|mtp|dspark|eagle3?)", "map": "drafter"},
         {"field": "drafter", "only": ["ollama", "ollama-mlx"], "value": "off"},
         # ---- model_hint：帮助匹配天梯图模型的名字（只在内存里用）
         {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
@@ -3193,11 +3270,17 @@ def sanitize_probe_rules(data: Any, allow_any_post: bool = False) -> Optional[Di
         if "equals" in r and not (r["equals"] is None or isinstance(r["equals"], (bool, int, float, str))):
             continue
         rules.append(r)
-    return {"version": PROBE_RULES_VERSION, "rules": rules} if rules else None
+    if not rules:
+        return None
+    out: Dict[str, Any] = {"version": PROBE_RULES_VERSION, "rules": rules}
+    if isinstance(data.get("revision"), int) and not isinstance(data["revision"], bool):
+        out["revision"] = data["revision"]
+    return out
 
 
 def load_probe_rules() -> Dict[str, Any]:
-    """Built-in rules, replaced by the leaderboard server's copy when it can be fetched (once per process).
+    """Built-in rules, replaced by the leaderboard server's copy when it can be fetched and is not older
+    (once per process).
 
     LLM_SPEEDTEST_PROBE_RULES=builtin keeps the built-in table; =<url> fetches from another address."""
     global _PROBE_RULES_CACHE, _PROBE_RULES_SOURCE
@@ -3205,13 +3288,15 @@ def load_probe_rules() -> Dict[str, Any]:
         return _PROBE_RULES_CACHE
     rules = BUILTIN_PROBE_RULES
     source = "builtin"
-    url = os.environ.get("LLM_SPEEDTEST_PROBE_RULES", "").strip() or DEFAULT_PROBE_RULES_URL
+    custom = os.environ.get("LLM_SPEEDTEST_PROBE_RULES", "").strip()
+    url = custom or DEFAULT_PROBE_RULES_URL
     if url.lower() != "builtin" and url.lower().startswith(("http://", "https://")):
         try:
             req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
             with _urlopen(req, timeout=2.0) as resp:
                 remote = sanitize_probe_rules(json.loads(resp.read(512 * 1024).decode("utf-8")))
-            if remote:
+            # 服务端的副本可能还没跟上新版脚本：比自带的旧就不用，免得丢掉新引擎的规则（自己指定的地址除外）
+            if remote and (custom or remote.get("revision", 0) >= PROBE_RULES_REVISION):
                 rules, source = remote, "remote"
         except Exception:
             pass
@@ -6530,9 +6615,82 @@ def save_pending_payload(payload: Dict[str, Any]) -> Optional[str]:
         return None
 
 
+def command_name() -> str:
+    """How to start this tool again: the short command if the install script set one up."""
+    return os.environ.get("LLM_SPEEDTEST_COMMAND") or ("python speedtest.py" if os.name == "nt" else "python3 speedtest.py")
+
+
+# 用户确认过上传、却因为网络或服务端故障没传上去的成绩，旁边放一个 .retry 文件，下次启动时提醒补传。
+# 用户自己选择不上传的、--dry-run 的都没有这个文件，不会被提醒。
+def mark_retry(path: Optional[str], submit_url: str, anonymous: bool) -> None:
+    if not path:
+        return
+    try:
+        with open(path + ".retry", "w", encoding="utf-8") as f:
+            json.dump({"submit_url": submit_url, "anonymous": anonymous}, f)
+    except OSError:
+        pass
+
+
+def clear_retry(path: Optional[str]) -> None:
+    if not path:
+        return
+    try:
+        os.remove(path + ".retry")
+    except OSError:
+        pass
+
+
+def find_retries(submit_url: str) -> List[Tuple[str, Dict[str, Any], bool]]:
+    """(path, payload, anonymous) of confirmed uploads to this address that failed, oldest first."""
+    d = get_results_dir()
+    out: List[Tuple[str, Dict[str, Any], bool]] = []
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".json.retry"))
+    except OSError:
+        return out
+    for n in names:
+        path = os.path.join(d, n[: -len(".retry")])
+        info, payload = _read_json_file(path + ".retry"), _read_json_file(path)
+        if info.get("submit_url") == submit_url and isinstance(payload.get("results"), list) and payload["results"]:
+            out.append((path, payload, info.get("anonymous") is True))
+    return out
+
+
+def offer_retries(submit_url: str, stats_url: Optional[str], anonymous: bool = False) -> None:
+    """Ask once at startup whether to upload the results that failed last time."""
+    todo = find_retries(submit_url)
+    if not todo:
+        return
+    print(T(f"\n◆ 之前有 {len(todo)} 份成绩没有上传成功：", f"\n◆ {len(todo)} earlier result(s) failed to upload:"), file=sys.stderr)
+    for path, payload, _anon in todo:
+        r = payload["results"][0]
+        when = os.path.basename(path)[:13]
+        when = f"{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}"
+        model = (payload.get("model") or {}).get("model_raw") or "?"
+        print(f"   {when}  {model}  {result_label(r)} {r.get('tg_tps')} tok/s", file=sys.stderr)
+    try:
+        ans = input(T("现在补传吗？[Y/n，直接回车补传，n 不再提醒]：", "Upload now? [Y/n, Enter = upload, n = do not remind me again]: ")).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print("", file=sys.stderr)
+        return
+    if ans in ("n", "no", "否", "不"):
+        for path, _payload, _anon in todo:
+            clear_retry(path)
+        print(T(f"好的，不再提醒。文件还在，想上传时运行：{command_name()} --resubmit",
+                f"OK. The files are kept; to upload one later, run: {command_name()} --resubmit"), file=sys.stderr)
+        return
+    if ans not in ("", "y", "yes", "是"):
+        return
+    for path, _payload, anon in todo:
+        if resubmit(path, submit_url, stats_url, anonymous=anon or anonymous) != 0 and os.path.exists(path + ".retry"):
+            break   # 网络还没恢复，剩下的也传不上去，下次再问
+
+
 def mark_uploaded(path: Optional[str]) -> None:
     if not path:
         return
+    clear_retry(path)
     try:
         os.replace(path, path[: -len(".json")] + ".uploaded.json")
     except OSError:
@@ -7085,6 +7243,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 options=ui_mod.options_from_args(sys.modules[__name__], args),
             )
 
+    if interactive and not args.yes and not args.dry_run:
+        offer_retries(args.submit_url, args.stats_url, anonymous=args.anonymous)
+
     # 1. Detect local hardware first
     hw = resolve_hardware(args)
     vram_hint = T(f" ({hw['vram_gb']}GB 显存)", f" ({hw['vram_gb']}GB VRAM)") if hw.get("vram_gb") else ""
@@ -7340,8 +7501,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         if in_note:
             payload["note"] = in_note
 
-    print(T("\n--- 即将上传的完整明文 JSON（零个人隐私，请核对） ---", "\n--- Full plain JSON to be uploaded (no personal data, please review) ---"))
-    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    def show_json() -> None:
+        print(T("\n--- 即将上传的完整明文 JSON（零个人隐私，请核对） ---", "\n--- Full plain JSON to be uploaded (no personal data, please review) ---"))
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+
+    # 会停下来问的时候不直接打印，免得把成绩单顶出屏幕；按 v 随时能看。其它情况（脚本、AI 调用）照旧完整输出
+    asking = interactive and not args.yes and not args.dry_run
+    if not asking:
+        show_json()
 
     saved_path = save_pending_payload(payload)
 
@@ -7359,20 +7526,30 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(T(f"成绩已保存到 {saved_path}，之后可用 --resubmit 上传。", f"Result saved to {saved_path}; upload it later with --resubmit."), file=sys.stderr)
             return 0
         flush_pending_input()
+        print(T("\n将公开硬件型号、模型和引擎信息、测速成绩，以及你填的署名和备注。",
+                "\nThis publishes your hardware model, model and engine details, results, and the name / note you typed."), file=sys.stderr)
         try:
-            ans = input(T("\n确认将这份实测成绩上传至 itbanana.com 速度天梯图？[Y/n，直接回车立即上榜]：",
-                          "\nUpload this result to the itbanana.com speed leaderboard? [Y/n, Enter = upload]: ")).strip().lower()
+            while True:
+                ans = input(T("确认上传至 itbanana.com 速度天梯图？[Y/n，直接回车立即上榜，v 查看完整 JSON]：",
+                              "Upload to the itbanana.com speed leaderboard? [Y/n, Enter = upload, v = view the full JSON]: ")).strip().lower()
+                if ans != "v":
+                    break
+                show_json()
+                print("", flush=True)
         except (EOFError, KeyboardInterrupt):
             print(T("\n已取消上传，本次测速成绩仅保留在本地。", "\nUpload cancelled; the result stays on this machine."), file=sys.stderr)
             return 0
         if ans and ans not in ("y", "yes"):
             print(T("已取消上传，本次测速成绩仅保留在本地。", "Upload cancelled; the result stays on this machine."), file=sys.stderr)
             if saved_path:
-                print(T(f"  （已保存到 {saved_path}，改主意了可用 --resubmit 上传）",
-                        f"  (saved to {saved_path}; upload it later with --resubmit if you change your mind)"), file=sys.stderr)
+                print(T(f"  （已保存到 {saved_path}，改主意了可运行 {command_name()} --resubmit 上传）",
+                        f"  (saved to {saved_path}; to upload it later, run {command_name()} --resubmit)"), file=sys.stderr)
             return 0
 
-    return upload_payload(payload, args.submit_url, args.stats_url, saved_path)
+    code = upload_payload(payload, args.submit_url, args.stats_url, saved_path)
+    if code == 0 and interactive and os.environ.get("LLM_SPEEDTEST_COMMAND"):
+        print(T(f"\n💡 想再测一次，直接输入：{command_name()}", f"\n💡 To benchmark again, just type: {command_name()}"), file=sys.stderr)
+    return code
 
 
 def upload_payload(
@@ -7385,17 +7562,22 @@ def upload_payload(
     """Upload a finished payload, then show the ranking card. Shared by normal runs and --resubmit."""
     print(T("\n▸ 正在将实测成绩刻入 itbanana.com 速度天梯图...", "\n▸ Uploading the result to the itbanana.com speed leaderboard..."), file=sys.stderr)
     retry_hint = (
-        T(f"\n  成绩已保存在 {saved_path}，网络恢复后运行：python speedtest.py --resubmit{retry_flags}",
-          f"\n  The result is saved in {saved_path}; when the network is back, run: python speedtest.py --resubmit{retry_flags}")
+        T(f"\n  成绩已保存在 {saved_path}，下次运行时会提醒你补传，也可以运行：{command_name()} --resubmit{retry_flags}",
+          f"\n  The result is saved in {saved_path}; you will be reminded next time, or run: {command_name()} --resubmit{retry_flags}")
         if saved_path else ""
     )
     try:
         resp = http_json(submit_url, payload=payload, timeout=30.0)
     except urllib.error.HTTPError as e:
         detail = server_error_text(e.read())
+        if e.code in (429, 500, 502, 503, 504):
+            mark_retry(saved_path, submit_url, bool(retry_flags))
+        else:
+            clear_retry(saved_path)   # 服务端明确拒收，再传也一样
         print(_c(T(f"\n✗ 上传失败（HTTP {e.code}）：{detail}", f"\n✗ Upload failed (HTTP {e.code}): {detail}"), "1;31") + (retry_hint if e.code in (429, 500, 502, 503, 504) else ""), file=sys.stderr)
         return 1
     except Exception as e:
+        mark_retry(saved_path, submit_url, bool(retry_flags))
         print(_c(T(f"\n✗ 上传失败：{e}", f"\n✗ Upload failed: {e}"), "1;31") + retry_hint, file=sys.stderr)
         return 1
 

@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "revision": 1,
   "rules": [
     {
       "field": "runtime",
@@ -84,6 +85,30 @@
       "get": "/version",
       "key": "engine",
       "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "text": "/v1/models",
+      "regex": "\"owned_by\"\\s*:\\s*\"(gufo|saber|xenithium)\"",
+      "map": "engine_text"
+    },
+    {
+      "field": "runtime",
+      "text": "/metrics",
+      "contains": "halogen:",
+      "value": "halogen"
+    },
+    {
+      "field": "runtime",
+      "text": "/metrics",
+      "contains": "loom_serve_",
+      "value": "loom"
+    },
+    {
+      "field": "runtime",
+      "text": "/metrics",
+      "contains": "amd_engine_",
+      "value": "crimson"
     },
     {
       "field": "runtime",
@@ -219,6 +244,24 @@
       ],
       "get": "/api/inference/status",
       "key": "llama_cpp_installed_tag",
+      "map": "version_text"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "saber"
+      ],
+      "get": "/v1/stats",
+      "key": "system_fingerprint",
+      "map": "version_text"
+    },
+    {
+      "field": "engine_version",
+      "only": [
+        "bline"
+      ],
+      "get": "/v1/models",
+      "key": "data.0.build",
       "map": "version_text"
     },
     {
@@ -472,6 +515,15 @@
       ],
       "get": "/health",
       "key": "mode",
+      "map": "drafter"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "bline"
+      ],
+      "text": "/v1/models",
+      "regex": "(?i)\"drafter\"\\s*:\\s*\"[^\"]*?(dflash2?|mtp|dspark|eagle3?)",
       "map": "drafter"
     },
     {
