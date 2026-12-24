@@ -4442,6 +4442,85 @@ def _serve_chat(testcase, mode="code", reject_kwargs=False, seen=None):
     return f"http://127.0.0.1:{srv.server_address[1]}/v1"
 
 
+class PromptEchoTests(unittest.TestCase):
+    """A text tier where the model copies the excerpt instead of writing is invalid: drafters guess it all."""
+
+    ESSAY = ("The narrator admires the detective yet keeps a certain distance from him. " * 3
+             + "Holmes wants puzzles more than company, and he reasons from small physical traces to habits. " * 3)
+
+    def _fake(self, echo):
+        def run(endpoint, model, prompt, gen_tokens, no_think=False, **kw):
+            body = prompt.partition("\n\n")[2]
+            text = "import os\nimport re\ndef f(): pass" if no_think else body[:1200] if echo(prompt) else self.ESSAY
+            return {"prompt_tokens": len(prompt) // 4, "prompt_tokens_reported": len(prompt) // 4,
+                    "gen_tokens": gen_tokens, "tg_tps": 300.0 if echo(prompt) else 70.0, "pp_tps": 2000.0,
+                    "sse_tg_tps": 70.0, "ttft_ms": 500.0, "source": "timings", "pp_native": True,
+                    "content_head": text, "output_text": text}
+        return run
+
+    def _tiers(self, echo, ctx, **kw):
+        lines: List[str] = []
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake(echo)), \
+                mock.patch.object(speedtest, "probe_server", return_value={}), \
+                mock.patch.object(speedtest, "server_busy", return_value=False):
+            try:
+                res = speedtest.run_benchmark_tiers("http://127.0.0.1:1/v1", "m", ctx, 256, 3, warmup=False,
+                                                    log=lambda m, c=None: lines.append(m), **kw)
+            except speedtest.TimingInvalidError as e:
+                res = e
+        return res, "\n".join(lines)
+
+    def test_copied_share(self):
+        p = speedtest.build_prompt(1024, "n1")
+        excerpt = p.partition("\n\n")[2]
+        self.assertGreater(speedtest.copied_share(p, p[:1200]), 0.8)
+        # 换行、大小写、标点不同也算照抄
+        self.assertGreater(speedtest.copied_share(p, " ".join(excerpt[:1200].upper().split()).replace(",", "")), 0.9)
+        self.assertEqual(speedtest.copied_share(p, self.ESSAY), 0.0)
+        # 复述题目要求、引用一小句都正常
+        question = p[p.rindex("Question:"):]
+        self.assertEqual(speedtest.copied_share(p, question), 0.0)
+        quote = " ".join(excerpt.split()[:12])
+        self.assertLess(speedtest.copied_share(p, self.ESSAY + quote), speedtest.ECHO_MAX_SHARE)
+        for empty in ("", "one two"):
+            self.assertEqual(speedtest.copied_share(p, empty), 0.0)
+
+    def test_output_text_includes_reasoning(self):
+        speedtest._NO_THINK_PARAM_ENDPOINTS.clear()
+        r = speedtest.run_single_completion(_serve_chat(self, "think"), "m", "hello", 64)
+        self.assertIn("Let me think", r["output_text"])
+
+    def test_echoed_tier_is_dropped_but_other_tiers_and_code_stay(self):
+        res, log = self._tiers(lambda p: len(p) < 10000, [1024, 32768])
+        self.assertEqual([r.get("workload") for r in res], [None, "code"])
+        self.assertGreater(res[0]["ctx_prompt"], 20000)
+        self.assertEqual(res[1]["runs"], 2)
+        self.assertIn("照抄题目", log)
+        self.assertIn("[1k] 成绩无效", log)
+        self.assertFalse(any(k in r for r in res for k in ("output_text", "copied_share", "timing_invalid")))
+
+    def test_all_text_tiers_echoed_raises(self):
+        res, _ = self._tiers(lambda p: True, [1024], code=False)
+        self.assertIsInstance(res, speedtest.TimingInvalidError)
+        self.assertIn("照抄", str(res))
+
+    def test_normal_writing_is_kept(self):
+        res, log = self._tiers(lambda p: False, [1024], code=False)
+        self.assertEqual(res[0]["tg_tps"], 70.0)
+        self.assertNotIn("无效", log)
+
+    def test_minority_of_echoed_runs_is_excluded(self):
+        ok = {"tg_tps": 70.0, "pp_tps": 2000.0, "ttft_ms": 500.0, "copied_share": 0.05}
+        bad = dict(ok, tg_tps=330.0, copied_share=0.9)
+        self.assertIsNone(speedtest.tier_timing_problem([ok, ok, bad]))
+        self.assertEqual(speedtest.measurement_quality([ok, ok, bad])["excluded_runs"], [{"run": 3, "reason": "echo"}])
+        self.assertEqual(speedtest.tier_timing_problem([ok, bad, bad]), "echo")
+
+    def test_estimates_still_work_after_an_echoed_tier(self):
+        prev = {"ctx_prompt": 1024, "pp_tps": 100.0, "tg_tps": 300.0, "timing_invalid": "echo"}
+        self.assertGreater(speedtest.estimate_run_seconds(32768, 256, prev), 300)
+
+
 class CodeTierTests(unittest.TestCase):
     """A fixed coding task (thinking off) runs after the text tiers and is uploaded as workload=code."""
 
@@ -4470,6 +4549,7 @@ class CodeTierTests(unittest.TestCase):
         self.assertNotIn("content_head", code)
         code_reqs = [b for b in seen if b.get("chat_template_kwargs")]
         self.assertTrue(code_reqs and all(b["chat_template_kwargs"] == {"enable_thinking": False} for b in code_reqs))
+        self.assertTrue(all(b.get("thinking_budget") == 0 for b in code_reqs))
         self.assertTrue(all("chat_template_kwargs" not in b for b in seen if b.get("max_tokens") == 64))
 
     def test_server_rejecting_the_switch_is_retried_without_it(self):

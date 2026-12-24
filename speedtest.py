@@ -38,7 +38,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.97"
+CLIENT_VERSION = "0.3.98"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -4327,6 +4327,34 @@ def build_prompt(target_tokens: int, nonce: str, chars_per_token: float = DEFAUL
     return header + body + question
 
 
+# 抄题检测：连续 ECHO_NGRAM_WORDS 个词与节选原文一致才算照抄；照抄的词占输出 ECHO_MAX_SHARE 以上，这一轮无效
+ECHO_NGRAM_WORDS = 8
+ECHO_MAX_SHARE = 0.3
+_WORD_RE = re.compile(r"[^\W_]+")
+
+
+def copied_share(prompt: str, output: str) -> float:
+    """Share of the output's words copied verbatim from the excerpt in a text-tier prompt (0.0 to 1.0).
+
+    Copied text is trivial for a drafter to guess, so the speed measured on it says nothing about real writing.
+    Only the excerpt counts: restating the instructions or the question is normal. Case, line breaks and
+    punctuation are ignored."""
+    excerpt = prompt.partition("\n\n")[2].rpartition("\n\nQuestion: ")[0]
+    source = _WORD_RE.findall(excerpt.lower())
+    words = _WORD_RE.findall((output or "").lower())
+    n = ECHO_NGRAM_WORDS
+    if len(source) < n or len(words) < n:
+        return 0.0
+    # 只留输出里出现过的片段，超长档位也不占多少内存
+    wanted = {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
+    found = {g for g in zip(*(source[k:] for k in range(n))) if g in wanted}
+    copied = [False] * len(words)
+    for i in range(len(words) - n + 1):
+        if tuple(words[i:i + n]) in found:
+            copied[i:i + n] = [True] * n
+    return sum(copied) / len(words)
+
+
 def build_code_prompt(nonce: str) -> str:
     """The fixed code-tier task. The nonce up front defeats prefix caching between runs, as for the text tiers."""
     return (
@@ -4398,6 +4426,7 @@ def _run_ollama_native_completion(
     t_end: Optional[float] = None
     final: Dict[str, Any] = {}
     content_parts: List[str] = []
+    output_parts: List[str] = []
     think_chars = 0
     chunks = out_chars = 0
     try:
@@ -4433,6 +4462,7 @@ def _run_ollama_native_completion(
                 if t_first is None:
                     t_first = now
                 t_end = now
+                output_parts.append(piece)
                 if on_tokens:
                     chunks += 1
                     out_chars += len(piece)
@@ -4479,6 +4509,7 @@ def _run_ollama_native_completion(
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
         "think_chars": think_chars,
         "content_head": "".join(content_parts)[:8000],
+        "output_text": "".join(output_parts),
     }
 
 
@@ -4546,9 +4577,11 @@ def _stream_completion(
     if use_ignore_eos:
         body["ignore_eos"] = True
     # 代码档关闭思考：vLLM / SGLang / llama.cpp / Radiance 等认 chat_template_kwargs.enable_thinking；不认且报错的服务去掉重试
+    # Qwen4 模板不读 enable_thinking / reasoning_effort，实测 thinking_budget: 0 才生效（Radiance 2.13.0，2026-12-24）
     use_no_think = no_think and ep_key not in _NO_THINK_PARAM_ENDPOINTS
     if use_no_think:
         body["chat_template_kwargs"] = {"enable_thinking": False}
+        body["thinking_budget"] = 0
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -4561,6 +4594,7 @@ def _stream_completion(
     out_chars = 0
     think_chars = 0
     content_parts: List[str] = []
+    output_parts: List[str] = []
     usage: Dict[str, Any] = {}
     timings: Dict[str, Any] = {}
 
@@ -4618,6 +4652,7 @@ def _stream_completion(
                     t_end = now
                     chunk_tokens += 1
                     out_chars += len(piece)
+                    output_parts.append(piece)
                     if on_tokens:
                         on_tokens(max(chunk_tokens, out_chars // 4))
 
@@ -4680,6 +4715,7 @@ def _stream_completion(
         "burst": source == "sse" and completion_tokens > 1 and raw_decode_s < BURST_DECODE_S,
         "think_chars": think_chars,
         "content_head": "".join(content_parts)[:8000],
+        "output_text": "".join(output_parts),
         **_draft_stats(timings),
     }
 
@@ -4916,13 +4952,15 @@ def measure_ttft_overhead(
 
 
 def sample_timing_problem(s: Dict[str, Any]) -> Optional[str]:
-    """Why one run's timing can't be trusted, or None. Keys: burst / implausible_tg / implausible_pp."""
+    """Why one run's timing can't be trusted, or None. Keys: burst / implausible_tg / implausible_pp / echo."""
     if s.get("burst"):
         return "burst"
     if float(s.get("tg_tps") or 0) > MAX_PLAUSIBLE_TG_TPS:
         return "implausible_tg"
     if float(s.get("pp_tps") or 0) > MAX_PLAUSIBLE_PP_TPS:
         return "implausible_pp"
+    if float(s.get("copied_share") or 0) >= ECHO_MAX_SHARE:
+        return "echo"
     return None
 
 
@@ -4935,6 +4973,9 @@ TIMING_PROBLEM_TEXT = {
                        "request on local hardware"),
     "implausible_pp": (f"读题速度超过 {int(MAX_PLAUSIBLE_PP_TPS)} tok/s，本地硬件不可能达到",
                        f"prompt processing above {int(MAX_PLAUSIBLE_PP_TPS)} tok/s is impossible on local hardware"),
+    "echo": ("模型在大段照抄题目原文，没有自己写；照抄的内容投机解码几乎全能猜中，速度会虚高",
+             "the model copied long passages of the prompt instead of writing its own text; speculative decoding "
+             "guesses copied text almost perfectly, which inflates the speed"),
 }
 
 
@@ -4956,6 +4997,10 @@ def tier_quality_warnings(samples: List[Dict[str, Any]], gen_tokens_cap: int) ->
     if not samples:
         return warns
     prob = tier_timing_problem(samples)
+    if prob == "echo":
+        warns.append(T(f"成绩无效：{timing_problem_text(prob)}。本档成绩不会保存或上传。",
+                       f"Invalid result: {timing_problem_text(prob)}. This tier will not be saved or uploaded."))
+        return warns
     if prob:
         warns.append(T(
             f"计时无效：{timing_problem_text(prob)}。推理服务可能返回了缓存或模拟数据、没有真正在 GPU 上推理，"
@@ -5047,6 +5092,13 @@ def quality_text(result: Dict[str, Any]) -> str:
             f"TG {fmt('tg_tps')} · PP {fmt('pp_tps')} · TTFT {fmt('ttft_ms')}")
 
 
+def _invalid_run_text(s: Dict[str, Any]) -> str:
+    prob = sample_timing_problem(s)
+    if prob == "echo":
+        return T(f" | 照抄题目 {s['copied_share']:.0%}，无效", f" | {s['copied_share']:.0%} copied from the prompt, invalid")
+    return T(" | 计时无效", " | invalid timing") if prob else ""
+
+
 def benchmark_context(
     endpoint: str,
     model_name: str,
@@ -5123,10 +5175,12 @@ def benchmark_context(
                 ttft_overhead_s=ttft_overhead_s, no_think=is_code, on_tokens=on_tokens,
             )
         state["frac"] = (i + 1) / tier_runs
+        if not is_code:
+            r["copied_share"] = copied_share(prompt, r.get("output_text") or "")
         if streamed and r.get("gen_tokens") and not r.get("tokens_estimated"):
             state["token_scale"][workload] = r["gen_tokens"] / streamed
         samples.append(r)
-        if not is_code and not sample_timing_problem(r):
+        if not is_code and sample_timing_problem(r) in (None, "echo"):
             measured = measured_chars_per_token(prompt, r)
             if measured:
                 measured_cpts.append(measured)
@@ -5140,7 +5194,7 @@ def benchmark_context(
                 f"prompt {r['pp_tps']} tok/s | TTFT {r['ttft_ms']} ms (input {r['prompt_tokens']} / generated {r['gen_tokens']} tok, {src_lbl})",
             )
             + (draft_text(r, drafter) if r.get("draft_n") else "")
-            + (T(" | 计时无效", " | invalid timing") if sample_timing_problem(r) else "")
+            + _invalid_run_text(r)
         )
 
     quality = measurement_quality(samples)
@@ -5151,7 +5205,14 @@ def benchmark_context(
         emit(f"   ! {w}", "33")
     prob = tier_timing_problem(samples)
     if prob:
-        return dict(quality, timing_invalid=prob, runs=tier_runs, ctx_prompt=ctx_prompt), cpt
+        bad = dict(quality, timing_invalid=prob, runs=tier_runs, ctx_prompt=ctx_prompt)
+        if prob == "echo":
+            # 计时本身可信，只是内容不对：留着读题速度，供后面的长档位估算耗时和超时
+            if measured_cpts:
+                cpt = statistics.median(measured_cpts)
+            for key in ("tg_tps", "pp_tps"):
+                bad[key] = round(statistics.median(s[key] for s in samples), 2)
+        return bad, cpt
     samples = [s for s in samples if not sample_timing_problem(s)]
     if measured_cpts:
         cpt = statistics.median(measured_cpts)
@@ -5240,7 +5301,7 @@ def estimate_tier_timeout(target_ctx: int, prev: Optional[Dict[str, Any]]) -> fl
 
 def estimate_run_seconds(target_ctx: int, gen_tokens: int, prev: Optional[Dict[str, Any]]) -> Optional[float]:
     """Rough estimate, only used to decide whether to ask before a long tier; never shown. Add 15% to prefill, then budget the full output."""
-    if not prev or prev.get("timing_invalid"):
+    if not prev or prev.get("timing_invalid") not in (None, "echo"):
         return None
     pp = float(prev.get("pp_tps") or 0)
     tg = float(prev.get("tg_tps") or 0)
@@ -5408,7 +5469,7 @@ def run_benchmark_tiers(
                 measured_targets.append(c)
                 done.append((lbl, target, req_timeout, tier_cpt))
                 state["failed" if res.get("timing_invalid") else "done"].append(row)
-                if code and not code_tried and not res.get("timing_invalid"):
+                if code and not code_tried and res.get("timing_invalid") in (None, "echo"):
                     code_tried = True
                     code_res = run_code_tier(endpoint, model_name, [res], api_key=api_key, log=log,
                                              ttft_overhead_s=overhead, drafter=drafter, pro_runs=runs if pro else None, quick=quick,
@@ -5470,7 +5531,7 @@ def run_benchmark_tiers(
                 continue
             state["failed" if again.get("timing_invalid") else "done"].append(retry_row)
             if again.get("timing_invalid"):
-                emit(T(f"   [{lbl}] 重测计时无效，保留原成绩。", f"   [{lbl}] Invalid retry timing, keeping original."))
+                emit(T(f"   [{lbl}] 重测成绩无效，保留原成绩。", f"   [{lbl}] Invalid retry, keeping original."))
                 continue
             if again["tg_tps"] > cur["tg_tps"]:
                 again["runs"] = int(cur.get("runs") or 1) + 1
@@ -5556,6 +5617,13 @@ def drop_invalid_tiers(results: List[Dict[str, Any]], labels: List[str], emit: L
     reasons = T("；", "; ").join(dict.fromkeys(timing_problem_text(p) for _, p in bad))
     tiers = _sep().join(lbl for lbl, _ in bad)
     good = [r for r in results if not r.get("timing_invalid")]
+    only_echo = all(p == "echo" for _, p in bad)
+    if not good and only_echo:
+        raise TimingInvalidError(T(
+            f"所有文字档成绩均无效（{reasons}）。可换一个模型或对话模板，或在引擎设置里关闭思考后重测；本次成绩不会上传。",
+            f"Every text tier was invalid ({reasons}). Try another model or chat template, or turn thinking off in the "
+            f"engine's settings and run again. Nothing will be uploaded.",
+        ))
     if not good:
         raise TimingInvalidError(T(
             f"所有档位计时均无效（{reasons}）。请确认推理服务确实在本机 GPU 上推理、支持逐 token 流式输出，"
@@ -5563,8 +5631,8 @@ def drop_invalid_tiers(results: List[Dict[str, Any]], labels: List[str], emit: L
             f"Timing was invalid for every tier ({reasons}). Make sure the server really runs on this machine's GPU, "
             f"streams tokens one by one and does not return cached results. Nothing will be uploaded.",
         ))
-    emit(T(f"! [{tiers}] 计时无效（{reasons}），已从成绩中剔除，不会上传。",
-           f"! [{tiers}] invalid timing ({reasons}); removed from the results and will not be uploaded."), "1;31")
+    emit(T(f"! [{tiers}] {'成绩' if only_echo else '计时'}无效（{reasons}），已从成绩中剔除，不会上传。",
+           f"! [{tiers}] invalid {'result' if only_echo else 'timing'} ({reasons}); removed from the results and will not be uploaded."), "1;31")
     return good
 
 
