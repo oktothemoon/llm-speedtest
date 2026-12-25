@@ -38,7 +38,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.98"
+CLIENT_VERSION = "0.3.99"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -64,6 +64,7 @@ BURST_DECODE_S = 0.002
 # 记录不接受 ignore_eos 参数的本机服务（首次 400/422 后自动去掉该参数重试，后续请求不再携带）
 _NO_IGNORE_EOS_ENDPOINTS: set = set()
 # 不认关闭思考参数（chat_template_kwargs / Ollama think）且因此报错的服务
+_NO_CHUNK_TIMINGS_ENDPOINTS: set = set()  # 不接受 timings_per_token 参数的本机服务
 _NO_THINK_PARAM_ENDPOINTS: set = set()
 # endpoint -> Ollama 原生 API 根地址（None 表示不是 Ollama 或原生接口不可用）
 _OLLAMA_NATIVE_ROOTS: Dict[str, Optional[str]] = {}
@@ -4355,6 +4356,81 @@ def copied_share(prompt: str, output: str) -> float:
     return sum(copied) / len(words)
 
 
+# 跳过抄题：开头的照抄段里允许夹这么多个对不上的词（换行、改标点、漏词）；这个长度以上的题目不等它抄完
+ECHO_GAP_WORDS = 40
+ECHO_SKIP_MAX_CTX = 16384
+ECHO_SKIP_MAX_RUN_S = 120.0
+
+
+def copy_end(prompt: str, output: str) -> int:
+    """Character offset in the output where the opening copy of the prompt ends (0 = it does not open with one)."""
+    n = ECHO_NGRAM_WORDS
+    source = _WORD_RE.findall(prompt.lower())
+    words = [(m.group().lower(), m.end()) for m in _WORD_RE.finditer(output or "")]
+    grams = set(zip(*(source[k:] for k in range(n))))
+    last = -1  # 照抄段最后一个词的下标
+    for i in range(len(words) - n + 1):
+        if i - last > ECHO_GAP_WORDS:
+            break
+        if tuple(w for w, _ in words[i:i + n]) in grams:
+            last = i + n - 1
+    return words[last][1] if last >= 0 else 0
+
+
+def sample_after_copy(prompt: str, r: Dict[str, Any], trace: List[Dict[str, Any]], gen_tokens: int) -> Optional[Dict[str, Any]]:
+    """The same run timed only over the gen_tokens written after the copied prompt, or None when too few are left.
+
+    Uses the engine's running timings when it reports them, else the arrival times of the chunks."""
+    text = r.get("output_text") or ""
+    end = copy_end(prompt, text)
+    first = next((i for i, c in enumerate(trace) if c["chars"] >= end), None)
+    if first is None or first >= len(trace) - 1:
+        return None
+    a = trace[first]
+
+    def native(c: Dict[str, Any]) -> bool:
+        t = c.get("timings")
+        return isinstance(t, dict) and bool(t.get("predicted_n")) and bool(t.get("predicted_ms"))
+
+    out = dict(r)
+    if all(native(c) for c in trace[first:]):
+        count = [int((c.get("timings") or {}).get("predicted_n") or 0) for c in trace]
+        exact = True
+    elif abs(len(trace) - r["gen_tokens"]) <= max(2, r["gen_tokens"] * 0.02):
+        count = list(range(1, len(trace) + 1))  # 一段正好一个 token
+        exact = True
+    else:
+        # 一段里有多个 token 又没有逐段计数：照抄段就是题目原文，按题目的分词比例扣掉，剩下的平摊
+        copied = min(r["gen_tokens"], a["chars"] * r["prompt_tokens"] / max(1, len(prompt)))
+        rest = max(1, trace[-1]["chars"] - a["chars"])
+        count = [int(round(copied + (r["gen_tokens"] - copied) * (c["chars"] - a["chars"]) / rest)) for c in trace]
+        exact = False
+    last = next((i for i in range(first + 1, len(trace)) if count[i] - count[first] >= gen_tokens), len(trace) - 1)
+    b = trace[last]
+    n = count[last] - count[first]
+    if n < min(gen_tokens, 256) // 2:
+        return None
+    sse_s = b["t"] - a["t"]
+    if native(a) and native(b):
+        ms = float(b["timings"]["predicted_ms"]) - float(a["timings"]["predicted_ms"])
+        source = "timings"
+    else:
+        ms, source = sse_s * 1000.0, "sse"
+    if ms <= 0 or sse_s <= 0:
+        return None
+    for key in ("draft_n", "draft_accepted", "draft_gen"):
+        out.pop(key, None)
+    if source == "timings":
+        ta, tb = a["timings"], b["timings"]
+        out.update(_draft_stats({k: int(tb.get(k) or 0) - int(ta.get(k) or 0)
+                                 for k in ("draft_n", "draft_n_accepted", "predicted_n")}))
+    out.update(gen_tokens=n, tg_tps=round(n / (ms / 1000.0), 2), sse_tg_tps=round(n / sse_s, 2), source=source,
+               output_text=text[a["chars"]:b["chars"]], skipped_tokens=count[first],
+               tokens_estimated=bool(r.get("tokens_estimated")) or not exact,
+               burst=source == "sse" and sse_s < BURST_DECODE_S)
+    return out
+
+
 def build_code_prompt(nonce: str) -> str:
     """The fixed code-tier task. The nonce up front defeats prefix caching between runs, as for the text tiers."""
     return (
@@ -4407,6 +4483,7 @@ def _run_ollama_native_completion(
     timeout: float = 300.0,
     no_think: bool = False,
     on_tokens: Optional[Callable[[int], None]] = None,
+    trace: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Stream one request through Ollama's native /api/chat and convert its engine timings."""
     body: Dict[str, Any] = {
@@ -4436,7 +4513,7 @@ def _run_ollama_native_completion(
         if "think" in body and e.code in (400, 422, 500):
             _NO_THINK_PARAM_ENDPOINTS.add(root)
             return _run_ollama_native_completion(root, model_name, prompt, gen_tokens, api_key=api_key,
-                                                 timeout=timeout, no_think=no_think, on_tokens=on_tokens)
+                                                 timeout=timeout, no_think=no_think, on_tokens=on_tokens, trace=trace)
         raise
     with resp_cm as resp:
         for raw_line in resp:
@@ -4463,9 +4540,11 @@ def _run_ollama_native_completion(
                     t_first = now
                 t_end = now
                 output_parts.append(piece)
+                chunks += 1
+                out_chars += len(piece)
+                if trace is not None:
+                    trace.append({"chars": out_chars, "t": now})
                 if on_tokens:
-                    chunks += 1
-                    out_chars += len(piece)
                     on_tokens(max(chunks, out_chars // 4))
             if obj.get("done"):
                 final = obj
@@ -4527,12 +4606,16 @@ def run_single_completion(
     ttft_overhead_s: float = 0.0,
     no_think: bool = False,
     on_tokens: Optional[Callable[[int], None]] = None,
+    trace: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Stream one request and time it. on_tokens(n) gets the rough token count so far; it must return at once."""
+    """Stream one request and time it. on_tokens(n) gets the rough token count so far; it must return at once.
+
+    trace, when given, is filled with one entry per streamed chunk (characters so far, arrival time, and the
+    engine's own running timings where it reports them), so a part of the output can be timed on its own."""
     _check_stop()
     try:
         return _stream_completion(endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
-                                  ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens)
+                                  ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens, trace=trace)
     finally:
         _check_stop()   # 停止时连接是被切断的：读到一半的结果和随之而来的报错都不算数
 
@@ -4547,13 +4630,14 @@ def _stream_completion(
     ttft_overhead_s: float = 0.0,
     no_think: bool = False,
     on_tokens: Optional[Callable[[int], None]] = None,
+    trace: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     ollama_root = ollama_native_root(endpoint, api_key=api_key)
     if ollama_root:
         try:
             return _run_ollama_native_completion(
                 ollama_root, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout, no_think=no_think,
-                on_tokens=on_tokens,
+                on_tokens=on_tokens, trace=trace,
             )
         except urllib.error.HTTPError as e:
             if e.code not in (404, 405, 501):
@@ -4582,6 +4666,10 @@ def _stream_completion(
     if use_no_think:
         body["chat_template_kwargs"] = {"enable_thinking": False}
         body["thinking_budget"] = 0
+    # 让引擎在每段输出里带上累计计时（llama.cpp / Radiance 支持），才能单独算出其中一段的速度
+    use_trace = trace is not None and ep_key not in _NO_CHUNK_TIMINGS_ENDPOINTS
+    if use_trace:
+        body["timings_per_token"] = True
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream", "User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -4601,17 +4689,23 @@ def _stream_completion(
     try:
         resp_cm = _urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
+        if use_trace and e.code in (400, 422):
+            _NO_CHUNK_TIMINGS_ENDPOINTS.add(ep_key)
+            return run_single_completion(
+                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens, trace=trace,
+            )
         if use_no_think and e.code in (400, 422):
             _NO_THINK_PARAM_ENDPOINTS.add(ep_key)
             return run_single_completion(
                 endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
-                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens, trace=trace,
             )
         if use_ignore_eos and e.code in (400, 422):
             _NO_IGNORE_EOS_ENDPOINTS.add(ep_key)
             return run_single_completion(
                 endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=timeout,
-                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens,
+                ttft_overhead_s=ttft_overhead_s, no_think=no_think, on_tokens=on_tokens, trace=trace,
             )
         raise
 
@@ -4653,6 +4747,8 @@ def _stream_completion(
                     chunk_tokens += 1
                     out_chars += len(piece)
                     output_parts.append(piece)
+                    if trace is not None:
+                        trace.append({"chars": out_chars, "t": now, "timings": obj.get("timings")})
                     if on_tokens:
                         on_tokens(max(chunk_tokens, out_chars // 4))
 
@@ -4998,8 +5094,11 @@ def tier_quality_warnings(samples: List[Dict[str, Any]], gen_tokens_cap: int) ->
         return warns
     prob = tier_timing_problem(samples)
     if prob == "echo":
-        warns.append(T(f"成绩无效：{timing_problem_text(prob)}。本档成绩不会保存或上传。",
-                       f"Invalid result: {timing_problem_text(prob)}. This tier will not be saved or uploaded."))
+        fake = statistics.median(float(s.get("tg_tps") or 0) for s in samples if sample_timing_problem(s) == "echo")
+        warns.append(T(f"成绩无效：{timing_problem_text(prob)}。{fake:.0f} tok/s 只是抄原文的速度，平时聊天、写作达不到，"
+                       f"不会保存或上传。",
+                       f"Invalid result: {timing_problem_text(prob)}. {fake:.0f} tok/s is only the speed of copying; normal "
+                       f"chat and writing will not reach it. It will not be saved or uploaded."))
         return warns
     if prob:
         warns.append(T(
@@ -5115,10 +5214,14 @@ def benchmark_context(
     workload: str = "prose",
     pro: bool = False,
     progress: Optional[Dict[str, Any]] = None,
+    no_think: bool = False,
+    skip_copy: bool = False,
 ) -> Tuple[Dict[str, Any], float]:
     """Run one context tier (median of N runs). Shared by the CLI and the local WebUI.
 
-    workload="code" runs the fixed coding task instead (thinking off, ctx_prompt ignored) and marks the result."""
+    workload="code" runs the fixed coding task instead (thinking off, ctx_prompt ignored) and marks the result.
+    skip_copy=True keeps thinking on, lets the model finish copying the prompt and times what it writes next
+    (marked echo_skipped). no_think=True turns thinking off instead (marked thinking_off when that really worked)."""
     emit = log or _stderr_log
     is_code = workload == "code"
     samples: List[Dict[str, Any]] = []
@@ -5138,10 +5241,12 @@ def benchmark_context(
         ), "1;36")
     else:
         emit(T(
-            f"\n>> 开始测速 [{ctx_lbl} 上下文]（输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
-            f"\n>> Benchmarking [{ctx_lbl} context] (input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
+            f"\n>> 开始测速 [{ctx_lbl} 上下文]（{'关闭思考，' if no_think else '等抄完题目再计速，' if skip_copy else ''}输入 ≈{ctx_prompt} tok，每轮生成上限 {gen_tokens} tok，共 {tier_runs} 轮）：",
+            f"\n>> Benchmarking [{ctx_lbl} context] ({'thinking off, ' if no_think else 'timed after the copied prompt, ' if skip_copy else ''}input ≈{ctx_prompt} tok, up to {gen_tokens} tok generated per run, {_runs_en(tier_runs)}):",
         ), "1;36")
     state = progress if progress is not None else new_progress()
+    # 跳过抄题时多留出整道题的长度，让模型抄完后还能写满要计速的部分
+    max_gen = echo_skip_tokens(ctx_prompt, gen_tokens) if skip_copy else gen_tokens
     for i in range(tier_runs):
         # 定长 nonce：各轮题目只差这几个数字，字符数不变
         nonce = f"{ctx_prompt}-{i}-{int(time.time() * 1000) % 100000:05d}"
@@ -5163,22 +5268,30 @@ def benchmark_context(
             if elapsed >= 0.25 and n > first_chunk[1]:
                 state["live_tps"] = round((n - first_chunk[1]) / elapsed * state["token_scale"][workload], 1)
             # 封顶 99%：真正结束以服务端返回为准
-            state["frac"] = (base + min(0.99, n / max(1, gen_tokens))) / tier_runs
+            state["frac"] = (base + min(0.99, n / max(1, max_gen))) / tier_runs
             state["phase"] = "generate"
 
         spin = _TierBar(state, enabled=log is None)
         if slow_hint and not spin.enabled:
             emit(T(f"   第 {i + 1}/{tier_runs} 轮进行中{slow_hint}...", f"   Run {i + 1}/{tier_runs} in progress{slow_hint}..."))
         with spin:
+            trace: List[Dict[str, Any]] = []
             r = run_single_completion(
-                endpoint, model_name, prompt, gen_tokens, api_key=api_key, timeout=req_timeout,
-                ttft_overhead_s=ttft_overhead_s, no_think=is_code, on_tokens=on_tokens,
+                endpoint, model_name, prompt, max_gen, api_key=api_key, timeout=req_timeout,
+                ttft_overhead_s=ttft_overhead_s, no_think=is_code or no_think, on_tokens=on_tokens,
+                **({"trace": trace} if skip_copy else {}),
             )
         state["frac"] = (i + 1) / tier_runs
         if not is_code:
             r["copied_share"] = copied_share(prompt, r.get("output_text") or "")
         if streamed and r.get("gen_tokens") and not r.get("tokens_estimated"):
             state["token_scale"][workload] = r["gen_tokens"] / streamed
+        if skip_copy:
+            tail = sample_after_copy(prompt, r, trace, gen_tokens)
+            if tail:
+                r = dict(tail, copied_share=copied_share(prompt, tail["output_text"]))
+            else:
+                r["copied_share"] = 1.0  # 抄完后剩的太少，没有可计速的内容
         samples.append(r)
         if not is_code and sample_timing_problem(r) in (None, "echo"):
             measured = measured_chars_per_token(prompt, r)
@@ -5194,16 +5307,21 @@ def benchmark_context(
                 f"prompt {r['pp_tps']} tok/s | TTFT {r['ttft_ms']} ms (input {r['prompt_tokens']} / generated {r['gen_tokens']} tok, {src_lbl})",
             )
             + (draft_text(r, drafter) if r.get("draft_n") else "")
+            + (T(f" | 已跳过抄题的 {r['skipped_tokens']} tok", f" | skipped {r['skipped_tokens']} copied tok") if r.get("skipped_tokens") else "")
             + _invalid_run_text(r)
         )
+        # 抄题的轮次已占到一半，这一档注定作废，剩下的轮次不用再跑
+        if sum(sample_timing_problem(x) == "echo" for x in samples) * 2 >= tier_runs:
+            break
 
     quality = measurement_quality(samples)
-    for item in quality["excluded_runs"]:
+    prob = tier_timing_problem(samples)
+    # 整档因抄题作废时，每轮后面已标明「无效」，原因只在下面说一次
+    for item in quality["excluded_runs"] if prob != "echo" else []:
         reason = timing_problem_text(item["reason"])
         emit(T(f"   ! 已排除第 {item['run']} 轮，{reason}", f"   ! Excluded run {item['run']} — {reason}"), "33")
     for w in tier_quality_warnings(samples, gen_tokens):
         emit(f"   ! {w}", "33")
-    prob = tier_timing_problem(samples)
     if prob:
         bad = dict(quality, timing_invalid=prob, runs=tier_runs, ctx_prompt=ctx_prompt)
         if prob == "echo":
@@ -5235,6 +5353,10 @@ def benchmark_context(
             res["code_invalid"] = problem
     else:
         res["prompt_id"] = PROMPT_ID  # 题目版本：换过题目的文字档成绩不能直接比
+        if skip_copy:
+            res["echo_skipped"] = True
+        if no_think and not any(still_thinking(x) for x in samples):
+            res["thinking_off"] = True
     if draft_n > 0:
         res["draft_accept_rate"] = round(sum(int(s.get("draft_accepted") or 0) for s in samples) / draft_n, 3)
         with_gen = [s for s in samples if s.get("draft_n") and s.get("draft_gen")]
@@ -5259,17 +5381,45 @@ def result_label(r: Dict[str, Any]) -> str:
     return format_ctx_label(int(r.get("ctx_prompt") or 0))
 
 
+def still_thinking(smp: Dict[str, Any]) -> bool:
+    """The model wrote reasoning although it was asked not to (the engine ignored the switch)."""
+    think = int(smp.get("think_chars") or 0)
+    return think > 200 and think > len(str(smp.get("content_head") or "")) * 0.2
+
+
+def echo_tag(r: Dict[str, Any]) -> str:
+    """How a tier whose first attempt was copied from the prompt was measured in the end."""
+    if r.get("echo_skipped"):
+        return T(" · 已跳过抄题", " · copied part skipped")
+    return T(" · 已关思考", " · thinking off") if r.get("thinking_off") else ""
+
+
+def echo_notes(results: List[Dict[str, Any]]) -> List[str]:
+    """Lines for the result cards, explaining the tiers that were re-run because the model copied the prompt."""
+    notes = []
+    for key, zh, en in (
+        ("echo_skipped", "模型思考时先把题目抄了一遍，抄写的速度虚高，已跳过；这里是抄完后自己写内容的速度",
+         "The model began its thinking by copying the prompt, which inflates the speed. That part was skipped; "
+         "this is the speed of its own writing after it"),
+        ("thinking_off", "开着思考时模型照抄题目、速度虚高，这里是关闭思考后重测的成绩，和平时开着思考时可能略有不同",
+         "With thinking on the model copied the prompt, inflating the speed. This is the re-run with thinking off and "
+         "may differ slightly from normal use with thinking on"),
+    ):
+        lbls = [result_label(r) for r in results if r.get(key)]
+        if lbls:
+            notes.append(f"[{_sep().join(lbls)}] {T(zh, en)}")
+    return notes
+
+
 def code_sample_problem(samples: List[Dict[str, Any]]) -> Optional[str]:
     """Why a code-tier run cannot go on the code board, or None.
 
     thinking: the model still wrote reasoning (the engine ignored the switch), so the speed is of prose, not code.
     not_code: the reply does not look like Python code."""
     for smp in samples:
-        think = int(smp.get("think_chars") or 0)
-        head = str(smp.get("content_head") or "")
-        if think > 200 and think > len(head) * 0.2:
+        if still_thinking(smp):
             return "thinking"
-        if not looks_like_code(head):
+        if not looks_like_code(str(smp.get("content_head") or "")):
             return "not_code"
     return None
 
@@ -5463,6 +5613,16 @@ def run_benchmark_tiers(
                     ttft_overhead_s=overhead,
                     drafter=drafter, pro=pro, progress=state,
                 )
+                if res.get("timing_invalid") == "echo":
+                    try:
+                        res = retry_echoed_tier(
+                            res, endpoint, model_name, target, gen_tokens, tier_runs, api_key=api_key,
+                            chars_per_token=tier_cpt, tier_label=lbl, log=log, timeout=req_timeout,
+                            ttft_overhead_s=overhead, drafter=drafter, pro=pro, progress=state, ctx_limit=ctx_limit)
+                    except KeyboardInterrupt:
+                        # 重测中途停止：抄题的那次不能当成绩，之前测完的档位照常保留
+                        state["failed"].append(row)
+                        raise
                 if not calibrated:
                     cpt = measured_cpt  # 没能事先校准：退回逐档校准，用这一档的实测比例截下一档
                 results.append(res)
@@ -5501,7 +5661,9 @@ def run_benchmark_tiers(
             if target >= REMEASURE_MAX_CTX or not cur.get("tg_tps") or cur.get("timing_invalid"):
                 continue
             longer = [(done[j][0], results[j]["tg_tps"]) for j in range(i + 1, len(results))
-                      if results[j].get("tg_tps") and not results[j].get("timing_invalid")]
+                      if results[j].get("tg_tps") and not results[j].get("timing_invalid")
+                      # 一个因抄题换了测法、一个没换，写的内容不同，快慢不能说明有波动
+                      and echo_tag(results[j]) == echo_tag(cur)]
             if not longer:
                 continue
             ref_lbl, ref_tg = max(longer, key=lambda x: x[1])
@@ -5522,6 +5684,7 @@ def run_benchmark_tiers(
                     endpoint, model_name, target, gen_tokens, 1,
                     api_key=api_key, chars_per_token=tier_cpt, tier_label=retry_label, log=log, progress=state,
                     timeout=req_timeout, ttft_overhead_s=overhead, drafter=drafter,
+                    no_think=bool(cur.get("thinking_off")), skip_copy=bool(cur.get("echo_skipped")),
                 )
             except KeyboardInterrupt:
                 raise
@@ -5554,6 +5717,56 @@ def run_benchmark_tiers(
         for result in good:
             result["mode"] = "quick"
     return good
+
+
+def echo_skip_tokens(ctx_prompt: int, gen_tokens: int) -> int:
+    """Output budget for a run that first copies the prompt: the whole prompt, some slack, then the timed part."""
+    return int(ctx_prompt * 1.15) + 128 + gen_tokens
+
+
+def retry_echoed_tier(echoed: Dict[str, Any], endpoint: str, model_name: str, target: int, gen_tokens: int,
+                      runs: int, log: Optional[LogFn] = None, **kw: Any) -> Dict[str, Any]:
+    """Re-run a tier whose output was copied from the prompt.
+
+    Some models start their reasoning by retyping the whole prompt. First choice, as in normal use: keep thinking on,
+    let the model finish copying and time what it writes next. Long prompts, very slow machines and models that never
+    stop copying get thinking turned off instead. Returns the echoed (still invalid) result when nothing helped."""
+    emit = log or _stderr_log
+    lbl = kw.get("tier_label") or format_ctx_label(target)
+    # 留在上下文上限以内；抄题阶段的速度就是上一次测到的速度，按它估每轮要多久
+    ctx_limit = kw.pop("ctx_limit", None)
+    budget = echo_skip_tokens(target, gen_tokens)
+    fits = not ctx_limit or target + budget + 64 <= ctx_limit
+    run_s = budget / max(0.1, float(echoed.get("tg_tps") or 0))
+    attempts = []
+    if target < ECHO_SKIP_MAX_CTX and fits and run_s <= ECHO_SKIP_MAX_RUN_S:
+        attempts.append(("skip_copy", T(
+            f"▸ 有些模型一开始思考就先把题目抄一遍。正在自动重测 [{lbl}]：思考照常开着，等它抄完再计速...",
+            f"▸ Some models begin their thinking by retyping the prompt. Re-running [{lbl}] with thinking still on, "
+            f"timing only what comes after the copy...")))
+    attempts.append(("no_think", T(
+        f"▸ 正在关闭思考，自动重测 [{lbl}]（{'抄完题目后没有足够的内容可计速' if attempts else '题目太长或速度较慢，等它抄完要很久'}）...",
+        f"▸ Re-running [{lbl}] with thinking off "
+        f"({'too little was written after the copy' if attempts else 'waiting for the copy to finish would take too long'})...")))
+    for mode, text in attempts:
+        emit(text, "1;36")
+        try:
+            again, _ = benchmark_context(endpoint, model_name, target, gen_tokens, runs, log=log, **{mode: True}, **kw)
+        except Exception as e:
+            emit(T(f"! [{lbl}] 重测未完成（{e}），这一档没有成绩。",
+                   f"! [{lbl}] The re-run did not finish ({e}); this tier has no result."), "33")
+            return echoed
+        if again.get("timing_invalid"):
+            continue
+        how = T("跳过抄题后", "after skipping the copy") if mode == "skip_copy" else T("关闭思考后", "with thinking off")
+        emit(T(f"   ✓ [{lbl}] 已采用{how}的成绩：{again['tg_tps']} tok/s（照抄时的 {echoed['tg_tps']} tok/s 已作废）。",
+               f"   ✓ [{lbl}] Using the result {how}: {again['tg_tps']} tok/s "
+               f"(the {echoed['tg_tps']} tok/s from copying was discarded)."), "32")
+        return again
+    emit(T(f"! [{lbl}] 重测后仍然无效，这一档没有成绩。可在引擎设置里关闭思考，或换一个对话模板再测。",
+           f"! [{lbl}] Still invalid after the re-run; this tier has no result. Turn thinking off in the engine's "
+           f"settings or try another chat template."), "33")
+    return echoed
 
 
 def run_code_tier(
@@ -6523,12 +6736,13 @@ def print_summary(payload: Dict[str, Any]) -> None:
         tg_txt = _c(str(r['tg_tps']) + ' tok/s', '1;33')
         lines.append(T(
             f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → 生成 {tg_txt} | "
-            f"读题 {r.get('pp_tps') or '-'} tok/s | 首字 {r.get('ttft_ms') or '-'} ms（{r['runs']}轮，{src_lbl}）",
+            f"读题 {r.get('pp_tps') or '-'} tok/s | 首字 {r.get('ttft_ms') or '-'} ms（{r['runs']}轮，{src_lbl}）{echo_tag(r)}",
             f"  ▸ [{lbl:>4}] ctx≈{r['ctx_prompt']} → generation {tg_txt} | "
-            f"prompt {r.get('pp_tps') or '-'} tok/s | TTFT {r.get('ttft_ms') or '-'} ms ({_runs_en(r['runs'])}, {src_lbl})",
+            f"prompt {r.get('pp_tps') or '-'} tok/s | TTFT {r.get('ttft_ms') or '-'} ms ({_runs_en(r['runs'])}, {src_lbl}){echo_tag(r)}",
         ))
         if r.get("mode") == "pro":
             lines.append("      " + quality_text(r))
+    lines.extend(f"  ! {note}" for note in echo_notes(payload["results"]))
     if any(r.get("mode") == "pro" for r in payload["results"]):
         lines.extend([
             T("  S 原生且稳定 · A 原生 · B 含客户端计时 · C 含估算 token",
@@ -7047,9 +7261,9 @@ def print_upload_ceremony(
                 f"     [{lbl:>5}] 生成 {tg}  |  读题 {r.get('pp_tps') or '-'} tok/s  |  首字 {r.get('ttft_ms') or '-'} ms",
                 f"     [{lbl:>5}] generation {tg}  |  prompt {r.get('pp_tps') or '-'} tok/s  |  TTFT {r.get('ttft_ms') or '-'} ms",
             ))
-    code_note = code_tier_note(payload)
-    if code_note:
-        info_lines.append(f"  ◆ {code_note}")
+    for note in (*echo_notes(results), code_tier_note(payload)):
+        if note:
+            info_lines.append(f"  ◆ {note}")
     if payload.get("note"):
         info_lines.append(f"  ◆ {T('备注：', 'Note: ')}{payload['note']}")
 

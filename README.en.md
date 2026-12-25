@@ -105,6 +105,8 @@ Then you get a guided terminal flow (works locally or over SSH): it detects your
 | `--dry-run` / `--non-interactive` / `--yes` | Test without uploading / disable the interactive wizard / upload without confirmation |
 | `--resubmit [file]` | Re-upload a previously saved result. Every result is saved automatically to `~/.config/llm-speedtest/results/` (`%APPDATA%\llm-speedtest\results\` on Windows), so you can resubmit later if an upload failed or you skipped it. Without a file, the latest result that was not uploaded successfully is used. Add `--dry-run` to only print the JSON that would be uploaded, or `--anonymous` to upload without the `client_id` (the local file is not changed) |
 
+> **Why does a result say "copied part skipped" or "thinking off"?** Some models begin their thinking by retyping the prompt. Speculative decoding guesses copied text almost perfectly, so the measured speed can be several times higher than normal chat or writing. When the tool detects this, it discards the run and repeats the tier. For short prompts thinking stays on and timing starts once the copy is finished ("copied part skipped"). For long prompts, slow machines or a model that never stops copying, thinking is turned off instead ("thinking off"). Both are labelled in the terminal results and the local web page.
+
 ---
 
 ## Privacy (zero personal information — feel free to have your AI audit the source)

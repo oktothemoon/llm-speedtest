@@ -4451,16 +4451,16 @@ class PromptEchoTests(unittest.TestCase):
     def _fake(self, echo):
         def run(endpoint, model, prompt, gen_tokens, no_think=False, **kw):
             body = prompt.partition("\n\n")[2]
-            text = "import os\nimport re\ndef f(): pass" if no_think else body[:1200] if echo(prompt) else self.ESSAY
+            text = "import os\nimport re\ndef f(): pass" if "Implement the Python module" in prompt else body[:1200] if echo(prompt) else self.ESSAY
             return {"prompt_tokens": len(prompt) // 4, "prompt_tokens_reported": len(prompt) // 4,
                     "gen_tokens": gen_tokens, "tg_tps": 300.0 if echo(prompt) else 70.0, "pp_tps": 2000.0,
                     "sse_tg_tps": 70.0, "ttft_ms": 500.0, "source": "timings", "pp_native": True,
                     "content_head": text, "output_text": text}
         return run
 
-    def _tiers(self, echo, ctx, **kw):
+    def _tiers(self, echo, ctx, fake=None, **kw):
         lines: List[str] = []
-        with mock.patch.object(speedtest, "run_single_completion", side_effect=self._fake(echo)), \
+        with mock.patch.object(speedtest, "run_single_completion", side_effect=fake or self._fake(echo)) as self.calls, \
                 mock.patch.object(speedtest, "probe_server", return_value={}), \
                 mock.patch.object(speedtest, "server_busy", return_value=False):
             try:
@@ -4490,7 +4490,163 @@ class PromptEchoTests(unittest.TestCase):
         r = speedtest.run_single_completion(_serve_chat(self, "think"), "m", "hello", 64)
         self.assertIn("Let me think", r["output_text"])
 
+    def _thinking_fake(self, echo, stops_copying=True, off_works=True, on_retry=None, native=True):
+        """Opens its reasoning with a copy of the prompt at 300 tok/s, then writes its own text at 50 tok/s.
+
+        One chunk is 10 tokens. With thinking off (when that works) it writes its own text at 60 tok/s."""
+        own = " ".join(f"thought{i} moves{i} onward{i}" for i in range(4000))
+        def run(endpoint, model, prompt, gen_tokens, no_think=False, trace=None, **kw):
+            code = "Implement the Python module" in prompt
+            if (no_think or trace is not None) and not code and on_retry:
+                on_retry()
+            n = len(prompt) // 4
+            copies = not code and echo(prompt) and not (no_think and off_works)
+            full = (prompt * (1 if stops_copying else 9) + "\n\n" + own if copies else own)[:gen_tokens * 4]
+            if code:
+                full = "import os\nimport re\ndef f(): pass"
+            ms = 0.0
+            for k in range(10, gen_tokens + 1, 10):
+                ms += 10 * 1000 / (300 if copies and (k * 4 <= len(prompt) or not stops_copying) else 50)
+                if trace is not None:
+                    trace.append({"chars": min(len(full), k * 4), "t": ms / 1000,
+                                  "timings": {"predicted_n": k, "predicted_ms": ms, "draft_n": k * 2, "draft_n_accepted": k // 2} if native else None})
+            return {"prompt_tokens": n, "prompt_tokens_reported": n, "gen_tokens": gen_tokens,
+                    "tg_tps": 335.0 if copies else 60.0 if no_think else 70.0, "pp_tps": 2000.0,
+                    "sse_tg_tps": 70.0, "ttft_ms": 500.0, "source": "timings", "pp_native": True, "tokens_estimated": False,
+                    "content_head": "" if copies else full[:8000], "think_chars": len(full) if copies else 0, "output_text": full}
+        return run
+
+    @staticmethod
+    def _short(p):
+        return len(p) < 10000
+
+    def test_copied_opening_is_skipped_with_thinking_still_on(self):
+        res, log = self._tiers(None, [1024, 32768], fake=self._thinking_fake(self._short))
+        self.assertEqual([(r["tg_tps"], r.get("echo_skipped"), r.get("thinking_off")) for r in res],
+                         [(50.0, True, None), (70.0, None, None), (60.0, None, None)])
+        self.assertTrue(256 <= res[0]["gen_tokens"] <= 266, res[0]["gen_tokens"])
+        self.assertEqual((res[0]["runs"], res[0]["source"]), (3, "timings"))
+        self.assertEqual(res[0]["draft_accept_rate"], 0.25)  # 只算抄完之后的草稿
+        # 只有代码档关了思考
+        self.assertTrue(all("Implement the Python module" in c.args[2] for c in self.calls.call_args_list if c.kwargs.get("no_think")))
+        for text in ("思考照常开着，等它抄完再计速", "（等抄完题目再计速，输入", "335 tok/s 只是抄原文的速度",
+                     "已跳过抄题的", "已采用跳过抄题后的成绩：50.0 tok/s"):
+            self.assertIn(text, log)
+        # 两档测法不同，不能互比并触发「偶发波动」重测；两轮抄题已定局，第 3 轮不再跑；原因只说一次
+        self.assertNotIn("偶发波动", log)
+        self.assertEqual(log.count("无效"), 3)
+        self.assertNotIn("已排除第", log)
+        self.assertEqual(len(speedtest.echo_notes(res)), 1)
+        self.assertIn("[1k]", speedtest.echo_notes(res)[0])
+
+    def test_thinking_is_turned_off_when_the_copy_never_ends(self):
+        res, log = self._tiers(None, [1024], fake=self._thinking_fake(lambda p: True, stops_copying=False), code=False)
+        self.assertEqual([(r["tg_tps"], r.get("thinking_off"), r.get("echo_skipped")) for r in res], [(60.0, True, None)])
+        self.assertIn("抄完题目后没有足够的内容可计速", log)
+
+    def test_long_prompts_and_slow_machines_go_straight_to_thinking_off(self):
+        res, log = self._tiers(None, [32768], fake=self._thinking_fake(lambda p: True), code=False)
+        self.assertTrue(res[0]["thinking_off"])
+        self.assertIn("等它抄完要很久", log)
+        with mock.patch.object(speedtest, "benchmark_context", return_value=({"tg_tps": 5.0}, 4.0)) as bc:
+            for tg, limit, mode in ((5.0, None, "no_think"), (300.0, None, "skip_copy"), (300.0, 2048, "no_think")):
+                speedtest.retry_echoed_tier({"tg_tps": tg, "timing_invalid": "echo"}, "e", "m", 1024, 256, 3,
+                                            log=lambda *a: None, ctx_limit=limit)
+                self.assertTrue(bc.call_args.kwargs.get(mode), (tg, limit))
+
+    def test_tier_stays_invalid_when_nothing_helps(self):
+        res, log = self._tiers(None, [1024], fake=self._thinking_fake(lambda p: True, stops_copying=False, off_works=False), code=False)
+        self.assertIsInstance(res, speedtest.TimingInvalidError)
+        self.assertIn("重测后仍然无效", log)
+        self.assertTrue(speedtest.still_thinking({"think_chars": 900, "content_head": ""}))
+        self.assertFalse(speedtest.still_thinking({"think_chars": 0, "content_head": "x"}))
+
+    def test_failed_rerun_keeps_the_other_tiers(self):
+        def boom():
+            raise RuntimeError("server gone")
+        res, log = self._tiers(None, [1024, 32768], fake=self._thinking_fake(self._short, on_retry=boom))
+        self.assertEqual([r.get("workload") for r in res], [None, "code"])
+        self.assertIn("重测未完成（server gone）", log)
+
+    def test_stopping_the_rerun_keeps_finished_tiers(self):
+        def stop():
+            raise KeyboardInterrupt
+        res, _ = self._tiers(None, [1024, 32768], fake=self._thinking_fake(lambda p: len(p) > 10000, on_retry=stop),
+                             keep_partial=True)
+        self.assertEqual([r["tg_tps"] for r in res], [70.0, 60.0])
+        self.assertFalse(any(r.get("thinking_off") or r.get("echo_skipped") for r in res))
+
+    def test_copy_end(self):
+        p = speedtest.build_prompt(1024, "n1")
+        self.assertEqual(speedtest.copy_end(p, self.ESSAY), 0)
+        self.assertEqual(speedtest.copy_end(p, p + "\n\n" + self.ESSAY), len(p.rstrip(".")))
+        # 夹了几个对不上的词仍算同一段；抄完很久以后再引用一句，不算开头的照抄
+        words = p.split()
+        noisy = " ".join(words[:300] + ["um", "so"] + words[300:])
+        self.assertGreater(speedtest.copy_end(p, noisy + " " + self.ESSAY), len(noisy) - 5)
+        later = " ".join(words[:60]) + " " + self.ESSAY + " ".join(words[200:240])
+        self.assertLess(speedtest.copy_end(p, later), len(" ".join(words[:60])) + 5)
+
+    def test_time_after_the_copy_without_engine_timings(self):
+        fake = self._thinking_fake(lambda p: True, native=False)
+        p = speedtest.build_prompt(1024, "n1")
+        trace = []
+        r = fake("e", "m", p, 1600, trace=trace)
+        got = speedtest.sample_after_copy(p, r, trace, 256)
+        self.assertEqual((got["source"], got["tokens_estimated"]), ("sse", True))
+        self.assertAlmostEqual(got["tg_tps"], 50.0, delta=1.5)
+        # 刚抄完就到上限，剩下的太少，不计速
+        trace = []
+        r = fake("e", "m", p, len(p) // 4 + 60, trace=trace)
+        self.assertIsNone(speedtest.sample_after_copy(p, r, trace, 256))
+
+    def test_chunk_timings_are_requested_only_for_a_trace_and_dropped_when_refused(self):
+        seen = []
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append("timings_per_token" in body)
+                if seen[-1]:
+                    self.send_response(400); self.send_header("Content-Length", "0"); self.end_headers(); return
+                self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                for t in ("a", "b", "c"):
+                    self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"content": t}}]}).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+            def do_GET(self):
+                self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers()
+            def log_message(self, *a): pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(speedtest._NO_CHUNK_TIMINGS_ENDPOINTS.clear)
+        ep = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        speedtest.run_single_completion(ep, "m", "hi", 8)
+        trace = []
+        speedtest.run_single_completion(ep, "m", "hi", 8, trace=trace)
+        self.assertEqual(seen, [False, True, False])
+        self.assertEqual([c["chars"] for c in trace], [1, 2, 3])
+
+    def test_result_cards_explain_both_kinds_of_rerun(self):
+        a, b = {"ctx_prompt": 1024, "echo_skipped": True}, {"ctx_prompt": 32768, "thinking_off": True}
+        self.assertEqual([speedtest.echo_tag(x) for x in (a, b, {})], [" · 已跳过抄题", " · 已关思考", ""])
+        self.assertEqual(len(speedtest.echo_notes([a, b, {"ctx_prompt": 1}])), 2)
+        self.assertEqual(speedtest.echo_notes([{"ctx_prompt": 1024}]), [])
+        with mock.patch.object(speedtest, "LANG", "en"):
+            self.assertIn("copying the prompt", speedtest.echo_notes([a])[0])
+
+    def test_web_page_shows_the_notes_in_both_languages(self):
+        import ui
+        engines = []
+        for lang, words in (("zh", ("已跳过抄题", "已关思考")), ("en", ("copied part skipped", "thinking off"))):
+            page = ui.render_page("tok", "https://example.invalid/submit", lang, None, engines)
+            self.assertIn('id="echo-note"', page)
+            for w in words:
+                self.assertIn(w, page)
+        self.assertNotIn("抄题", page)
+
     def test_echoed_tier_is_dropped_but_other_tiers_and_code_stay(self):
+        # 关了思考照样抄：这一档仍然作废
         res, log = self._tiers(lambda p: len(p) < 10000, [1024, 32768])
         self.assertEqual([r.get("workload") for r in res], [None, "code"])
         self.assertGreater(res[0]["ctx_prompt"], 20000)

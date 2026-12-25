@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.98"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.3.99"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -243,6 +243,12 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     (">首字延迟 (${fmtSrc(r.source)})<", ">Time to first token (${fmtSrc(r.source)})<"),
     ("${x.runs} 轮（${fmtSrc(x.source)}）", "${x.runs} ${x.runs == 1 ? 'run' : 'runs'} (${fmtSrc(x.source)})"),
     ("x.workload === 'code' ? '代码' :", "x.workload === 'code' ? 'Code' :"),
+    ("' · 已关思考'", "' · thinking off'"),
+    ("' · 已跳过抄题'", "' · copied part skipped'"),
+    ("'模型思考时先把题目抄了一遍，抄写的速度虚高，已跳过。这里是抄完后自己写内容的速度。'",
+     "'The model began its thinking by copying the prompt, which inflates the speed. That part was skipped; this is the speed of its own writing after it.'"),
+    ("'开着思考时，模型照抄题目，速度虚高，已作废。这里是自动关闭思考后重测的成绩，和平时开着思考时可能略有不同。'",
+     "'With thinking on, the model copied the prompt, which inflates the speed, so that run was discarded. This is the automatic re-run with thinking off and may differ slightly from normal use with thinking on.'"),
     ("<th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th>",
      "<th>Context</th><th>Generation (TG)</th><th>Prompt (PP)</th><th>TTFT</th><th>Samples</th>"),
     ("'已复制'", "'Copied'"),
@@ -559,6 +565,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
   .log {{ max-height: 180px; overflow: auto; overflow-wrap: anywhere; padding: 12px; margin: 0; background: #f5f7fa; border-radius: 8px; }}
   #result-box {{ font-variant-numeric: tabular-nums; }}
   #tier-table-wrap {{ overflow: auto; max-height: 300px; }}
+  #echo-note {{ white-space: pre-line; margin: 10px 0; padding: 9px 12px; border-left: 3px solid #d99a1c; border-radius: 6px; background: #fff7e3; color: #6b4a06; font-size: 13px; line-height: 1.6; }}
   .tier-table {{ margin: 0; white-space: nowrap; }}
   .tier-table th {{ position: sticky; top: 0; background: #edf3f6; }}
   .metric {{ text-align: left; background: #f1f6f8; border: 0; padding: 14px 18px; }}
@@ -851,6 +858,7 @@ def _render_html(token: str, default_submit_url: str, defaults: Optional[Dict[st
       <div id="controls">
         <div id="dial-title"><span id="dial-label"></span><span id="tested-model"></span></div>
         <div class="score-grid hidden" id="score-grid"></div>
+        <p id="echo-note" class="hidden"></p>
         <div id="progress-box" class="progress-box hidden" aria-live="off"></div>
         <div id="todo" class="hidden"></div>
         <button id="upload-open" class="btn btn-primary btn-lg hidden" type="button" aria-haspopup="dialog">和同款硬件比一比</button>
@@ -1741,6 +1749,7 @@ $('btn-run').onclick = async () => {{
   lastPayload = null;
   showDashboard(true);
   $('dial-label').textContent = '正在测速';
+  $('echo-note').classList.add('hidden');
   drawDial(null, '正在预热模型');
   renderProgress({{ plan: plan.plan, done: [], failed: [] }}, true);
   $('dial').scrollIntoView({{ block: 'nearest', behavior: 'smooth' }});
@@ -1897,6 +1906,9 @@ function fileName(name) {{
 }}
 
 const resultTargets = new WeakMap();
+function echoTag(r) {{
+  return r.echo_skipped ? ' · 已跳过抄题' : r.thinking_off ? ' · 已关思考' : '';
+}}
 function tierName(r) {{
   if (r.workload === 'code') return '代码';
   const target = resultTargets.get(r);
@@ -1983,7 +1995,7 @@ function drawPoster(payload, r) {{
   c.restore();
   if (wide) {{
     text(speed,427,702,122,white,800,'center',690);
-    text(tierName(r)+' · 生成速度'+'  /  tok/s',427,767,32,mint);
+    text(tierName(r)+' · 生成速度'+echoTag(r)+'  /  tok/s',427,767,32,mint);
     line(848,437,1528,437,'#436370');
     line(848,660,1528,660,'#436370');
     text(r.pp_tps || '—',848,552,65,white,750,'left',308);
@@ -1994,7 +2006,7 @@ function drawPoster(payload, r) {{
     return canvas;
   }}
   text(speed,540,1000,143,white,800);
-  text(tierName(r)+' · 生成速度'+'  /  tok/s',540,1064,35,mint);
+  text(tierName(r)+' · 生成速度'+echoTag(r)+'  /  tok/s',540,1064,35,mint);
   line(72,1115,1008,1115,'#42616b');
   line(540,1160,540,1275,'#42616b');
   text(r.pp_tps || '—',300,1218,64,white,700,'center',420);
@@ -2081,7 +2093,7 @@ function renderResult(p, targets = []) {{
   $('dial-label').textContent = '测速成绩';
   $('poster-open').classList.remove('hidden');
   const tier = tierName(r);
-  drawDial(r.tg_tps, tier + ' · 生成速度', true);
+  drawDial(r.tg_tps, tier + ' · 生成速度' + echoTag(r), true);
   $('score-grid').classList.remove('hidden');
   $('score-grid').innerHTML = `
     <div class="metric"><div class="k">读题速度</div><div class="v">${{r.pp_tps || '—'}} <span>tok/s</span></div><small>${{tier}}</small></div>
@@ -2091,7 +2103,7 @@ function renderResult(p, targets = []) {{
   if (p.results.length > 1 || pro) {{
     const rows = p.results.map((x) => `
       <tr>
-        <td title="${{x.ctx_prompt}} tokens"><strong>${{tierName(x)}}</strong></td>
+        <td title="${{x.ctx_prompt}} tokens"><strong>${{tierName(x)}}</strong>${{echoTag(x)}}</td>
         <td class="num">${{x.tg_tps}} tok/s</td>
         <td>${{x.pp_tps || '-'}} tok/s</td>
         <td>${{x.ttft_ms || '-'}} ms</td>
@@ -2109,6 +2121,12 @@ function renderResult(p, targets = []) {{
   }} else {{
     $('tier-table-wrap').classList.add('hidden');
   }}
+  const notes = [
+    ['echo_skipped', '模型思考时先把题目抄了一遍，抄写的速度虚高，已跳过。这里是抄完后自己写内容的速度。'],
+    ['thinking_off', '开着思考时，模型照抄题目，速度虚高，已作废。这里是自动关闭思考后重测的成绩，和平时开着思考时可能略有不同。'],
+  ].map(([key, note]) => [p.results.filter((x) => x[key]).map(tierName), note]).filter(([tiers]) => tiers.length);
+  $('echo-note').classList.toggle('hidden', !notes.length);
+  $('echo-note').textContent = notes.map(([tiers, note]) => '[' + tiers.join(' / ') + '] ' + note).join('\\n');
   syncPublicMetaToPayload();
   $('logs').open = false;
   $('review').open = true;  // 承诺过发布前展示完整明文 JSON
