@@ -4633,7 +4633,21 @@ class PromptEchoTests(unittest.TestCase):
         self.assertEqual(len(speedtest.echo_notes([a, b, {"ctx_prompt": 1}])), 2)
         self.assertEqual(speedtest.echo_notes([{"ctx_prompt": 1024}]), [])
         with mock.patch.object(speedtest, "LANG", "en"):
-            self.assertIn("copying the prompt", speedtest.echo_notes([a])[0])
+            self.assertIn("copied the question", speedtest.echo_notes([a])[0])
+
+    def test_rerun_notes_wrap_inside_the_summary_card(self):
+        tier = {"ctx_prompt": 1024, "tg_tps": 53.0, "runs": 3, "source": "timings"}
+        payload = {"hardware": {"hw_raw": "RTX 5090", "gpu_count": 1}, "software": {}, "model": {"model_raw": "m"},
+                   "results": [{**tier, "echo_skipped": True}, {**tier, "ctx_prompt": 32768, "thinking_off": True}]}
+        for lang in ("zh", "en"):
+            err = io.StringIO()
+            with mock.patch.object(speedtest, "LANG", lang), mock.patch.object(speedtest, "_terminal_columns", return_value=80), \
+                    contextlib.redirect_stderr(err):
+                speedtest.print_summary(payload)
+            lines = err.getvalue().splitlines()
+            start = next(i for i, x in enumerate(lines) if x.startswith("  ! [1k]"))
+            self.assertGreater(len(lines[start:-1]), 4)  # 两条说明都换了行
+            self.assertLessEqual(max(speedtest._display_width(x) for x in lines[start:-1]), 78)
 
     def test_web_page_shows_the_notes_in_both_languages(self):
         import ui

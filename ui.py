@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.3.99"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.4.0"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -245,10 +245,10 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("x.workload === 'code' ? '代码' :", "x.workload === 'code' ? 'Code' :"),
     ("' · 已关思考'", "' · thinking off'"),
     ("' · 已跳过抄题'", "' · copied part skipped'"),
-    ("'模型思考时先把题目抄了一遍，抄写的速度虚高，已跳过。这里是抄完后自己写内容的速度。'",
-     "'The model began its thinking by copying the prompt, which inflates the speed. That part was skipped; this is the speed of its own writing after it.'"),
-    ("'开着思考时，模型照抄题目，速度虚高，已作废。这里是自动关闭思考后重测的成绩，和平时开着思考时可能略有不同。'",
-     "'With thinking on, the model copied the prompt, which inflates the speed, so that run was discarded. This is the automatic re-run with thinking off and may differ slightly from normal use with thinking on.'"),
+    ("'这个速度可以放心参考。测速时模型开着思考，它先把题目原样抄了一遍。照抄特别快，算进去成绩会虚高，所以抄的那段不计，只算它自己写内容的速度。'",
+     "'You can rely on this speed. Thinking was on, and the model first copied the question word for word. Copying is unusually fast and would inflate the result, so that part is left out: this is only the speed of its own writing.'"),
+    ("'这条成绩是关掉模型的“思考”后测的。很多模型回答前会先思考一段。这次开着思考测时，模型一直在照抄题目，速度虚高、不能用，测速工具就自动关掉思考重测了一次。你平时开着思考用，速度可能和这里略有不同。'",
+     "'This result was measured with the model’s “thinking” turned off. Many models think before they answer. With thinking on, this one kept copying the question, which made the speed look too high to use, so the tool turned thinking off and tested again. If you normally use it with thinking on, your speed may differ slightly.'"),
     ("<th>上下文档位</th><th>生成速度 (TG)</th><th>读题速度 (PP)</th><th>首字延迟</th><th>采样</th>",
      "<th>Context</th><th>Generation (TG)</th><th>Prompt (PP)</th><th>TTFT</th><th>Samples</th>"),
     ("'已复制'", "'Copied'"),
@@ -2122,8 +2122,8 @@ function renderResult(p, targets = []) {{
     $('tier-table-wrap').classList.add('hidden');
   }}
   const notes = [
-    ['echo_skipped', '模型思考时先把题目抄了一遍，抄写的速度虚高，已跳过。这里是抄完后自己写内容的速度。'],
-    ['thinking_off', '开着思考时，模型照抄题目，速度虚高，已作废。这里是自动关闭思考后重测的成绩，和平时开着思考时可能略有不同。'],
+    ['echo_skipped', '这个速度可以放心参考。测速时模型开着思考，它先把题目原样抄了一遍。照抄特别快，算进去成绩会虚高，所以抄的那段不计，只算它自己写内容的速度。'],
+    ['thinking_off', '这条成绩是关掉模型的“思考”后测的。很多模型回答前会先思考一段。这次开着思考测时，模型一直在照抄题目，速度虚高、不能用，测速工具就自动关掉思考重测了一次。你平时开着思考用，速度可能和这里略有不同。'],
   ].map(([key, note]) => [p.results.filter((x) => x[key]).map(tierName), note]).filter(([tiers]) => tiers.length);
   $('echo-note').classList.toggle('hidden', !notes.length);
   $('echo-note').textContent = notes.map(([tiers, note]) => '[' + tiers.join(' / ') + '] ' + note).join('\\n');

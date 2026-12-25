@@ -38,7 +38,9 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CLIENT_VERSION = "0.3.99"
+# 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
+# 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
+CLIENT_VERSION = "0.4.0"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -5398,12 +5400,15 @@ def echo_notes(results: List[Dict[str, Any]]) -> List[str]:
     """Lines for the result cards, explaining the tiers that were re-run because the model copied the prompt."""
     notes = []
     for key, zh, en in (
-        ("echo_skipped", "模型思考时先把题目抄了一遍，抄写的速度虚高，已跳过；这里是抄完后自己写内容的速度",
-         "The model began its thinking by copying the prompt, which inflates the speed. That part was skipped; "
-         "this is the speed of its own writing after it"),
-        ("thinking_off", "开着思考时模型照抄题目、速度虚高，这里是关闭思考后重测的成绩，和平时开着思考时可能略有不同",
-         "With thinking on the model copied the prompt, inflating the speed. This is the re-run with thinking off and "
-         "may differ slightly from normal use with thinking on"),
+        ("echo_skipped", "这个速度可以放心参考。测速时模型开着思考，它先把题目原样抄了一遍。照抄特别快，算进去成绩会虚高，所以抄的那段不计，只算它自己写内容的速度",
+         "You can rely on this speed. Thinking was on, and the model first copied the question word for word. "
+         "Copying is unusually fast and would inflate the result, so that part is left out: "
+         "this is only the speed of its own writing"),
+        ("thinking_off", "这条成绩是关掉模型的“思考”后测的。很多模型回答前会先思考一段。这次开着思考测时，模型一直在照抄题目，速度虚高、不能用，测速工具就自动关掉思考重测了一次。你平时开着思考用，速度可能和这里略有不同",
+         "This result was measured with the model’s “thinking” turned off. Many models think before they answer. "
+         "With thinking on, this one kept copying the question, which made the speed look too high to use, "
+         "so the tool turned thinking off and tested again. "
+         "If you normally use it with thinking on, your speed may differ slightly"),
     ):
         lbls = [result_label(r) for r in results if r.get(key)]
         if lbls:
@@ -6742,7 +6747,10 @@ def print_summary(payload: Dict[str, Any]) -> None:
         ))
         if r.get("mode") == "pro":
             lines.append("      " + quality_text(r))
-    lines.extend(f"  ! {note}" for note in echo_notes(payload["results"]))
+    # 说明较长，按终端宽度换行，免得把边框撑到屏幕外
+    note_w = min(100, _terminal_columns()) - 2
+    for note in echo_notes(payload["results"]):
+        lines.extend(_wrap_display(f"  ! {note}", note_w, "    "))
     if any(r.get("mode") == "pro" for r in payload["results"]):
         lines.extend([
             T("  S 原生且稳定 · A 原生 · B 含客户端计时 · C 含估算 token",
