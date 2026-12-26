@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.1"
+CLIENT_VERSION = "0.4.2"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -811,6 +811,13 @@ ENGINES: Tuple[Dict[str, Any], ...] = (
     {"id": "saber", "zh": "Saber（AMD R9700）", "en": "Saber (AMD R9700)", "mtp": True, "quants": ("FITQ", "EXL3-V2")},
     {"id": "bline", "zh": "B-Line（Intel Arc 显卡）", "en": "B-Line (Intel Arc GPUs)", "mtp": True,
      "quants": ("INT4", "INT8", "MXFP4")},
+    {"id": "ds4", "zh": "ds4（DwarfStar）", "en": "ds4 (DwarfStar)", "mtp": True,
+     "quants": ("Q4_K", "IQ2_XXS", "Q2_K", "MXFP4", "BF16")},
+    {"id": "freetoken", "zh": "FreeToken（NVIDIA 显卡，MoE 专家放内存）", "en": "FreeToken (NVIDIA GPUs, MoE experts in RAM)",
+     "mtp": True, "quants": _SAFETENSORS_QUANT_CHOICES},
+    {"id": "colibri", "zh": "colibri（MoE 专家放内存 / 硬盘）", "en": "colibri (MoE experts in RAM / on disk)", "mtp": True,
+     "quants": ("UD-Q4_K_XL", "UD-IQ3_XXS", "UD-IQ2_XXS", "UD-IQ2_XS", "INT4", "INT8")},
+    {"id": "mtplx", "zh": "MTPLX（Apple 芯片）", "en": "MTPLX (Apple silicon)", "mtp": True, "quants": _MLX_QUANT_CHOICES},
 )
 
 
@@ -853,6 +860,15 @@ def infer_engine_from_text(text: str) -> Optional[str]:
     # B-Line 的服务自称 xenithium
     if re.search(r"\bxenithium\b|\bb-?line\b", low):
         return "bline"
+    # ds4 也常是 DeepSeek V4 的简称（如 ds4-flash），只认 ds4.c / ds4-server，或整段文字就是 ds4
+    if re.search(r"\bds4(?:\.c|-server)(?![a-z0-9])|\bdwarfstar\b|^\s*ds4\s*$", low):
+        return "ds4"
+    if re.search(r"\bfreetoken\b", low):
+        return "freetoken"
+    if re.search(r"\bcolibri\b", low):
+        return "colibri"
+    if re.search(r"\bmtplx\b", low):
+        return "mtplx"
     # Radiance（AMD 专用引擎）也提供 llama-server 兼容接口，必须排在 llama.cpp 之前
     if re.search(r"\bradiance\b", low):
         return "radiance"
@@ -1320,6 +1336,7 @@ COMMON_ENDPOINTS = [
     "http://127.0.0.1:30000/v1",  # SGLang default
     "http://127.0.0.1:8731/v1",   # Halogen
     "http://127.0.0.1:8090/v1",   # Crimson
+    "http://127.0.0.1:1919/v1",   # FreeToken
     "http://127.0.0.1:8081/v1",   # alternate local port
     "http://127.0.0.1:8082/v1",   # alternate local port
     "http://127.0.0.1:18080/v1",  # alternate Strata / llama-server port
@@ -1903,8 +1920,8 @@ def infer_quant(raw: str) -> Optional[str]:
     # vLLM / SGLang 把 NVFP4 报成 modelopt_fp4 / modelopt_nvfp4
     s = re.sub(r"modelopt[\s_-]*(?:nv)?fp4", "NVFP4", s, flags=re.IGNORECASE)
     has_gsq = bool(re.search(r"gsq[\s_-]*rco|ista[\s_-]*daslab", s, re.IGNORECASE))
-    # Avalon 的文件名把 IQ3_KS / IQ4_K 写成连在一起的 IQ3KS / IQ4K
-    s = re.sub(r"(?<![A-Za-z0-9])IQ([1-4])(KS|K)(?![A-Za-z0-9])", r"IQ\1_\2", s, flags=re.IGNORECASE)
+    # Avalon 的文件名把 IQ3_KS / IQ4_K 写成连在一起的 IQ3KS / IQ4K，ds4 把 IQ2_XXS 写成 IQ2XXS
+    s = re.sub(r"(?<![A-Za-z0-9])IQ([1-4])(KS|K|XXS|XS)(?![A-Za-z0-9])", r"IQ\1_\2", s, flags=re.IGNORECASE)
     m = re.search(
         # Radiance 自家格式：IQ4R-V4 / IQ4R-S-V4 / IQ8R-RTN / IQ6R-L、IQR-V4、W4NL64-I8 / W4NL64A8H、EXL3-V3
         # （配方后缀如 -hc8m、-dflash 不算量化名）
@@ -2693,6 +2710,7 @@ _LLM_PROC_TIER1 = (
     "vllm", "sglang", "mlx", "maya", "radiance", "avalon", "kobold", "tabby", "jan",
     "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast", "atomic",
     "gufo", "halogen", "loom-serve", "crimson", "amd-engine", "saber", "xenithium", "bline",
+    "ds4-server", "freetoken", "colibri", "mtplx",
     "gpt4all", "localai", "exllama", "ik_llama", "llamafile",
 )
 _LLM_PROC_TIER2 = (
@@ -3154,7 +3172,7 @@ def choose_service_interactive(hits: List[Tuple[str, List[str]]], auth: List[str
 DEFAULT_PROBE_RULES_URL = "https://itbanana.com/api/llm-speedtest/probe-rules"
 PROBE_RULES_VERSION = 1
 # 每次改规则加 1（同时更新 probe-rules.json 和网站的副本）；服务端的规则比脚本自带的旧时不采用
-PROBE_RULES_REVISION = 1
+PROBE_RULES_REVISION = 2
 # 远程规则允许的 POST 接口（只读查询；绝不允许 /models/load、/api/pull 这类会改变服务状态的接口）
 _PROBE_POST_ALLOWED = ("/api/show",)
 _PROBE_FIELDS = ("runtime", "engine_version", "kv", "quant", "drafter", "model_hint")
@@ -3192,9 +3210,9 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "get": "/api/health", "has": ["studio_root_id", "service"], "value": "unsloth"},
         # Radiance：/version 自报 engine，且它的 /props 模仿 llama-server，所以要排在 /props 之前
         {"field": "runtime", "get": "/version", "key": "engine", "map": "engine_text"},
-        # Gufo、Saber、B-Line 的 owned_by 就是引擎名（B-Line 自称 xenithium）；B-Line 的 /metrics 带 vllm: 指标，
+        # Gufo、Saber、B-Line、ds4、FreeToken、colibri、MTPLX 的 owned_by 就是引擎名（B-Line 自称 xenithium）；B-Line 的 /metrics 带 vllm: 指标，
         # Gufo 和 Halogen 的 /props、/metrics 模仿 llama.cpp，所以都要排在那几条之前
-        {"field": "runtime", "text": "/v1/models", "regex": "\"owned_by\"\\s*:\\s*\"(gufo|saber|xenithium)\"",
+        {"field": "runtime", "text": "/v1/models", "regex": "\"owned_by\"\\s*:\\s*\"(gufo|saber|xenithium|ds4\\.c|FreeToken|colibri|mtplx)\"",
          "map": "engine_text"},
         {"field": "runtime", "text": "/metrics", "contains": "halogen:", "value": "halogen"},
         {"field": "runtime", "text": "/metrics", "contains": "loom_serve_", "value": "loom"},
@@ -3220,7 +3238,7 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         {"field": "runtime", "only": ["ollama"], "post": "/api/show", "body": {"model": "{model}"},
          "key": "details.format", "equals": "safetensors", "value": "ollama-mlx"},
         # ---- engine_version
-        {"field": "engine_version", "only": ["maya"], "get": "/health", "key": "version"},
+        {"field": "engine_version", "only": ["maya", "freetoken"], "get": "/health", "key": "version"},
         {"field": "engine_version", "get": "/metrics", "key": "engine.version"},
         {"field": "engine_version", "only": ["sglang"], "get": "/get_server_info", "key": "version"},
         {"field": "engine_version", "only": ["sglang"], "get": "/server_info", "key": "version"},
@@ -3278,11 +3296,16 @@ BUILTIN_PROBE_RULES: Dict[str, Any] = {
         # B-Line 的 drafter 是一段自由文字，只取认识的草稿器名
         {"field": "drafter", "only": ["bline"], "text": "/v1/models",
          "regex": "(?i)\"drafter\"\\s*:\\s*\"[^\"]*?(dflash2?|mtp|dspark|eagle3?)", "map": "drafter"},
+        # MTPLX 的 generation_mode：mtp / ar（不开投机解码）/ block-drafter（另一种草稿器，不猜名字，看 timings 的草稿统计）
+        {"field": "drafter", "only": ["mtplx"], "get": "/health", "key": "generation_mode", "equals": "mtp", "value": "mtp"},
+        {"field": "drafter", "only": ["mtplx"], "get": "/health", "key": "generation_mode", "equals": "ar", "value": "off"},
         {"field": "drafter", "only": ["ollama", "ollama-mlx"], "value": "off"},
         # ---- model_hint：帮助匹配天梯图模型的名字（只在内存里用）
         {"field": "model_hint", "only": ["maya"], "get": "/health", "key": "model_label"},
         {"field": "model_hint", "only": ["sglang"], "get": "/get_server_info", "key": "model_path"},
         {"field": "model_hint", "only": ["sglang"], "get": "/server_info", "key": "model_path"},
+        # ds4 跑 DeepSeek V4 Pro 时，模型列表第一个仍是 deepseek-v4-flash，真实型号只在 name 里
+        {"field": "model_hint", "only": ["ds4"], "get": "/v1/models", "key": "data.0.name"},
         {"field": "model_hint", "only": ["unsloth", "unsloth-mlx"], "get": "/api/inference/status", "key": "active_model"},
     ],
 }
@@ -3803,8 +3826,11 @@ def resolve_model_raw(
         return raw
 
     if endpoint and is_local_endpoint(endpoint):
-        hint = probe_server(endpoint, model_name, api_key=api_key).get("model_hint")
+        rep = probe_server(endpoint, model_name, api_key=api_key)
+        hint = rep.get("model_hint")
         if isinstance(hint, str) and hint:
+            if rep.get("runtime") == "ds4":
+                return hint
             head = hint.split("·")[0].strip()          # Maya: "GLM-5.3-Flash · Maya-S24" -> 模型名部分
             if head and map_model_id(head) and "/" not in head and "\\" not in head:
                 return head

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": 1,
+  "revision": 2,
   "rules": [
     {
       "field": "runtime",
@@ -89,7 +89,7 @@
     {
       "field": "runtime",
       "text": "/v1/models",
-      "regex": "\"owned_by\"\\s*:\\s*\"(gufo|saber|xenithium)\"",
+      "regex": "\"owned_by\"\\s*:\\s*\"(gufo|saber|xenithium|ds4\\.c|FreeToken|colibri|mtplx)\"",
       "map": "engine_text"
     },
     {
@@ -193,7 +193,8 @@
     {
       "field": "engine_version",
       "only": [
-        "maya"
+        "maya",
+        "freetoken"
       ],
       "get": "/health",
       "key": "version"
@@ -529,6 +530,26 @@
     {
       "field": "drafter",
       "only": [
+        "mtplx"
+      ],
+      "get": "/health",
+      "key": "generation_mode",
+      "equals": "mtp",
+      "value": "mtp"
+    },
+    {
+      "field": "drafter",
+      "only": [
+        "mtplx"
+      ],
+      "get": "/health",
+      "key": "generation_mode",
+      "equals": "ar",
+      "value": "off"
+    },
+    {
+      "field": "drafter",
+      "only": [
         "ollama",
         "ollama-mlx"
       ],
@@ -557,6 +578,14 @@
       ],
       "get": "/server_info",
       "key": "model_path"
+    },
+    {
+      "field": "model_hint",
+      "only": [
+        "ds4"
+      ],
+      "get": "/v1/models",
+      "key": "data.0.name"
     },
     {
       "field": "model_hint",

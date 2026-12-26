@@ -3962,8 +3962,8 @@ class ForkAndCudaEngineTests(unittest.TestCase):
                 self.assertEqual(speedtest.infer_engine_auto("http://127.0.0.1:1/v1", name), want)
 
 
-class AmdAndIntelEngineTests(unittest.TestCase):
-    """Gufo, Halogen, Loom, Crimson, Saber and B-Line, with routes shaped like their sources and docs (2026-12)."""
+class _EngineRoutes:
+    """Fake routes shared by the engine tests below."""
 
     MODEL = "qwen4-35b-a3b"
 
@@ -3979,26 +3979,37 @@ class AmdAndIntelEngineTests(unittest.TestCase):
         self.assertEqual((rep.get("engine"), rep.get("engine_version"), rep.get("drafter")), (engine, version, drafter))
         self.assertEqual(speedtest.infer_engine_auto(ep, self.MODEL), engine)
 
-    def test_llama_shaped_servers_are_not_llamacpp(self):
-        self._check({"GET /v1/models": self._models("gufo"), "GET /props": self._props("0.40.0 (37f2000)"),
-                     "GET /metrics": (200, "llamacpp:requests_processing 0\n")}, "gufo", "0.40.0")
-        self._check({"GET /v1/models": self._models("x"), "GET /props": self._props("0.24.1"),
-                     "GET /metrics": (200, "llamacpp:requests_processing 0\nhalogen:requests_total 3\n")},
-                    "halogen", "0.24.1")
 
-    def test_bline_is_not_vllm(self):
-        metrics = (200, "vllm:prompt_tokens_total 0\nxenithium:kv_pool_tokens 9\n")
-        self._check({"GET /v1/models": self._models("xenithium", build="v1.5.1-3-gabc", drafter="/m/Qwen4-DFlash2 int8"),
-                     "GET /metrics": metrics, "GET /version": (200, {"version": "0.2.0"})}, "bline", "1.5.1", "dflash2")
-        self._check({"GET /v1/models": self._models("xenithium", drafter="something new"), "GET /metrics": metrics}, "bline")
+class OwnedByEngineTests(_EngineRoutes, unittest.TestCase):
+    """ds4, FreeToken, colibri and MTPLX name themselves in owned_by; routes shaped like their sources (2026-12)."""
 
-    def test_saber_loom_crimson(self):
-        self._check({"GET /v1/models": self._models("saber"), "GET /metrics": (200, "saber:prompt_tokens_total 1\n"),
-                     "GET /v1/stats": (200, {"object": "saber.stats", "system_fingerprint": "saber-0.3.1"})},
-                    "saber", "0.3.1")
-        self._check({"GET /v1/models": self._models("local"),
-                     "GET /metrics": (200, "loom_serve_server_latency_available 1\n")}, "loom")
-        self._check({"GET /metrics": (200, "# TYPE amd_engine_model_loaded gauge\namd_engine_model_loaded 1\n")}, "crimson")
+    def test_ds4_freetoken_colibri_mtplx(self):
+        self._check({"GET /v1/models": self._models("ds4.c", name="Qwen4-35B-A3B")}, "ds4")
+        self._check({"GET /v1/models": self._models("FreeToken", root="/m/x"),
+                     "GET /health": (200, {"status": "ok", "model": "m", "version": "0.6.2"})}, "freetoken", "0.6.2")
+        self._check({"GET /v1/models": self._models("colibri"), "GET /health": (200, {"status": "ok", "arch": "qwen38"}),
+                     "GET /metrics": (200, "# TYPE colibri_scheduler_active gauge\ncolibri_scheduler_active 0\n")}, "colibri")
+        for mode, want in (("mtp", "mtp"), ("ar", "off"), ("block-drafter", None)):
+            self._check({"GET /v1/models": self._models("mtplx"), "GET /metrics": (200, {"latest": None, "recent": []}),
+                         "GET /health": (200, {"ok": True, "generation_mode": mode})}, "mtplx", None, want)
+
+    def test_ds4_names_and_quants(self):
+        for text, want in (("ds4", "ds4"), ("ds4.c", "ds4"), ("ds4-server", "ds4"), ("ds4-flash", None), ("DS4 Pro Q2", None),
+                           ("FreeToken", "freetoken"), ("colibri", "colibri"), ("MTPLX 3.0", "mtplx")):
+            self.assertEqual(speedtest.infer_engine_from_text(text), want, text)
+        self.assertEqual(speedtest.infer_quant("DeepSeek-V4-Pro-IQ2XXS-w2Q2K-AProjQ8-OutQ8.gguf"), "IQ2_XXS")
+        self.assertEqual(speedtest.infer_quant("Qwen4-35B-A3B-Q4_K-Routed-BF16.gguf"), "Q4_K")
+        self.assertIn("http://127.0.0.1:1919/v1", speedtest.COMMON_ENDPOINTS)
+
+    def test_ds4_pro_is_not_recorded_as_flash(self):
+        ep = _serve_routes(self, {"GET /v1/models": (200, {"object": "list", "data": [
+            {"id": i, "owned_by": "ds4.c", "name": "DeepSeek V4 Pro"} for i in ("deepseek-v4-flash", "deepseek-v4-pro")]})},
+            model="deepseek-v4-flash")
+        self.assertEqual(speedtest.resolve_model_raw(ep, "deepseek-v4-flash"), "DeepSeek V4 Pro")
+
+
+class UnlistedEngineTests(_EngineRoutes, unittest.TestCase):
+    """Servers that name themselves as an engine we do not know."""
 
     def test_unlisted_engine_is_left_for_the_user(self):
         # MBufo (a Gufo fork) copies llama-server's /props but is not llama.cpp
@@ -4008,8 +4019,8 @@ class AmdAndIntelEngineTests(unittest.TestCase):
             self.assertIsNone(speedtest.infer_engine_auto(ep, self.MODEL))
 
     def test_unlisted_engine_name_is_suggested(self):
-        for owner, build, want in (("kinetic", "kinetic 0.3.0", "kinetic"), ("FreeToken", "b1", "FreeToken"),
-                                   ("ds4.c", "b1", "ds4.c"), ("local", "NewEngine 1.2.0", "NewEngine"),
+        for owner, build, want in (("kinetic", "kinetic 0.3.0", "kinetic"), ("FLYX", "b1", "FLYX"),
+                                   ("new.c", "b1", "new.c"), ("local", "NewEngine 1.2.0", "NewEngine"),
                                    ("llamacpp", "b6123-abcdef0", None), ("bad\x1b[31m<b>", "b1", None),
                                    ("x" * 41, "b1", None), ("12345", "b1", None), ("Acme", "b1", None)):
             ep = _serve_routes(self, {"GET /v1/models": self._models(owner), "GET /props": self._props(build)}, model=self.MODEL)
@@ -4034,6 +4045,31 @@ class AmdAndIntelEngineTests(unittest.TestCase):
                 speedtest.run_interactive_wizard(args, dict(hw), [self.MODEL], ep)
             self.assertEqual(args.engine, want)
             self.assertEqual(speedtest._detected_from(args).get("engine"), "user" if want else None)
+
+
+class AmdAndIntelEngineTests(_EngineRoutes, unittest.TestCase):
+    """Gufo, Halogen, Loom, Crimson, Saber and B-Line, with routes shaped like their sources and docs (2026-12)."""
+
+    def test_llama_shaped_servers_are_not_llamacpp(self):
+        self._check({"GET /v1/models": self._models("gufo"), "GET /props": self._props("0.40.0 (37f2000)"),
+                     "GET /metrics": (200, "llamacpp:requests_processing 0\n")}, "gufo", "0.40.0")
+        self._check({"GET /v1/models": self._models("x"), "GET /props": self._props("0.24.1"),
+                     "GET /metrics": (200, "llamacpp:requests_processing 0\nhalogen:requests_total 3\n")},
+                    "halogen", "0.24.1")
+
+    def test_bline_is_not_vllm(self):
+        metrics = (200, "vllm:prompt_tokens_total 0\nxenithium:kv_pool_tokens 9\n")
+        self._check({"GET /v1/models": self._models("xenithium", build="v1.5.1-3-gabc", drafter="/m/Qwen4-DFlash2 int8"),
+                     "GET /metrics": metrics, "GET /version": (200, {"version": "0.2.0"})}, "bline", "1.5.1", "dflash2")
+        self._check({"GET /v1/models": self._models("xenithium", drafter="something new"), "GET /metrics": metrics}, "bline")
+
+    def test_saber_loom_crimson(self):
+        self._check({"GET /v1/models": self._models("saber"), "GET /metrics": (200, "saber:prompt_tokens_total 1\n"),
+                     "GET /v1/stats": (200, {"object": "saber.stats", "system_fingerprint": "saber-0.3.1"})},
+                    "saber", "0.3.1")
+        self._check({"GET /v1/models": self._models("local"),
+                     "GET /metrics": (200, "loom_serve_server_latency_available 1\n")}, "loom")
+        self._check({"GET /metrics": (200, "# TYPE amd_engine_model_loaded gauge\namd_engine_model_loaded 1\n")}, "crimson")
 
     def test_llamacpp_and_wrappers_still_recognized(self):
         for owner, build in (("llamacpp", "b6123-abcdef0"), ("llama-swap", "b1-abc1234"), ("local", "llama.cpp 1.2.3"),
@@ -5407,7 +5443,7 @@ class EngineUpgradeTests(unittest.TestCase):
         self.assertEqual(speedtest._KNOWN_ENGINES, tuple(ids))
         self.assertEqual(set(speedtest.MTP_SENSITIVE_ENGINES),
                          {"strata", "basalt", "maya", "avalon", "ninfer", "seppia", "halocline", "xolotl", "qwen4_fast",
-                          "gufo", "halogen", "loom", "crimson", "saber", "bline"})
+                          "gufo", "halogen", "loom", "crimson", "saber", "bline", "ds4", "freetoken", "colibri", "mtplx"})
         for e in speedtest.ENGINES:
             self.assertTrue(e["zh"] and e["en"], e["id"])
             self.assertFalse(self.CJK.search(e["en"]), e["id"])
