@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.4.0"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.4.1"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -150,6 +150,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("🔒 本机自动采集并锁定（不可篡改）", "🔒 Auto-detected and locked (cannot be edited)"),
     ("正在识别本机硬件...", "Detecting local hardware..."),
     ("推理引擎（选填）", "Inference engine (optional)"),
+    ("（服务自报的名字，请核对）", " (name reported by the server, please check)"),
     ("不确定 / 跳过", "Not sure / skip"),
     ("KV Cache 精度（选填，长上下文关键参数）", "KV cache precision (optional, key for long contexts)"),
     ("F16 / FP16（默认不量化）", "F16 / FP16 (default, not quantized)"),
@@ -1410,6 +1411,11 @@ function applyDetectedModelId(modelId, rawName) {{
 }}
 
 function applyGuesses(res) {{
+  // 没认出引擎但服务自报了名字：先填上，让用户核对
+  if (res.engine_hint && !$('engine-select').value) {{
+    engineHint = res.engine_hint;
+    ensureOption($('engine-select'), engineHint, engineHint + '（服务自报的名字，请核对）');
+  }}
   if (res.guessed_kv && !$('kv-select').value) {{
     const sel = $('kv-select');
     if (![...sel.options].some((o) => o.value === res.guessed_kv)) {{
@@ -1476,7 +1482,11 @@ quantInput.onkeydown = (e) => {{
   }} else if (e.key === 'Escape') hideQuants();
 }};
 
+let engineHint = '';
 function setModels(models, guessedEngine, guessedQuant, detectedModelId) {{
+  // 上一个服务自报的名字不带到新连上的服务
+  if (engineHint && $('engine-select').value === engineHint) $('engine-select').value = '';
+  engineHint = '';
   const sel = $('model-select');
   sel.innerHTML = '';
   // 完整路径太长会被截断，只显示文件名；有重名时才显示全路径
@@ -2645,6 +2655,7 @@ def create_ui_server(
             "auth_endpoint": auth_ep,
             "local_models": models,
             "guessed_engine": g_engine,
+            "engine_hint": st_module.suggest_engine_name(ep, first_m, api_key=api_key) if ep and not g_engine else None,
             **_self_report_guess(st_module, ep or "", first_m, api_key),
             "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=api_key, engine=g_engine) if (ep and first_m) else (st_module.infer_quant(first_m) if first_m else None),
             "detected_model_id": st_module.detect_server_model_id(ep or "", first_m, api_key=api_key) if first_m else None,
@@ -2873,6 +2884,7 @@ def create_ui_server(
                         "endpoint": ep,
                         "models": models,
                         "guessed_engine": g_engine,
+                        "engine_hint": None if g_engine else st_module.suggest_engine_name(ep, first_m, api_key=api_key),
                         **_self_report_guess(st_module, ep, first_m, api_key),
                         "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=api_key, engine=g_engine),
                         "detected_model_id": st_module.detect_server_model_id(ep, first_m, api_key=api_key) if first_m else None,

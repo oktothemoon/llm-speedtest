@@ -4007,6 +4007,34 @@ class AmdAndIntelEngineTests(unittest.TestCase):
             ep = _serve_routes(self, routes, model=self.MODEL)
             self.assertIsNone(speedtest.infer_engine_auto(ep, self.MODEL))
 
+    def test_unlisted_engine_name_is_suggested(self):
+        for owner, build, want in (("kinetic", "kinetic 0.3.0", "kinetic"), ("FreeToken", "b1", "FreeToken"),
+                                   ("ds4.c", "b1", "ds4.c"), ("local", "NewEngine 1.2.0", "NewEngine"),
+                                   ("llamacpp", "b6123-abcdef0", None), ("bad\x1b[31m<b>", "b1", None),
+                                   ("x" * 41, "b1", None), ("12345", "b1", None), ("Acme", "b1", None)):
+            ep = _serve_routes(self, {"GET /v1/models": self._models(owner), "GET /props": self._props(build)}, model=self.MODEL)
+            model = "Acme/some-model" if owner == "Acme" else self.MODEL
+            self.assertEqual(speedtest.suggest_engine_name(ep, model), want, owner)
+        self.assertIsNone(speedtest.suggest_engine_name("http://example.com/v1", self.MODEL))
+
+    def test_ask_engine_name(self):
+        for typed, want in (([""], "kinetic"), (["-"], None), (["Aila"], "Aila"), (["Strata"], "strata"),
+                            (["<x>", "Aila"], "Aila"), (["<x>"] * 3, None)):
+            answers = iter(typed)
+            with mock.patch("builtins.input", lambda prompt="": next(answers)), mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(speedtest.ask_engine_name("kinetic"), want, typed)
+
+    def test_wizard_asks_before_using_the_name(self):
+        ep = _serve_routes(self, {"GET /v1/models": self._models("kinetic")}, model=self.MODEL)
+        hw = {"kind": "gpu", "hw_raw": "NVIDIA GeForce RTX 5090", "vram_gb": 32, "ram_gb": 64, "ram_type": "DDR5", "gpu_count": 1}
+        for yes, want in ((False, "kinetic"), (True, None)):
+            args = argparse.Namespace(model=None, engine=None, quant="Q4_K_M", model_id=None, api_key=None, ctx="1k", yes=yes,
+                                      kv_cache="f16", mtp="false", drafter="off", engine_version=None)
+            with mock.patch("builtins.input", lambda prompt="": ""), mock.patch("sys.stderr", io.StringIO()):
+                speedtest.run_interactive_wizard(args, dict(hw), [self.MODEL], ep)
+            self.assertEqual(args.engine, want)
+            self.assertEqual(speedtest._detected_from(args).get("engine"), "user" if want else None)
+
     def test_llamacpp_and_wrappers_still_recognized(self):
         for owner, build in (("llamacpp", "b6123-abcdef0"), ("llama-swap", "b1-abc1234"), ("local", "llama.cpp 1.2.3"),
                              ("user", "unknown"), ("organization_owner", "build 0.1.2")):
@@ -4282,6 +4310,29 @@ class AvalonEngineTests(unittest.TestCase):
         self.assertIsNone(speedtest.probe_server(ep, "local").get("engine"))
         with mock.patch.object(speedtest, "_detect_local_process_engine", return_value="llamacpp"):
             self.assertEqual(speedtest.infer_engine_auto(ep, "local"), "llamacpp")
+
+    def test_stock_gguf_told_apart_by_program_folder(self):
+        routes = self._routes("/m/Qwen4-35B-A3B-Q4_K_M.gguf")
+        routes["GET /v1/models"] = (200, {"data": [{"id": "local", "owned_by": "llamacpp"}]})   # as the real server says
+        ep = _serve_routes(self, routes, model="local")
+        for path, want in (("/home/u/Avalon/build/bin/llama-server", "avalon"),
+                           ("/home/u/Avalon-main/build-hip/bin/llama-server (deleted)", "avalon"),
+                           ("C:\\src\\Avalon_windows\\build\\bin\\Release\\llama-server.exe", "avalon"),
+                           ("/home/u/llama.cpp/build/bin/llama-server", "llamacpp"),
+                           ("/home/avalon/llama.cpp/build/bin/llama-server", "llamacpp"),
+                           ("/home/u/avalonia/build/bin/llama-server", "llamacpp")):
+            for proc in ("llamacpp", None):   # None: macOS lsof cuts the process name short
+                with mock.patch.object(speedtest, "_detect_local_process_engine", return_value=proc), \
+                        mock.patch.object(speedtest, "_listening_executables", return_value=[path]):
+                    self.assertEqual(speedtest.infer_engine_auto(ep, "local"), want, (path, proc))
+
+    def test_listening_executables_finds_this_process(self):
+        ep = _serve_routes(self, self._routes("/m/a.gguf"), model="local")
+        port = int(ep.split(":")[2].split("/")[0])
+        if speedtest.normalize_os() == "linux" and not speedtest.run_cmd(["ss", "-tlnp"], timeout=2.0):
+            self.skipTest("ss not available")
+        paths = speedtest._listening_executables(port)
+        self.assertTrue(any("python" in p.lower() for p in paths), paths)
 
     def test_model_name_text_and_note(self):
         with mock.patch.object(speedtest, "probe_server", return_value={}), \

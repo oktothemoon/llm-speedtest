@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.0"
+CLIENT_VERSION = "0.4.1"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -912,6 +912,43 @@ def _detect_local_process_engine(port: Optional[int]) -> Optional[str]:
     return None
 
 
+# Avalon 跑普通 GGUF、又没开 --metrics 时，接口和 llama.cpp 一模一样，只剩程序所在的源码目录（默认 ~/Avalon）能区分。
+# 只看紧挨着 build/bin 的那一层目录：用户名或模型目录里有 avalon 不算
+_AVALON_BINARY_RE = re.compile(
+    r"(?:^|[\\/])avalon(?![a-z0-9])[^\\/]*[\\/](?:build[^\\/]*[\\/])?(?:bin[\\/])?(?:release[\\/])?llama-server(?:\.exe)?(?: \(deleted\))?$",
+    re.IGNORECASE)
+
+
+def _listening_executables(port: Optional[int]) -> List[str]:
+    """Full paths of the programs listening on this port. Looked at in memory only, never kept or uploaded."""
+    if not port:
+        return []
+    os_name = normalize_os()
+    if os_name == "windows":
+        out = run_cmd([
+            "powershell", "-NoProfile", "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+            f"Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue | "
+            "Select-Object -ExpandProperty OwningProcess -Unique | "
+            "ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).Path }",
+        ], timeout=3.0)
+        return [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if os_name == "linux":
+        paths = []
+        for line in run_cmd(["ss", "-tlnp"], timeout=2.0).splitlines():
+            if re.search(rf":{int(port)}\s", line):
+                for pid in re.findall(r"pid=(\d+)", line):
+                    try:
+                        paths.append(os.readlink(f"/proc/{pid}/exe"))
+                    except OSError:
+                        pass
+        return paths
+    pids = run_cmd(["lsof", "-nP", "-t", f"-iTCP:{int(port)}", "-sTCP:LISTEN"], timeout=2.0).split()
+    if not pids:
+        return []
+    return [ln.strip() for ln in run_cmd(["ps", "-o", "comm=", "-p", ",".join(pids)], timeout=2.0).splitlines() if ln.strip()]
+
+
 def _detect_http_engine(endpoint: str, api_key: Optional[str] = None, shape_guess: bool = True) -> Optional[str]:
     """Inspect local server HTTP Server header or /props build_info for engine name."""
     if not endpoint or not is_local_endpoint(endpoint):
@@ -965,12 +1002,12 @@ _GENERIC_OWNERS = {"llamacpp", "llama.cpp", "llama-swap", "litellm", "library", 
                    "organization", "organization_owner", "organization-owner", "unknown", "none", "null", "custom", "default"}
 
 
-def names_unlisted_engine(endpoint: str, api_key: Optional[str] = None) -> bool:
-    """True when a local server names itself as something we do not know (e.g. MBufo).
+def unlisted_engine_name(endpoint: str, api_key: Optional[str] = None) -> Optional[str]:
+    """The name a local server gives itself when it is something we do not know (e.g. MBufo), else None.
 
     Many engines copy llama-server's /props, so its shape alone must not turn them into llama.cpp."""
     if not endpoint or not is_local_endpoint(endpoint):
-        return False
+        return None
     root = re.sub(r"/v1$", "", endpoint.rstrip("/"), flags=re.IGNORECASE)
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if api_key:
@@ -987,11 +1024,29 @@ def names_unlisted_engine(endpoint: str, api_key: Optional[str] = None) -> bool:
     owner = _dig(_get("/v1/models"), "data.0.owned_by")
     if isinstance(owner, str) and owner.strip() and owner.strip().lower() not in _GENERIC_OWNERS:
         if infer_engine_from_text(owner) != "llamacpp":
-            return True
+            return owner.strip()
     # llama.cpp 的 build_info 是 b1234-abc1234；写成「名字 + 版本号」的是别的引擎
     build = _get("/props").get("build_info")
     m = re.match(r"\s*([A-Za-z][A-Za-z_.-]{2,}?)[\s/_-]*v?\d+\.\d+", build) if isinstance(build, str) else None
-    return bool(m) and m.group(1).lower() not in ("build", "version") and infer_engine_from_text(m.group(1)) != "llamacpp"
+    if m and m.group(1).lower() not in ("build", "version") and infer_engine_from_text(m.group(1)) != "llamacpp":
+        return m.group(1)
+    return None
+
+
+def clean_engine_name(text: Any) -> Optional[str]:
+    """An engine name fit to show and upload: the known id when we have one, else the short plain name itself."""
+    name = text.strip() if isinstance(text, str) else ""
+    if not re.fullmatch(r"[^\W_][\w .+-]{0,39}", name) or name.lower() in _GENERIC_OWNERS or not re.search(r"[^\W\d_]", name):
+        return None
+    return infer_engine_from_text(name) or name
+
+
+def suggest_engine_name(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
+    """A name to offer the user when the engine was not recognized. Never used without the user seeing it:
+    owned_by can also hold a person or the model's publisher."""
+    name = clean_engine_name(unlisted_engine_name(endpoint, api_key=api_key))
+    publisher = (model_name or "").split("/")[0] if "/" in (model_name or "") else ""
+    return None if not name or name.lower() in (publisher.lower(), (model_name or "").lower()) else name
 
 
 def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = None) -> Optional[str]:
@@ -1007,7 +1062,12 @@ def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = N
         port = None
     if endpoint and is_local_endpoint(endpoint):
         # 服务自报的身份最可靠（/health 的 service、/v1/status 等），先看它
-        self_eng = probe_server(endpoint, model_name, api_key=api_key).get("engine")
+        rep = probe_server(endpoint, model_name, api_key=api_key)
+        self_eng = rep.get("engine")
+        # Avalon 的 owned_by 也照抄 llamacpp，所以自报 llama.cpp 时还要看程序目录（Ollama、LM Studio 等有自己的 runtime，不用看）
+        if (not self_eng or rep.get("runtime") == "llamacpp") and any(
+                _AVALON_BINARY_RE.search(p) for p in _listening_executables(port)):
+            return "avalon"
         if self_eng:
             return self_eng
         proc_eng = _detect_local_process_engine(port)
@@ -1028,7 +1088,7 @@ def infer_engine_auto(endpoint: str, model_name: str, api_key: Optional[str] = N
     # 模型名带 GSQ-RCO、又没有进程名 / 服务头 / .basalt 文件等明确线索时，按 Strata 兜底（Basalt 也支持该量化）
     if "gsq-rco" in low_model:
         return "strata"
-    if names_unlisted_engine(endpoint, api_key=api_key):
+    if unlisted_engine_name(endpoint, api_key=api_key):
         return None   # 自报了一个不认识的名字：不猜，留给用户选
     if endpoint and is_local_endpoint(endpoint):
         shape_eng = _detect_http_engine(endpoint, api_key=api_key, shape_guess=True)
@@ -6174,6 +6234,24 @@ def ask_quant(engine: Optional[str]) -> Optional[str]:
     return None
 
 
+def ask_engine_name(suggested: str) -> Optional[str]:
+    """Confirm the name an unrecognized server gives itself: Enter accepts, "-" leaves it empty, or type another."""
+    print(_c(T(f"\n! 没认出推理引擎，服务自称「{suggested}」。", f"\n! Unrecognized engine; the server calls itself \"{suggested}\"."), "1;33"),
+          file=sys.stderr)
+    for _ in range(3):
+        ans = _ask(T("引擎名称（直接回车 = 用这个名字，输入 - = 留空，或输入别的名字）",
+                     "Engine name (Enter = use this name, - = leave empty, or type another)"), suggested)
+        if ans == "-":
+            return None
+        name = clean_engine_name(ans)
+        if name:
+            print(f"  {_c('✓', '1;32')} {T('引擎：', 'Engine: ')}{_c(name, '1')}", file=sys.stderr)
+            return name
+        print(_c(T("  名称只能用文字、数字、空格和 . + - _，最多 40 个字。",
+                   "  Use letters, digits, spaces and . + - _ only, up to 40 characters."), "33"), file=sys.stderr)
+    return None
+
+
 def _ask_int(prompt_text: str, default: Optional[int] = None) -> Optional[int]:
     ans = _ask(prompt_text, str(default) if default is not None else "")
     if not ans:
@@ -6670,6 +6748,13 @@ def run_interactive_wizard(
     if not getattr(args, "yes", False):
         print(T("  测速中按 Ctrl+C 可提前结束，已测完的成绩会保留。",
                 "  Press Ctrl+C during the test to stop early; finished results are kept."), file=sys.stderr)
+
+    if not args.engine and not getattr(args, "yes", False):
+        suggested = suggest_engine_name(endpoint, model_name, api_key=args.api_key)
+        name = ask_engine_name(suggested) if suggested else None
+        if name:
+            args.engine = name
+            _detected_from(args)["engine"] = "user"
 
     if not args.quant:
         q = ask_quant(args.engine)
@@ -7683,6 +7768,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             + f" | {T('投机解码', 'speculative decoding')} {describe_mtp(args)}",
             file=sys.stderr,
         )
+        suggested = None if args.engine else suggest_engine_name(endpoint, model_name, api_key=args.api_key)
+        if suggested:
+            print(_c(T(f"  ! 没认出推理引擎，服务自称「{suggested}」。确认无误的话，下次可加 --engine \"{suggested}\"。",
+                       f"  ! Unrecognized engine; the server calls itself \"{suggested}\". If that is right, add --engine \"{suggested}\" next time."), "33"),
+                  file=sys.stderr)
 
     results = run_benchmark_tiers(
         endpoint,
