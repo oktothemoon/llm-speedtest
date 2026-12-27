@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.4.3"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.4.4"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -2344,6 +2344,14 @@ async function submitResult(automatic) {{
       extraLine = boardNotice + (extraLine ? ' ' + extraLine : '');
     }}
 
+    // 微调版归到底座榜单：写明归入哪个榜、个人最佳是哪个模型跑的，「同模型」换成「同榜单」
+    const boardWords = (text) => (res.board_wording || []).reduce((t, [a, b]) => t.replaceAll(a, b), text);
+    celebTitle = boardWords(celebTitle);
+    extraLine = boardWords(extraLine);
+    if (res.board_model_note && !boardNotice) {{
+      extraLine = res.board_model_note + (extraLine ? ' ' + extraLine : '');
+    }}
+
     // 测了代码档：一句话说写代码快几倍、排名按文字档计
     if (res.code_note) {{
       extraLine += `${{extraLine ? ' ' : ''}}ℹ ${{res.code_note}}`;
@@ -2403,8 +2411,8 @@ async function submitResult(automatic) {{
     }} else if (!boardNotice && !ranking?.unlisted_hw) {{
       const group = res.stats?.group;
       const count = ranking?.same_hw_total ?? group?.contributors;
-      rank('同配置同模型排名', ranking?.same_hw_rank, ranking?.same_hw_total);
-      rank('同模型排名', ranking?.same_model_rank ?? ranking?.overall_rank, ranking?.same_model_total ?? ranking?.overall_total);
+      rank(boardWords('同配置同模型排名'), ranking?.same_hw_rank, ranking?.same_hw_total);
+      rank(boardWords('同模型排名'), ranking?.same_model_rank ?? ranking?.overall_rank, ranking?.same_model_total ?? ranking?.overall_total);
       if (ranking || group) speed('本次生成速度', ranking?.submitted_tg ?? r0.tg_tps);
       if (ranking?.is_personal_best === false) speed('个人最佳速度', ranking.personal_best_tg ?? ranking.personal_best);
       if (count > 1) {{
@@ -3021,6 +3029,9 @@ def create_ui_server(
                     "board_notice": st_module.board_notice(
                         model_id, resp.get("ranking") if isinstance(resp, dict) else None
                     ) or st_module.unranked_notice(payload, resp),
+                    "board_model_note": st_module.board_model_note(
+                        payload.get("model"), resp.get("ranking") if isinstance(resp, dict) else None),
+                    "board_wording": st_module.BOARD_WORDING if st_module.derived_board_label(payload.get("model")) else [],
                     "code_note": st_module.code_tier_note(payload),
                     "prompt_note": st_module.prompt_change_note(
                         payload, resp.get("ranking") if isinstance(resp, dict) else None

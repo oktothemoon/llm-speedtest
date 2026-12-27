@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.3"
+CLIENT_VERSION = "0.4.4"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1878,6 +1878,54 @@ def map_model_id(raw: str) -> Optional[str]:
             continue
         return mid
     return None
+
+
+# 名字和榜单完全不同、但按 _MODEL_ID_RULES 归到底座榜单的微调版；网站 quant-tier.js 的 DERIVED_MODEL_RE 要一起改
+_DERIVED_MODEL_RE = re.compile(
+    r"agent[\s_-]*venus(?:[\s_-]*\d+(?:\.\d+)?b(?:[\s_-]*a\d+(?:\.\d+)?b)?)?", re.I)
+# 微调版的成绩和底座一起排名，「同模型」改说「同榜单」；终端和本地网页共用
+BOARD_WORDING: List[Tuple[str, str]] = [
+    ("同模型", "同榜单"), ("该配置+模型", "该配置+榜单"),
+    ("this setup and model", "this setup on this board"), ("this setup + model", "this setup on this board"),
+    ("Rank for this model", "Rank on this board"),
+    ("Same hardware and model", "Same hardware, this board"), ("Same model", "This board"),
+]
+
+
+def derived_model_name(raw: Any) -> str:
+    """The name of a fine-tune that is listed on its base model's board, without quant parts; "" otherwise."""
+    m = _DERIVED_MODEL_RE.search(str(raw or ""))
+    return m.group(0) if m else ""
+
+
+def derived_board_label(model: Optional[Dict[str, Any]]) -> str:
+    """The board a fine-tune's result is listed on; "" for ordinary models."""
+    m = model or {}
+    mid = m.get("model_id")
+    return dict(KNOWN_LEADERBOARD_MODELS).get(mid, "") if derived_model_name(m.get("model_raw")) else ""
+
+
+def other_best_model(model: Optional[Dict[str, Any]], ranking: Any) -> str:
+    """The model behind the personal best when it differs from this run's; "" when the same or not reported."""
+    best_raw = ranking.get("personal_best_model_raw") if isinstance(ranking, dict) else None
+    if not best_raw or ranking.get("is_personal_best") is not False:
+        return ""
+    m = model or {}
+    mine, theirs = derived_model_name(m.get("model_raw")), derived_model_name(best_raw)
+    if mine.lower() == theirs.lower():
+        return ""
+    return theirs or dict(KNOWN_LEADERBOARD_MODELS).get(m.get("model_id"), "")
+
+
+def board_model_note(model: Optional[Dict[str, Any]], ranking: Any) -> str:
+    """For the web UI: which board a fine-tune went to, and which model the personal best was measured with."""
+    board, best = derived_board_label(model), other_best_model(model, ranking)
+    parts = []
+    if board:
+        parts.append(T(f"归入榜单：{board}，和榜上其他模型一起排名。", f"Listed on the {board} board, ranked together with the other models there."))
+    if best:
+        parts.append(T(f"你的个人最佳跑的是 {best}。", f"Your personal best was measured with {best}."))
+    return T("", " ").join(parts)
 
 
 # 模型名里的量化、打包格式部分；去掉后剩下的才是模型本身的名字
@@ -7310,6 +7358,7 @@ def print_upload_ceremony(
     gap = float(ranking.get("gap_to_first") or 0) if ranking else 0.0
     is_sole_hw = bool(ranking and same_hw_total is not None and same_hw_total <= 1)
     pb = personal_best_info(ranking)
+    best_model = other_best_model(mdl, ranking)
     returning = pb["has_prev_api"] and pb["prev"] is not None  # 此前在该配置上已有成绩
     is_king = bool(ranking and same_hw_rank == 1 and not is_sole_hw and pb["is_pb"] and not (returning and pb["was_top"]))
     is_pioneer = bool(ranking and same_hw_rank == 1 and is_sole_hw and pb["is_pb"] and not returning)
@@ -7371,6 +7420,10 @@ def print_upload_ceremony(
         f"  ◆ {T('硬件：', 'Hardware: ')}{hw.get('hw_raw', 'Unknown')}{cnt}{cpu_part}{ram}",
         f"  ◆ {T('模型：', 'Model: ')}{model_raw}{quant}{kv}",
     ]
+    board_label = derived_board_label(mdl) if ranking else ""
+    if board_label:
+        info_lines.append(T(f"  ◆ 归入榜单：{board_label}（和榜上其他模型一起排名）",
+                            f"  ◆ Board: {board_label} (ranked together with the other models there)"))
     if len(results) == 1:
         tg0 = _c(str(r0.get('tg_tps', '-')) + ' tok/s', '1;32')
         info_lines.append(T(
@@ -7428,7 +7481,8 @@ def print_upload_ceremony(
         )
         pb_tail = ""
         if not pb["is_pb"] and pb["below"] > 0.05:
-            best_txt = T(f"（最佳 {pb['best']:g} tok/s）", f" (best {pb['best']:g} tok/s)") if pb["best"] is not None else ""
+            by_zh, by_en = (f"，跑的是 {best_model}", f" with {best_model}") if best_model else ("", "")
+            best_txt = T(f"（最佳 {pb['best']:g} tok/s{by_zh}）", f" (best {pb['best']:g} tok/s{by_en})") if pb["best"] is not None else ""
             pb_tail = T(f" · 本次较个人历史最佳低 {pb['below']:g} tok/s{best_txt}，未刷新纪录",
                         f" · {pb['below']:g} tok/s below your personal best{best_txt}, no new record")
         new_pb_tail = T(f" · ★ 刷新个人纪录 {gain_txt}", f" · ★ new personal best {gain_txt}") if (pb["is_pb"] and returning and gain_txt) else ""
@@ -7503,6 +7557,15 @@ def print_upload_ceremony(
     if any(isinstance(r, dict) and r.get("id") == rec_id and r.get("status") == "flagged" for r in resp.get("results") or []):
         # 待审核的成绩现在还看不到，链接照给：审核通过后同一个链接就能打开
         footer_label = T("审核通过后在这里查看", "Available here after review")
+
+    if board_label:
+        def _board_words(text: str) -> str:
+            for old, new in BOARD_WORDING:
+                text = text.replace(old, new)
+            return text
+        title = _board_words(title)
+        ranking_lines = [_board_words(ln) for ln in ranking_lines]
+        community_lines = [_board_words(ln) for ln in community_lines]
 
     title_w = _display_width(title)
     # 卡片宽度不超过终端宽度：过宽时终端会把每条边框折行，整张卡片就散了

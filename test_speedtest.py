@@ -1561,6 +1561,46 @@ class StrictModelMatchTests(unittest.TestCase):
         for name in ("Agent-Venus", "Agent-Venus-Q4_K_M", "Agent-Venus-9B", "Agent-Venus-35BA6B", "Venus-35BA3B"):
             self.assertIsNone(speedtest.map_model_id(name), name)
 
+    def test_agent_venus_result_names_its_board(self):
+        payload = {
+            "hardware": {"hw_raw": "NVIDIA GeForce RTX 5070 Ti", "gpu_count": 1}, "software": {},
+            "model": {"model_raw": "Agent-Venus-35BA3B NVFP4", "model_id": "qwen4-35b-a3b", "quant": "NVFP4"},
+            "results": [{"ctx_prompt": 962, "tg_tps": 292.7}],
+        }
+        ranking = {"same_hw_rank": 1, "same_hw_total": 3, "same_hw_median": 302.9, "vs_median_pct": 1,
+                   "same_model_rank": 4, "same_model_total": 9, "submitted_tg": 292.7, "personal_best_tg": 304.7,
+                   "is_personal_best": False, "vs_personal_best": -12, "personal_best_record_id": 773,
+                   "personal_best_model_raw": "Qwen4-35B-A3B"}
+        stats = {"group": {"tg_min": 132.8, "tg_max": 304.7, "tg_median": 302.9, "contributors": 3}}
+
+        def render(r, p=payload, lang="zh"):
+            buf = io.StringIO()
+            with mock.patch("sys.stderr", buf), mock.patch.object(speedtest, "_terminal_columns", return_value=300), \
+                    mock.patch.object(speedtest, "LANG", lang):
+                speedtest.print_upload_ceremony(p, {"record_id": 851, "ranking": r}, stats)
+            return buf.getvalue()
+
+        out = render(ranking)
+        self.assertIn("归入榜单：Qwen4-35B-A3B", out)
+        self.assertIn("同配置同榜单速度排名", out)
+        self.assertIn("★ 同榜单速度排名", out)
+        self.assertIn("最佳 304.7 tok/s，跑的是 Qwen4-35B-A3B", out)
+        self.assertNotIn("同模型", out)
+        out = render(ranking, lang="en")
+        self.assertIn("Board: Qwen4-35B-A3B", out)
+        self.assertNotIn("this setup and model", out)
+        self.assertNotIn("Rank for this model", out)
+        # 旧接口不返回个人最佳的模型名：不猜
+        self.assertNotIn("跑的是", render({k: v for k, v in ranking.items() if k != "personal_best_model_raw"}))
+        # 两次都是 Venus：不重复说明
+        self.assertNotIn("跑的是", render({**ranking, "personal_best_model_raw": "agent-venus-35ba3b"}))
+        # 原版成绩：文案不变；个人最佳是 Venus 时写明
+        plain = {**payload, "model": {**payload["model"], "model_raw": "Qwen4-35B-A3B"}}
+        out = render({**ranking, "personal_best_model_raw": "Agent-Venus-35BA3B NVFP4"}, plain)
+        self.assertNotIn("归入榜单", out)
+        self.assertIn("★ 同模型速度排名", out)
+        self.assertIn("跑的是 Agent-Venus-35BA3B）", out)
+
     def test_agent_venus_is_not_basalts_default_name(self):
         with mock.patch.object(speedtest, "detect_basalt_pack_model_id", return_value=None):
             self.assertFalse(speedtest.basalt_name_unverified("", "Agent-Venus-125BA6B", "Basalt"))
