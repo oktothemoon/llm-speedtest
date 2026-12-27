@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.2"
+CLIENT_VERSION = "0.4.3"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1795,6 +1795,8 @@ _MODEL_FAMILY_RES: List[Tuple[str, "re.Pattern[str]"]] = [
     ("nemochonk", re.compile(r"nemochonk()()")),
     ("muse-glimmer", re.compile(r"muse[\s_-]*glimmer[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
     ("inkling", re.compile(r"inkling[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    # 蚂蚁 Agent-Venus 是 Qwen 的微调版，结构和底座一致，名字里没有 Qwen，靠参数量归到底座的榜单
+    ("agent-venus", re.compile(r"agent[\s_-]*venus()()")),
 ]
 # Total parameter count like "27b" / "35b"; the active count of an MoE ("a3b") and "4bit" are not sizes
 _MODEL_SIZE_RE = re.compile(r"(?<![a-z\d.])(\d+(?:\.\d+)?)b(?![a-z\d])")
@@ -1826,6 +1828,8 @@ _MODEL_ID_RULES: List[Tuple[str, str, str, Optional[str], Tuple[str, ...]]] = [
     ("mistral-5-nano", "nemochonk", "", "95", ("nano",)),
     ("muse-glimmer-15-30b", "muse-glimmer", "1.5", "30", ()),
     ("inkling-2-mini", "inkling", "2", None, ("mini",)),
+    ("qwen38-flash-next", "agent-venus", "", "125", ()),
+    ("qwen4-35b-a3b", "agent-venus", "", "35", ()),
 ]
 
 
@@ -1834,6 +1838,8 @@ def parse_model_name(raw: str) -> Optional[Tuple[str, str, Optional[str], str]]:
     s = (raw or "").lower().replace("\\", "/")
     # Radiance 的配方名把 MoE 和参数量连着写（qwen4moe35b），拆开才能读出 35b
     s = re.sub(r"moe(?=\d)", "moe-", s)
+    # 总参数量和激活参数量连着写的（35BA3B），拆成 35b-a3b
+    s = re.sub(r"(?<![a-z\d.])(\d+(?:\.\d+)?b)(?=a\d+(?:\.\d+)?b(?![a-z\d]))", r"\1-", s)
     best = None
     for family, rx in _MODEL_FAMILY_RES:
         m = rx.search(s)
@@ -3723,6 +3729,7 @@ def basalt_name_notice(endpoint: str, model_name: str, api_key: Optional[str] = 
 def basalt_name_unverified(endpoint: str, model_name: str, engine: Optional[str], api_key: Optional[str] = None) -> bool:
     """True when Basalt reports its converter's default name and the pack cannot be read to confirm it."""
     return ((engine or "").lower() == "basalt" and map_model_id(model_name) == "qwen38-flash-next"
+            and not re.search(r"agent[\s_-]*venus", model_name, re.I)   # 写明是 Venus 的不是默认名
             and not detect_basalt_pack_model_id(endpoint, model_name, api_key=api_key))
 
 

@@ -1548,6 +1548,29 @@ class StrictModelMatchTests(unittest.TestCase):
         ):
             self.assertIsNone(speedtest.map_model_id(name), name)
 
+    def test_agent_venus_maps_to_its_base_model(self):
+        for name, mid in (
+            ("inclusionAI/Agent-Venus-125BA6B", "qwen38-flash-next"), ("inclusionAI/Agent-Venus-35BA3B", "qwen4-35b-a3b"),
+            ("Agent-Venus-125BA6B-Q4_K_M-00001-of-00004.gguf", "qwen38-flash-next"),
+            ("Sakura-Agent-Venus-35BA3B-Q4_K_M.gguf", "qwen4-35b-a3b"), ("agent_venus_35b_a3b", "qwen4-35b-a3b"),
+            ("Agent-Venus-35BA3B-NVFP4", "qwen4-35b-a3b"),
+        ):
+            self.assertEqual(speedtest.map_model_id(name), mid, name)
+            # 归到底座的榜单，但上传的原始模型名仍是 Venus
+            self.assertIn("venus", speedtest.resolve_model_raw("", name, model_id=mid).lower(), name)
+        for name in ("Agent-Venus", "Agent-Venus-Q4_K_M", "Agent-Venus-9B", "Agent-Venus-35BA6B", "Venus-35BA3B"):
+            self.assertIsNone(speedtest.map_model_id(name), name)
+
+    def test_agent_venus_is_not_basalts_default_name(self):
+        with mock.patch.object(speedtest, "detect_basalt_pack_model_id", return_value=None):
+            self.assertFalse(speedtest.basalt_name_unverified("", "Agent-Venus-125BA6B", "Basalt"))
+            self.assertTrue(speedtest.basalt_name_unverified("", "Qwen3.8-Flash-Next", "Basalt"))
+
+    def test_total_and_active_size_written_together(self):
+        self.assertEqual(speedtest.map_model_id("Qwen4-35BA3B-Q4_K_M"), "qwen4-35b-a3b")
+        self.assertEqual(speedtest.map_model_id("Gemma-4-26BA4B"), "gemma4-26b-a4b")
+        self.assertIsNone(speedtest.map_model_id("Qwen4-35BA4B"))
+
     def test_normalize_typed_model_id(self):
         self.assertEqual(speedtest.normalize_typed_model_id("Qwen4 27B"), "qwen4-27b")
         self.assertEqual(speedtest.normalize_typed_model_id("qwen4.5-27b"), "qwen45-27b")
