@@ -1421,7 +1421,7 @@ class BoardNoticeTests(unittest.TestCase):
         self.assertIsNone(speedtest.board_notice("qwen38-flash-next"))
         self.assertIsNone(speedtest.board_notice("qwen38-27b"))
         self.assertIsNone(speedtest.board_notice("qwen4-35b-a3b"))
-        for mid in ("mistral-5-nano", "muse-glimmer-15-30b", "inkling-2-mini", "mistral-5-flash"):
+        for mid in ("mistral-5-nano", "muse-glimmer-15-30b", "inkling-2-mini", "mistral-5-flash", "hy41-flash"):
             self.assertIsNone(speedtest.board_notice(mid))
 
     def test_gemma4_26b_is_off_the_live_board(self):
@@ -1530,6 +1530,8 @@ class StrictModelMatchTests(unittest.TestCase):
             ("mistralai/NemoChonk-Flash-422B-A24B-Preview", "mistral-5-flash"),
             ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "mistral-5-nano"),
             ("Muse-Glimmer-1.5-30B-UD-Q4_K_XL", "muse-glimmer-15-30b"), ("Inkling-2-Mini-Q4_K_M", "inkling-2-mini"),
+            ("tencent/Hy4.1-flash", "hy41-flash"), ("tencent/Hy4.1-flash-INT4", "hy41-flash"), ("hy4.1-flash", "hy41-flash"),
+            ("Tencent-Hunyuan/Hy4.1-flash", "hy41-flash"), ("Hy4.1-flash-Q4_K_M.gguf", "hy41-flash"),
         ):
             self.assertEqual(speedtest.map_model_id(name), mid, name)
         # every leaderboard id maps to itself
@@ -1545,6 +1547,7 @@ class StrictModelMatchTests(unittest.TestCase):
             "Qwen4-27B-Q4_K_M", "Qwen4-38B", "Qwen3.5-27B", "Qwen3-27B", "Qwen3.8-270B", "Qwen3.8-32B",
             "Kimi-K3.5", "GLM-4.5-Flash", "DeepSeek-V3-Flash",
             "Mistral-7B-Instruct", "Mistral-Large-4-1T-A52B", "Mistral-Nemo-2407-12B", "Muse-Glimmer-1.0-30B", "Inkling-1-Mini",
+            "tencent/Hy4-flash", "Hy4-flash-Q4_K_M", "Hy4.1", "Hunyuan-7B-Instruct", "HY320-flash",
         ):
             self.assertIsNone(speedtest.map_model_id(name), name)
 
@@ -4871,6 +4874,20 @@ class CodeTierTests(unittest.TestCase):
         self.assertTrue(code_reqs and all(b["chat_template_kwargs"] == {"enable_thinking": False} for b in code_reqs))
         self.assertTrue(all(b.get("thinking_budget") == 0 for b in code_reqs))
         self.assertTrue(all("chat_template_kwargs" not in b for b in seen if b.get("max_tokens") == 64))
+
+    def test_hy4_gets_its_own_thinking_switch(self):
+        for name in ("hy4.1-flash", "tencent/Hy4-flash"):
+            seen: list = []
+            ep = _serve_chat(self, "code", seen=seen)
+            speedtest.run_benchmark_tiers(ep, name, [1024], 64, 1, warmup=False, log=lambda m, c=None: None)
+            code_reqs = [b for b in seen if b.get("chat_template_kwargs")]
+            self.assertTrue(code_reqs, name)
+            for b in code_reqs:
+                self.assertEqual(b["chat_template_kwargs"], {"enable_thinking": False, "reasoning_effort": "no_think"})
+
+    def test_dfly_names_are_one_drafter(self):
+        for v in ("dfly", "DFLY", "DFly2.1", "dfly2"):
+            self.assertEqual(speedtest.normalize_drafter(v), "dfly2", v)
 
     def test_server_rejecting_the_switch_is_retried_without_it(self):
         ep = _serve_chat(self, "code", reject_kwargs=True)

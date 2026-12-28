@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.4"
+CLIENT_VERSION = "0.4.5"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1693,12 +1693,14 @@ KNOWN_LEADERBOARD_MODELS: List[Tuple[str, str]] = [
     ("mistral-5-nano", "Mistral-5-Nano"),
     ("muse-glimmer-15-30b", "Muse-Glimmer-1.5-30B"),
     ("inkling-2-mini", "Inkling-2-Mini"),
+    ("hy41-flash", "Hy4.1-Flash"),
 ]
 
 # 天梯图网页目前真正有榜单展示的模型。服务端会收下所有模型的成绩，但这里之外的模型在网页上暂时看不到；
 # 网站开放新模型的榜单后在这里加上它的 id。服务端回了排名（ranking）也视为已有榜单。
 LIVE_BOARD_MODEL_IDS = ("qwen38-flash-next", "qwen38-27b", "qwen4-35b-a3b", "ds-v41-flash",
-                        "mistral-5-nano", "muse-glimmer-15-30b", "inkling-2-mini", "mistral-5-flash")
+                        "mistral-5-nano", "muse-glimmer-15-30b", "inkling-2-mini", "mistral-5-flash",
+                        "hy41-flash")
 
 
 def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
@@ -1795,6 +1797,8 @@ _MODEL_FAMILY_RES: List[Tuple[str, "re.Pattern[str]"]] = [
     ("nemochonk", re.compile(r"nemochonk()()")),
     ("muse-glimmer", re.compile(r"muse[\s_-]*glimmer[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
     ("inkling", re.compile(r"inkling[\s_-]*(\d)(?:\.?(\d))?(?![\d.])")),
+    # 腾讯混元：官方仓库名是 tencent/Hy4.1-flash；Hy4-flash 是上一代，不进 Hy4.1 的榜单
+    ("hy", re.compile(r"(?<![a-z\d])(?:hy|hunyuan)[\s_-]*v?(\d)(?:\.?(\d))?(?![\d.])")),
     # 蚂蚁 Agent-Venus 是 Qwen 的微调版，结构和底座一致，名字里没有 Qwen，靠参数量归到底座的榜单
     ("agent-venus", re.compile(r"agent[\s_-]*venus()()")),
 ]
@@ -1828,6 +1832,7 @@ _MODEL_ID_RULES: List[Tuple[str, str, str, Optional[str], Tuple[str, ...]]] = [
     ("mistral-5-nano", "nemochonk", "", "95", ("nano",)),
     ("muse-glimmer-15-30b", "muse-glimmer", "1.5", "30", ()),
     ("inkling-2-mini", "inkling", "2", None, ("mini",)),
+    ("hy41-flash", "hy", "4.1", None, ("flash",)),
     ("qwen38-flash-next", "agent-venus", "", "125", ()),
     ("qwen4-35b-a3b", "agent-venus", "", "35", ()),
 ]
@@ -3492,6 +3497,7 @@ def normalize_drafter(val: Any) -> Optional[str]:
     aliases = {
         "mtp": "mtp", "nextn": "mtp", "deepseek_mtp": "mtp",
         "dflash": "dflash2", "dflash2": "dflash2", "dspark": "dspark", "dfly2": "dfly2",
+        "dfly": "dfly2", "dfly2.1": "dfly2",   # Hy4.1-flash 自带的 DFly2.1，vLLM / SGLang 里叫 dfly
         "lookup": "lookup", "ngram": "lookup", "prompt_lookup": "lookup", "suffix": "lookup",
         "eagle": "eagle", "eagle3": "eagle", "medusa": "medusa",
         "draft": "draft", "draft_model": "draft", "standalone": "draft",
@@ -4809,6 +4815,9 @@ def _stream_completion(
     if use_no_think:
         body["chat_template_kwargs"] = {"enable_thinking": False}
         body["thinking_budget"] = 0
+        # 混元 Hy4 / Hy4.1 的模板只认 reasoning_effort，关思考的取值是 no_think（官方模型卡）；别的模型不认这个值，不能都带上
+        if (parse_model_name(model_name) or ("", ""))[0] == "hy":
+            body["chat_template_kwargs"]["reasoning_effort"] = "no_think"
     # 让引擎在每段输出里带上累计计时（llama.cpp / Radiance 支持），才能单独算出其中一段的速度
     use_trace = trace is not None and ep_key not in _NO_CHUNK_TIMINGS_ENDPOINTS
     if use_trace:
