@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.4.6"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.4.7"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -291,7 +291,7 @@ _EN_PAIRS: List[Tuple[str, str]] = [
     ("`同配置同模型参考区间 ${g.tg_min}–${g.tg_max} tok/s（中位 ${g.tg_median} tok/s${SHOW_COUNTS ? `，共 ${g.contributors} 位实测用户` : ''}）。`",
      "`Range for this setup and model: ${g.tg_min}–${g.tg_max} tok/s (median ${g.tg_median} tok/s${SHOW_COUNTS ? `, ${g.contributors} testers` : ''}).`"),
     ("'📮 实测已提交，成绩收到啦！'", "'📮 Submitted, result received!'"),
-    ("'⏳ 成绩已提交，等待人工审核后上榜'", "'⏳ Submitted! It joins the leaderboard after manual review'"),
+    ("'⏳ 成绩已提交，可以在天梯页看到，暂不参与排名'", "'⏳ Submitted! It is on the leaderboard page, not ranked for now'"),
     ("`🏆 去速度天梯图查看本次 #${recId} 与个人最佳 #${bestRecId} →`",
      "`🏆 See this run #${recId} and your personal best #${bestRecId} on the leaderboard →`"),
     ("`🏆 去速度天梯图查看我的 #${recId} 排名与同卡配方 →`", "`🏆 See my #${recId} rank and same-card recipes on the leaderboard →`"),
@@ -2365,7 +2365,7 @@ async function submitResult(automatic) {{
     const reviewNotes = Array.isArray(res.review_notes) ? res.review_notes : [];
     if (reviewNotes.length) {{
       const hasFlagged = (resp.results || []).some((r) => r && r.status === 'flagged');
-      if (!ranking && hasFlagged) celebTitle = '⏳ 成绩已提交，等待人工审核后上榜';
+      if (!ranking && hasFlagged) celebTitle = '⏳ 成绩已提交，可以在天梯页看到，暂不参与排名';
       extraLine = reviewNotes.map((n) => '⚠ ' + n).join(' ') + (extraLine ? ' ' + extraLine : '');
     }}
     const ctaText = ranking && recId

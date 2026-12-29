@@ -2533,7 +2533,8 @@ class EdgeCaseTests(unittest.TestCase):
         self.assertEqual(len(notes), 2)
         self.assertIn("[1k]", notes[0])
         self.assertIn("明显高于同配置其他用户", notes[0])
-        self.assertIn("人工审核", notes[0])
+        self.assertIn("存疑成绩", notes[0])
+        self.assertIn("暂不参与排名", notes[0])
         self.assertIn("1 档数据未通过", notes[1])
         self.assertEqual(speedtest.review_notice({"results": [{"status": "approved"}]}), [])
 
@@ -2593,7 +2594,8 @@ class EdgeCaseTests(unittest.TestCase):
         with mock.patch("sys.stderr", buf):
             speedtest.print_upload_ceremony(payload, resp, None)
         out = buf.getvalue()
-        self.assertIn("等待人工审核", out)
+        self.assertIn("暂不参与排名", out)
+        self.assertIn("查看我的成绩", out)
         self.assertIn("硬件型号还没有收录", out)
         self.assertNotIn("成功上榜", out)
 
@@ -2679,7 +2681,7 @@ class ServerNoticeTests(unittest.TestCase):
         with mock.patch("sys.stderr", buf):
             speedtest.print_upload_ceremony(payload, resp, None)
         out = buf.getvalue()
-        self.assertNotIn("等待人工审核", out)
+        self.assertNotIn("暂不参与排名", out)
         self.assertIn("已改为匿名展示", out)
 
 
@@ -3923,7 +3925,7 @@ class LanguageTests(unittest.TestCase):
             speedtest.print_welcome_banner()
         text = out.getvalue()
         self.assertIn("Results", text)
-        self.assertIn("manual review", text)
+        self.assertIn("not ranked for now", text)
         self.assertNoChinese(text)
         self.assertNoChinese("\n".join([
             speedtest.board_notice(None), speedtest.board_notice("qwen4-27b"),

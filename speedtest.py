@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.6"
+CLIENT_VERSION = "0.4.7"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1728,7 +1728,7 @@ def board_notice(model_id: Optional[str], ranking: Any = None) -> Optional[str]:
 
 def unranked_notice(payload: Dict[str, Any], resp: Any) -> Optional[str]:
     """The model has a board but the server sent no ranking: say why when we can tell, and never claim "上榜".
-    None when there is a ranking, the model has no board (board_notice covers it) or results await review."""
+    None when there is a ranking, the model has no board (board_notice covers it) or results are flagged."""
     resp = resp if isinstance(resp, dict) else {}
     if isinstance(resp.get("ranking"), dict) or (payload.get("model") or {}).get("model_id") not in LIVE_BOARD_MODEL_IDS:
         return None
@@ -7023,7 +7023,7 @@ def server_error_text(body: Any) -> str:
 
 
 def review_notice(resp: Dict[str, Any]) -> List[str]:
-    """Explain flagged (pending manual review) tiers and tiers the server dropped as invalid."""
+    """Explain flagged (shown but unranked until checked) tiers and tiers the server dropped as invalid."""
     lines: List[str] = []
     res = resp.get("results") if isinstance(resp.get("results"), list) else []
     flagged = [r for r in res if isinstance(r, dict) and r.get("status") == "flagged"]
@@ -7036,9 +7036,9 @@ def review_notice(resp: Dict[str, Any]) -> List[str]:
                 reasons.append(txt)
         tiers = _sep().join(str(r.get("ctx_tier") or format_ctx_label(int(r.get("ctx_prompt") or 0))) for r in flagged)
         lines.append(T(
-            f"成绩已收到，但 [{tiers}] 档因{'；'.join(reasons)}，需要人工审核通过后才会出现在速度天梯上（通常 1–2 天）。",
-            f"Result received, but the [{tiers}] tier(s) need manual review before appearing on the leaderboard "
-            f"(usually 1–2 days) because {'; '.join(reasons)}.",
+            f"成绩已收到，但 [{tiers}] 档因{'；'.join(reasons)}，先放在天梯图的「存疑成绩」里展示，暂不参与排名；站长核对没问题后会移到主榜，不用重测。",
+            f"Result received. The [{tiers}] tier(s) are shown under \"Questioned runs\" on the leaderboard and not ranked for now "
+            f"because {'; '.join(reasons)}. Once checked and cleared, they move to the main board, no re-run needed.",
         ))
     notices = resp.get("notices") if isinstance(resp.get("notices"), list) else []
     items = resp.get("notice_items") if isinstance(resp.get("notice_items"), list) else []
@@ -7389,7 +7389,7 @@ def print_upload_ceremony(
         # 1-bit 极限量化 / 未收录显卡的成绩：不算主榜 / 同配置排名，下面的榜首类称号都不适用
         is_king = is_pioneer = is_defend = is_new_pb = False
     if has_flagged and not ranking:
-        title = T("★ 成绩已提交，等待人工审核后上榜 ★", "★ Submitted! It joins the leaderboard after manual review ★")
+        title = T("★ 成绩已提交，可以在天梯页看到，暂不参与排名 ★", "★ Submitted! It is on the leaderboard page, not ranked for now ★")
     elif not_on_board:
         title = T("★ 实测已提交，成绩收到啦！ ★", "★ Submitted, result received! ★")
     elif is_unlisted:
@@ -7566,8 +7566,8 @@ def print_upload_ceremony(
         ladder_url = f"https://itbanana.com/llm-speed?highlight={rec_id}" if rec_id else "https://itbanana.com/llm-speed"
         footer_label = T("查看我的成绩", "See my result") if rec_id else T("看看天梯图", "See the leaderboard")
     if any(isinstance(r, dict) and r.get("id") == rec_id and r.get("status") == "flagged" for r in resp.get("results") or []):
-        # 待审核的成绩现在还看不到，链接照给：审核通过后同一个链接就能打开
-        footer_label = T("审核通过后在这里查看", "Available here after review")
+        # 存疑成绩照常展示并写明原因，只是不参与排名
+        footer_label = T("查看我的成绩", "See my result")
 
     if board_label:
         def _board_words(text: str) -> str:
