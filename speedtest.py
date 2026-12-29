@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.5"
+CLIENT_VERSION = "0.4.6"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -653,7 +653,7 @@ HW_ID_LABELS = {
     "rx7900xtx": "RX 7900 XTX", "rx7900xt": "RX 7900 XT", "r9700": "Radeon AI PRO R9700",
     "rx9070xt": "RX 9070 XT", "rx9070": "RX 9070", "rx9060xt16": "RX 9060 XT 16GB",
     "w7900": "Radeon PRO W7900", "w7800-48": "Radeon PRO W7800 48GB", "mi50": "Instinct MI50 16GB",
-    "arcprob70": "Arc Pro B70", "arcprob60": "Arc Pro B60", "arcb580": "Arc B580", "arca770": "Arc A770 16GB",
+    "arcprob70": "Arc Pro B70", "arcprob65": "Arc Pro B65", "arcprob60": "Arc Pro B60", "arcb580": "Arc B580", "arca770": "Arc A770 16GB",
     "m5ultra": "Apple M5 Ultra (80-core GPU)", "m5ultra64": "Apple M5 Ultra (64-core GPU)",
     "m5max40": "Apple M5 Max (40-core GPU)", "m5max32": "Apple M5 Max (32-core GPU)",
     "m5pro": "Apple M5 Pro", "m6": "Apple M6", "m5": "Apple M5",
@@ -718,7 +718,7 @@ HW_DEFAULT_VRAM = {
     "v100-16": 16, "v100-32": 32, "t10": 16,
     "rx7900xtx": 24, "rx7900xt": 20, "r9700": 32, "rx9070xt": 16, "rx9070": 16, "rx9060xt16": 16,
     "w7900": 48, "w7800-48": 48, "mi50": 16,
-    "arcprob70": 32, "arcprob60": 24, "arcb580": 12, "arca770": 16,
+    "arcprob70": 32, "arcprob65": 32, "arcprob60": 24, "arcb580": 12, "arca770": 16,
     # 与站点硬件库 catalog/gpus.json 同步补齐
     "rtx4080": 16,
     "rtx4060ti8": 8,
@@ -1617,6 +1617,8 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     # Intel
     if "arc pro b70" in s or "b70" in s and "arc" in s:
         return "arcprob70"
+    if "arc pro b65" in s or "b65" in s and "arc" in s:
+        return "arcprob65"
     if "arc pro b60" in s or "b60" in s and "arc" in s:
         return "arcprob60"
     if "arc b580" in s or "b580" in s and "arc" in s:
