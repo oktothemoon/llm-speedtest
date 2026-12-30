@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.7"
+CLIENT_VERSION = "0.4.8"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -1890,6 +1890,11 @@ def map_model_id(raw: str) -> Optional[str]:
 # 名字和榜单完全不同、但按 _MODEL_ID_RULES 归到底座榜单的微调版；网站 quant-tier.js 的 DERIVED_MODEL_RE 要一起改
 _DERIVED_MODEL_RE = re.compile(
     r"agent[\s_-]*venus(?:[\s_-]*\d+(?:\.\d+)?b(?:[\s_-]*a\d+(?:\.\d+)?b)?)?", re.I)
+# 每个榜里还收哪些微调版：选模型时写明；网站 quant-tier.js 的 DERIVED_MODELS 要一起改
+DERIVED_MODELS: Dict[str, Tuple[str, ...]] = {
+    "qwen4-35b-a3b": ("Agent-Venus-35BA3B",),
+    "qwen38-flash-next": ("Agent-Venus-125BA6B",),
+}
 # 微调版的成绩和底座一起排名，「同模型」改说「同榜单」；终端和本地网页共用
 BOARD_WORDING: List[Tuple[str, str]] = [
     ("同模型", "同榜单"), ("该配置+模型", "该配置+榜单"),
@@ -1912,6 +1917,19 @@ def derived_board_label(model: Optional[Dict[str, Any]]) -> str:
     return dict(KNOWN_LEADERBOARD_MODELS).get(mid, "") if derived_model_name(m.get("model_raw")) else ""
 
 
+def derived_choice_notes() -> Dict[str, str]:
+    """Board id -> note naming the fine-tunes listed on it, shown next to the model where the user picks one."""
+    return {mid: T(f"（含微调版 {_sep().join(names)}）", f" (includes the fine-tune {_sep().join(names)})")
+            for mid, names in DERIVED_MODELS.items()}
+
+
+def derived_model_notice(model_raw: Any, model_id: Optional[str]) -> str:
+    """One line before the test saying which model a fine-tune is based on; "" for ordinary models."""
+    name, board = derived_model_name(model_raw), derived_board_label({"model_raw": model_raw, "model_id": model_id})
+    return T(f"{name} 是 {board} 的微调版，成绩归入 {board} 榜。",
+             f"{name} is a fine-tune of {board}; the result goes on the {board} board.") if board else ""
+
+
 def other_best_model(model: Optional[Dict[str, Any]], ranking: Any) -> str:
     """The model behind the personal best when it differs from this run's; "" when the same or not reported."""
     best_raw = ranking.get("personal_best_model_raw") if isinstance(ranking, dict) else None
@@ -1927,9 +1945,11 @@ def other_best_model(model: Optional[Dict[str, Any]], ranking: Any) -> str:
 def board_model_note(model: Optional[Dict[str, Any]], ranking: Any) -> str:
     """For the web UI: which board a fine-tune went to, and which model the personal best was measured with."""
     board, best = derived_board_label(model), other_best_model(model, ranking)
+    name = derived_model_name((model or {}).get("model_raw"))
     parts = []
     if board:
-        parts.append(T(f"归入榜单：{board}，和榜上其他模型一起排名。", f"Listed on the {board} board, ranked together with the other models there."))
+        parts.append(T(f"归入榜单：{board}（{name} 是它的微调版），和榜上其他模型一起排名。",
+                       f"Listed on the {board} board ({name} is a fine-tune of it), ranked together with the other models there."))
     if best:
         parts.append(T(f"你的个人最佳跑的是 {best}。", f"Your personal best was measured with {best}."))
     return T("", " ").join(parts)
@@ -6793,9 +6813,13 @@ def run_interactive_wizard(
                 "  If you are testing one of these models, enter its number or type a model name; "
                 "Enter = no leaderboard model, only the raw model name is uploaded:"),
               file=sys.stderr)
-        for idx, (_mid, label) in enumerate(KNOWN_LEADERBOARD_MODELS, 1):
-            print(f"   {idx:>2}) {label}", file=sys.stderr)
+        notes = derived_choice_notes()
+        for idx, (mid, label) in enumerate(KNOWN_LEADERBOARD_MODELS, 1):
+            print(f"   {idx:>2}) {label}{notes.get(mid, '')}", file=sys.stderr)
         args.model_id = ask_leaderboard_model()
+    derived_notice = derived_model_notice(model_name, args.model_id)
+    if derived_notice:
+        print(f"\nℹ {derived_notice}", file=sys.stderr)
     guessed_q = args.quant
     ctx_str = args.ctx or DEFAULT_CTX_STR
     if not args.ctx and not getattr(args, "pro", False):
@@ -7433,8 +7457,9 @@ def print_upload_ceremony(
     ]
     board_label = derived_board_label(mdl) if ranking else ""
     if board_label:
-        info_lines.append(T(f"  ◆ 归入榜单：{board_label}（和榜上其他模型一起排名）",
-                            f"  ◆ Board: {board_label} (ranked together with the other models there)"))
+        info_lines.append(T(f"  ◆ 归入榜单：{board_label}（{derived_model_name(model_raw)} 是它的微调版，和榜上其他模型一起排名）",
+                            f"  ◆ Board: {board_label} ({derived_model_name(model_raw)} is a fine-tune of it, "
+                            "ranked together with the other models there)"))
     if len(results) == 1:
         tg0 = _c(str(r0.get('tg_tps', '-')) + ' tok/s', '1;32')
         info_lines.append(T(

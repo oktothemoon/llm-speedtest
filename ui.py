@@ -19,7 +19,7 @@ import webbrowser
 from html import escape as html_escape
 from typing import Any, Dict, List, Optional, Tuple
 
-UI_VERSION = "0.4.7"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
+UI_VERSION = "0.4.8"  # 必须与 speedtest.py 的 CLIENT_VERSION 相同；一键脚本靠它发现镜像上新旧混搭的文件
 
 PRIVACY_BANNER_CLI = (
     "🔒 隐私承诺：本工具 100% 开源、零第三方依赖，仅采集本机硬件规格、推理速度与本地随机匿名 client_id，\n"
@@ -1383,8 +1383,8 @@ function applyDefaults() {{
   if (DEFAULTS.note) $('note-input').value = DEFAULTS.note;
 }}
 
-let lbModels = [];
-function setLbModels(list) {{
+let lbModels = [], derivedModelRe = null;  // 后者认微调版的名字，规则由 speedtest.py 下发
+function setLbModels(list, notes) {{
   if (!Array.isArray(list) || !list.length) return;
   lbModels = list;
   const sel = $('lb-model-select');
@@ -1392,7 +1392,7 @@ function setLbModels(list) {{
   const none = document.createElement('option'); none.value = ''; none.textContent = '不在列表中（不归入榜单）';
   sel.appendChild(none);
   for (const [id, label] of list) {{
-    const o = document.createElement('option'); o.value = id; o.textContent = label; sel.appendChild(o);
+    const o = document.createElement('option'); o.value = id; o.textContent = label + ((notes || {{}})[id] || ''); sel.appendChild(o);
   }}
 }}
 
@@ -1510,7 +1510,7 @@ async function probe(rawEndpoint) {{
     const res = await api('/api/probe', {{ endpoint: rawEndpoint, api_key: $('apikey-input').value.trim() || null }});
     $('local-endpoint').value = connected = res.endpoint;
     planKey = '';  // 服务可能换了上下文上限
-    setLbModels(res.leaderboard_models);
+    setLbModels(res.leaderboard_models, res.leaderboard_model_notes);
     setModels(res.models, res.guessed_engine, res.guessed_quant, res.detected_model_id);
     applyGuesses(res);
     $('conn-badge').textContent = '已连接 · ' + res.models.length + ' 个模型';
@@ -1572,7 +1572,8 @@ async function init() {{
     const data = await api('/api/init');
     setAutoUpload(data.auto_upload);
     quantChoices = data.quant_choices || {{}};
-    setLbModels(data.leaderboard_models);
+    setLbModels(data.leaderboard_models, data.leaderboard_model_notes);
+    if (data.derived_model_pattern) derivedModelRe = new RegExp(data.derived_model_pattern, 'i');
     localHw = data.local_hw;
     renderLocalHw();
     $('hw-hint').textContent = '本机硬件已锁定';
@@ -1963,7 +1964,9 @@ function drawPoster(payload, r) {{
   }}
   const hw = payload.hardware || {{}}, mdl = payload.model || {{}};
   const known = lbModels.find(([id]) => id === mdl.model_id);
-  const name = known ? known[1] : fileName(mdl.model_raw || $('tested-model').textContent);
+  // 微调版写它自己的名字，不写成底座
+  const derived = derivedModelRe && String(mdl.model_raw || '').match(derivedModelRe);
+  const name = derived ? derived[0] : known ? known[1] : fileName(mdl.model_raw || $('tested-model').textContent);
   text('///  LLM SPEEDTEST',72,94,34,mint,800,'left');
   text('本地实测',canvas.width-72,94,30,soft,600,'right');
   line(72,138,canvas.width-72,138,'#30505e');
@@ -2848,6 +2851,8 @@ def create_ui_server(
                     "local_hw": st_module.detect_hardware(),
                     "saved_nickname": st_module.load_saved_nickname(),
                     "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
+                    "leaderboard_model_notes": st_module.derived_choice_notes(),
+                    "derived_model_pattern": st_module._DERIVED_MODEL_RE.pattern,
                     "quant_choices": st_module.quant_choices_by_engine(),
                     **find_service(opts.get("api_key")),
                 })
@@ -2897,6 +2902,7 @@ def create_ui_server(
                         "guessed_quant": st_module.detect_server_quant(ep, first_m, api_key=api_key, engine=g_engine),
                         "detected_model_id": st_module.detect_server_model_id(ep, first_m, api_key=api_key) if first_m else None,
                         "leaderboard_models": [list(x) for x in st_module.KNOWN_LEADERBOARD_MODELS],
+                        "leaderboard_model_notes": st_module.derived_choice_notes(),
                     })
                 except Exception as e:
                     self._send_json(400, {"error": str(e)})

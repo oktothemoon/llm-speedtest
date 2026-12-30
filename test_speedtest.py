@@ -1587,13 +1587,13 @@ class StrictModelMatchTests(unittest.TestCase):
             return buf.getvalue()
 
         out = render(ranking)
-        self.assertIn("归入榜单：Qwen4-35B-A3B", out)
+        self.assertIn("归入榜单：Qwen4-35B-A3B（Agent-Venus-35BA3B 是它的微调版", out)
         self.assertIn("同配置同榜单速度排名", out)
         self.assertIn("★ 同榜单速度排名", out)
         self.assertIn("最佳 304.7 tok/s，跑的是 Qwen4-35B-A3B", out)
         self.assertNotIn("同模型", out)
         out = render(ranking, lang="en")
-        self.assertIn("Board: Qwen4-35B-A3B", out)
+        self.assertIn("Board: Qwen4-35B-A3B (Agent-Venus-35BA3B is a fine-tune of it", out)
         self.assertNotIn("this setup and model", out)
         self.assertNotIn("Rank for this model", out)
         # 旧接口不返回个人最佳的模型名：不猜
@@ -1606,6 +1606,22 @@ class StrictModelMatchTests(unittest.TestCase):
         self.assertNotIn("归入榜单", out)
         self.assertIn("★ 同模型速度排名", out)
         self.assertIn("跑的是 Agent-Venus-35BA3B）", out)
+
+    def test_fine_tunes_are_named_with_their_base_model(self):
+        labels = dict(speedtest.KNOWN_LEADERBOARD_MODELS)
+        for mid, names in speedtest.DERIVED_MODELS.items():
+            self.assertIn(mid, speedtest.LIVE_BOARD_MODEL_IDS)
+            for name in names:
+                self.assertEqual(speedtest.map_model_id(name), mid)
+                self.assertEqual(speedtest.derived_model_name(name + "-NVFP4"), name)
+                with mock.patch.object(speedtest, "LANG", "zh"):
+                    self.assertIn(f"含微调版 {name}", speedtest.derived_choice_notes()[mid])
+                    self.assertIn(f"{name} 是 {labels[mid]} 的微调版", speedtest.derived_model_notice(name + "-NVFP4", mid))
+                with mock.patch.object(speedtest, "LANG", "en"):
+                    self.assertIn(f"includes the fine-tune {name}", speedtest.derived_choice_notes()[mid])
+                    self.assertIn(f"{name} is a fine-tune of {labels[mid]}", speedtest.derived_model_notice(name, mid))
+        self.assertEqual(speedtest.derived_model_notice("Qwen4-35B-A3B", "qwen4-35b-a3b"), "")
+        self.assertEqual(speedtest.derived_model_notice("Agent-Venus-9B", None), "")
 
     def test_agent_venus_is_not_basalts_default_name(self):
         with mock.patch.object(speedtest, "detect_basalt_pack_model_id", return_value=None):

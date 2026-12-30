@@ -159,6 +159,7 @@ cd $HOME; if (Test-Path llm-speedtest\.git) { git -C llm-speedtest pull --ff-onl
 - 本机同时运行多个推理服务时，会列出来让你选择要测哪一个，并提醒其它服务会占用显存 / 内存、拉低成绩。
 - 多张不同型号显卡都加载了模型时（如 RTX 5090 + RTX 5060 Ti），成绩会附带 `gpu_mix` 标记为混搭配置，不按单卡排名。
 - 1-bit 级极限量化（IQ1_S、IQ1_M、TQ1_0、1.58bit 等）的成绩单独进天梯图的「1-bit 极限量化」分区，不计入主榜、硬件排名和同配置排名；2-bit（Q2_K、IQ2_XXS 等）及以上照常进主榜。
+- 蚂蚁集团的 Agent-Venus 是 Qwen 的微调版，成绩归入原版的榜单一起排名：Agent-Venus-35BA3B 归入 Qwen4-35B-A3B，Agent-Venus-125BA6B 归入 Qwen3.8-Flash-Next。
 - 自动识别常见魔改大显存卡（例如根据 `RTX 4090` + `48GB` 显存自动映射为 `rtx4090-48`）。
 
 ## 运行自测
