@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.8"
+CLIENT_VERSION = "0.4.9"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -635,7 +635,7 @@ def clean_public_text(val: Optional[str], max_chars: int) -> Optional[str]:
 UNIFIED_IDS = {
     "m5ultra", "m5ultra64", "m5max40", "m5max32", "m5pro", "m6", "m5",
     "m3ultra", "m4max", "m4max32", "m4pro", "m4", "m3max40", "m3max30", "m3pro", "m3",
-    "m2ultra", "m2max", "m2pro", "m2", "m1ultra", "m1max", "m1pro", "m1", "aimax395", "dgxspark",
+    "m2ultra", "m2max", "m2pro", "m2", "m1ultra", "m1max", "m1pro", "m1", "aimax395", "radeon780m", "dgxspark",
 }
 
 HW_ID_LABELS = {
@@ -662,7 +662,7 @@ HW_ID_LABELS = {
     "m3max40": "Apple M3 Max (40-core GPU)", "m3max30": "Apple M3 Max (30-core GPU)", "m3pro": "Apple M3 Pro", "m3": "Apple M3",
     "m2ultra": "Apple M2 Ultra", "m2max": "Apple M2 Max", "m2pro": "Apple M2 Pro", "m2": "Apple M2",
     "m1ultra": "Apple M1 Ultra", "m1max": "Apple M1 Max", "m1pro": "Apple M1 Pro", "m1": "Apple M1",
-    "aimax395": "AMD Ryzen AI Max+ 395", "dgxspark": "NVIDIA DGX Spark",
+    "aimax395": "AMD Ryzen AI Max+ 395", "radeon780m": "AMD Radeon 780M", "dgxspark": "NVIDIA DGX Spark",
     # 与站点硬件库 catalog/gpus.json 同步补齐
     "rtx4080": "RTX 4080",
     "rtx4060ti8": "RTX 4060 Ti 8GB",
@@ -1629,6 +1629,22 @@ def map_gpu_id(name: str, vram_gb: Optional[int]) -> Optional[str]:
     return None
 
 
+# 带 Radeon 780M 核显的 CPU（Ryzen 7040 / 8040 系列、8700G、Ryzen 7 255）。Linux 的 lspci 只写代号 Phoenix，认不出型号，要靠 CPU 名
+_CPU_780M_RE = re.compile(
+    r"ryzen\s+[79]\s+(?:pro\s+)?(?:7840(?:hs|h|u|s)|7940(?:hs|h)|8745(?:hs|h)|8840(?:hs|u)|8845(?:hs|h)|8945(?:hs|h)|8700g|255)\b"
+)
+# 核显自己的名字：Windows / amd-smi 写 Radeon 780M，驱动不全时只有代号或「Radeon Graphics」
+_IGPU_780M_NAME_RE = re.compile(r"780m|phoenix|hawk ?point|radeon(?:\(tm\))? graphics$")
+
+
+def is_radeon_780m(cpu_raw: Optional[str], gpu_names: List[str]) -> bool:
+    """True if the only GPU is the Radeon 780M iGPU. Any other (discrete) non-NVIDIA GPU rules it out."""
+    names = [n.lower().strip() for n in gpu_names]
+    if any(not _IGPU_780M_NAME_RE.search(n) for n in names):
+        return False
+    return any("780m" in n for n in names) or bool(_CPU_780M_RE.search((cpu_raw or "").lower()))
+
+
 def map_apple_id(chip: str, gpu_cores: Optional[int]) -> Optional[str]:
     s = (chip or "").lower()
     c = gpu_cores or 0
@@ -2314,7 +2330,11 @@ def detect_hardware() -> Dict[str, Any]:
         }
 
     other = detect_non_nvidia_gpus(os_name)
-    other_dgpu = [g for g in other if map_gpu_id(g[0], g[1]) or (g[1] or 0) >= 8]
+    # 780M 是核显，BIOS 里给它划 8GB 以上显存时也不能当独立显卡
+    other_dgpu = [
+        g for g in other
+        if "780m" not in g[0].lower() and (map_gpu_id(g[0], g[1]) or (g[1] or 0) >= 8)
+    ]
 
     nv_active = [g for g in nv if g["used_mb"] is not None and g["used_mb"] >= NV_ACTIVE_USED_MB]
     nv_known_idle = bool(nv) and all(g["used_mb"] is not None and g["used_mb"] < NV_ACTIVE_USED_MB for g in nv)
@@ -2369,7 +2389,22 @@ def detect_hardware() -> Dict[str, Any]:
             "os": os_name,
         }
 
-    # 4. AMD / Intel GPU
+    # 4. Radeon 780M 核显，和 CPU 共用内存
+    if not other_dgpu and is_radeon_780m(cpu_raw, [g[0] for g in other]):
+        return {
+            "kind": "unified",
+            "hw_id": "radeon780m",
+            "hw_raw": cpu_raw or other[0][0],
+            "cpu_raw": cpu_raw,
+            "gpu_count": 1,
+            "vram_gb": None,
+            "ram_gb": ram_gb,
+            "ram_type": "Unified",
+            "ram_channels": None,
+            "os": os_name,
+        }
+
+    # 5. AMD / Intel GPU
     if other:
         name, vram, count, others = choose_gpu_group(other_dgpu or other)
         if others:

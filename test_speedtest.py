@@ -2360,6 +2360,30 @@ class HardwareSelectionTests(unittest.TestCase):
             hw = speedtest.detect_hardware()
         return hw, list(speedtest.LAST_DETECT_NOTES)
 
+    def test_radeon_780m_igpu(self):
+        def detect(cpu, gpus, nv="", os_name="linux"):
+            with mock.patch.object(speedtest, "run_cmd", side_effect=lambda c, timeout=5.0: nv if c[0] == "nvidia-smi" else ""), \
+                    mock.patch.object(speedtest, "normalize_os", return_value=os_name), \
+                    mock.patch.object(speedtest, "detect_ram_gb", return_value=27), \
+                    mock.patch.object(speedtest, "detect_cpu_raw", return_value=cpu), \
+                    mock.patch.object(speedtest, "detect_ram_type", return_value="DDR5"), \
+                    mock.patch.object(speedtest, "detect_non_nvidia_gpus", return_value=gpus):
+                return speedtest.detect_hardware()
+
+        # Linux：lspci 里的 Phoenix 被跳过，只剩 CPU 名（天梯 #908–#911）
+        hw = detect("AMD Ryzen 7 7840H", [])
+        self.assertEqual((hw["kind"], hw["hw_id"], hw["hw_raw"]), ("unified", "radeon780m", "AMD Ryzen 7 7840H"))
+        self.assertEqual(detect("AMD Ryzen 7 PRO 8840U", [("HawkPoint1", 4)])["hw_id"], "radeon780m")
+        # 给核显划了 16GB 显存，也不算独立显卡
+        self.assertEqual(detect("AMD Ryzen 7 8845HS", [("AMD Radeon 780M Graphics", 16)], os_name="windows")["hw_id"], "radeon780m")
+        # 有独立显卡时按独立显卡算
+        self.assertEqual(detect("AMD Ryzen 7 8700G", [("AMD Radeon 780M Graphics", 16), ("AMD Radeon RX 7900 XTX", 24)])["hw_id"], "rx7900xtx")
+        self.assertIsNone(detect("AMD Ryzen 7 8700G", [("AMD Radeon RX 6400", 4)])["hw_id"])
+        self.assertEqual(detect("AMD Ryzen 7 7840HS", [], nv="NVIDIA GeForce RTX 4090, 24564, 21000")["hw_id"], "rtx4090")
+        # 别的核显、没有核显的 CPU 不受影响
+        for cpu in ("AMD Ryzen 5 7640HS", "AMD Ryzen 7 7700X", "AMD Ryzen 7 7840HX"):
+            self.assertIsNone(detect(cpu, [])["hw_id"], cpu)
+
     def test_parse_nvidia_smi_handles_na_memory_used(self):
         gpus = speedtest.parse_nvidia_smi("NVIDIA GeForce RTX 4090, 24564, 21000\nNVIDIA GeForce RTX 3060, 12288, [N/A]\n")
         self.assertEqual(gpus[0], {"name": "NVIDIA GeForce RTX 4090", "vram_gb": 24, "used_mb": 21000})
