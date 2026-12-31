@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # 版本号规则（2026-12 起）：修问题、改文字、适配新引擎加最后一位；新功能或测法变化（会影响成绩）加中间一位、最后一位归零；
 # 功能和测法稳定后升 1.0.0。同一天的小改动尽量攒成一版。ui.py 的 UI_VERSION 要一起改。
-CLIENT_VERSION = "0.4.9"
+CLIENT_VERSION = "0.4.10"
 USER_AGENT = f"llm-speedtest/{CLIENT_VERSION} (+https://github.com/oktothemoon/llm-speedtest)"
 SCHEMA_VERSION = 1
 SHOW_LAUNCH_MENU = False  # 「终端 / WebUI」启动选单；暂时关闭
@@ -2069,19 +2069,19 @@ def snap_ram_gb(raw_gb: int) -> int:
     return raw_gb
 
 
-def detect_ram_gb() -> Optional[int]:
+def _os_ram_gb() -> Optional[float]:
+    """RAM the OS can use, in GB (excludes whatever the BIOS reserved for an iGPU)."""
     sys_name = normalize_os()
     if sys_name == "macos":
         out = run_cmd(["sysctl", "-n", "hw.memsize"])
         if out.isdigit():
-            return snap_ram_gb(max(1, round(int(out) / (1024 ** 3))))
+            return int(out) / (1024 ** 3)
     elif sys_name == "linux":
         try:
             with open("/proc/meminfo", "r", encoding="utf-8") as f:
                 for line in f:
                     if line.startswith("MemTotal:"):
-                        kb = int(line.split()[1])
-                        return snap_ram_gb(max(1, round(kb / (1024 ** 2))))
+                        return int(line.split()[1]) / (1024 ** 2)
         except Exception:
             pass
     elif sys_name == "windows":
@@ -2090,8 +2090,34 @@ def detect_ram_gb() -> Optional[int]:
             "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
         ])
         if out.isdigit():
-            return snap_ram_gb(max(1, round(int(out) / (1024 ** 3))))
+            return int(out) / (1024 ** 3)
     return None
+
+
+def detect_ram_gb() -> Optional[int]:
+    raw = _os_ram_gb()
+    return snap_ram_gb(max(1, round(raw))) if raw else None
+
+
+def detect_igpu_ram_gb(os_name: str, ram_gb: Optional[int]) -> Optional[int]:
+    """Installed RAM on an AMD iGPU machine: adds back the part the BIOS reserved as VRAM.
+
+    Falls back to ram_gb (what the OS can use) when the reserved size cannot be read."""
+    if os_name == "windows":
+        # 内存条标称容量之和，不受核显划走多少影响
+        out = run_cmd([
+            "powershell", "-NoProfile", "-Command",
+            "(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | Measure-Object -Property Capacity -Sum).Sum",
+        ])
+        installed = round(int(out) / (1024 ** 3)) if out.isdigit() else 0
+        return installed if installed >= (ram_gb or 1) else ram_gb
+    if os_name == "linux":
+        reserved = amdgpu_vram_bytes()
+        raw = _os_ram_gb()
+        # 不止一张 AMD 卡时分不清哪份显存是从内存里划的，不加
+        if raw and len(reserved) == 1:
+            return snap_ram_gb(max(1, round(raw + reserved[0] / (1024 ** 3))))
+    return ram_gb
 
 
 def clean_cpu_name(raw: Optional[str]) -> Optional[str]:
@@ -2383,7 +2409,7 @@ def detect_hardware() -> Dict[str, Any]:
             "cpu_raw": cpu_raw,
             "gpu_count": 1,
             "vram_gb": None,
-            "ram_gb": ram_gb,
+            "ram_gb": detect_igpu_ram_gb(os_name, ram_gb),
             "ram_type": "Unified",
             "ram_channels": None,
             "os": os_name,
@@ -2398,7 +2424,7 @@ def detect_hardware() -> Dict[str, Any]:
             "cpu_raw": cpu_raw,
             "gpu_count": 1,
             "vram_gb": None,
-            "ram_gb": ram_gb,
+            "ram_gb": detect_igpu_ram_gb(os_name, ram_gb),
             "ram_type": "Unified",
             "ram_channels": None,
             "os": os_name,
@@ -2532,6 +2558,26 @@ def parse_windows_gpu_lines(text: str) -> List[Tuple[str, Optional[int]]]:
     return cands
 
 
+def amdgpu_vram_bytes() -> List[int]:
+    """VRAM size of each AMD GPU on Linux, from the amdgpu driver (for an iGPU: the RAM reserved for it)."""
+    vram_bytes: List[int] = []
+    try:
+        drm_dir = "/sys/class/drm"
+        if os.path.isdir(drm_dir):
+            for entry in sorted(os.listdir(drm_dir)):
+                if not re.fullmatch(r"card\d+", entry):
+                    continue
+                vp = os.path.join(drm_dir, entry, "device", "mem_info_vram_total")
+                if os.path.isfile(vp):
+                    with open(vp, "r", encoding="utf-8") as f:
+                        raw_b = f.read().strip()
+                        if raw_b.isdigit():
+                            vram_bytes.append(int(raw_b))
+    except Exception:
+        pass
+    return vram_bytes
+
+
 def detect_non_nvidia_gpus(os_name: str) -> List[Tuple[str, Optional[int]]]:
     """AMD / Intel GPUs on Windows or Linux as (name, vram_gb) pairs."""
     if os_name == "windows":
@@ -2544,22 +2590,7 @@ def detect_non_nvidia_gpus(os_name: str) -> List[Tuple[str, Optional[int]]]:
             l for l in run_cmd(["lspci"]).splitlines()
             if re.search(r"VGA|3D|Display", l, re.IGNORECASE) and "nvidia" not in l.lower()
         ]
-        vram_bytes: List[int] = []
-        try:
-            drm_dir = "/sys/class/drm"
-            if os.path.isdir(drm_dir):
-                for entry in sorted(os.listdir(drm_dir)):
-                    if not re.fullmatch(r"card\d+", entry):
-                        continue
-                    vp = os.path.join(drm_dir, entry, "device", "mem_info_vram_total")
-                    if os.path.isfile(vp):
-                        with open(vp, "r", encoding="utf-8") as f:
-                            raw_b = f.read().strip()
-                            if raw_b.isdigit():
-                                vram_bytes.append(int(raw_b))
-        except Exception:
-            pass
-        return parse_linux_non_nvidia_gpus(rocm, rocm_mem, amd_smi, pci, vram_bytes)
+        return parse_linux_non_nvidia_gpus(rocm, rocm_mem, amd_smi, pci, amdgpu_vram_bytes())
     return []
 
 

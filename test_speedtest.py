@@ -2384,6 +2384,36 @@ class HardwareSelectionTests(unittest.TestCase):
         for cpu in ("AMD Ryzen 5 7640HS", "AMD Ryzen 7 7700X", "AMD Ryzen 7 7840HX"):
             self.assertIsNone(detect(cpu, [])["hw_id"], cpu)
 
+    def test_igpu_reports_installed_ram(self):
+        gb = 1024 ** 3
+
+        def linux(os_ram, reserved, fallback):
+            with mock.patch.object(speedtest, "_os_ram_gb", return_value=os_ram), \
+                    mock.patch.object(speedtest, "amdgpu_vram_bytes", return_value=[round(x * gb) for x in reserved]):
+                return speedtest.detect_igpu_ram_gb("linux", fallback)
+
+        self.assertEqual(linux(27.2, [4], 27), 32)       # 天梯 #908–#911 这类机器
+        self.assertEqual(linux(59.4, [4], 64), 64)       # 已经够接近标准容量时不能加成 68
+        self.assertEqual(linux(30.6, [0.5], 32), 32)
+        self.assertEqual(linux(31.0, [96], 32), 128)     # AI Max+ 395 划 96GB 给核显
+        self.assertEqual(linux(27.2, [], 27), 27)        # 读不到划走多少就按系统可用的报，不猜
+        self.assertEqual(linux(27.2, [4, 8], 27), 27)    # 两张 AMD 卡分不清，不加
+        self.assertIsNone(linux(None, [4], None))
+
+        with mock.patch.object(speedtest, "run_cmd", return_value=str(32 * gb)):
+            self.assertEqual(speedtest.detect_igpu_ram_gb("windows", 16), 32)
+        with mock.patch.object(speedtest, "run_cmd", return_value=""):
+            self.assertEqual(speedtest.detect_igpu_ram_gb("windows", 27), 27)
+
+        for cpu in ("AMD Ryzen 7 7840H", "AMD Ryzen AI Max+ 395"):
+            with mock.patch.object(speedtest, "run_cmd", return_value=""), \
+                    mock.patch.object(speedtest, "normalize_os", return_value="linux"), \
+                    mock.patch.object(speedtest, "_os_ram_gb", return_value=27.2), \
+                    mock.patch.object(speedtest, "amdgpu_vram_bytes", return_value=[4 * gb]), \
+                    mock.patch.object(speedtest, "detect_cpu_raw", return_value=cpu):
+                hw = speedtest.detect_hardware()
+            self.assertEqual((hw["kind"], hw["ram_gb"]), ("unified", 32), cpu)
+
     def test_parse_nvidia_smi_handles_na_memory_used(self):
         gpus = speedtest.parse_nvidia_smi("NVIDIA GeForce RTX 4090, 24564, 21000\nNVIDIA GeForce RTX 3060, 12288, [N/A]\n")
         self.assertEqual(gpus[0], {"name": "NVIDIA GeForce RTX 4090", "vram_gb": 24, "used_mb": 21000})
