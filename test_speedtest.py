@@ -2384,6 +2384,30 @@ class HardwareSelectionTests(unittest.TestCase):
         for cpu in ("AMD Ryzen 5 7640HS", "AMD Ryzen 7 7700X", "AMD Ryzen 7 7840HX"):
             self.assertIsNone(detect(cpu, [])["hw_id"], cpu)
 
+    def test_aimax_igpu_is_not_a_discrete_card(self):
+        def detect(cpu, gpus):
+            with mock.patch.object(speedtest, "run_cmd", return_value=""), \
+                    mock.patch.object(speedtest, "normalize_os", return_value="windows"), \
+                    mock.patch.object(speedtest, "detect_ram_gb", return_value=16), \
+                    mock.patch.object(speedtest, "detect_igpu_ram_gb", return_value=32), \
+                    mock.patch.object(speedtest, "detect_cpu_raw", return_value=cpu), \
+                    mock.patch.object(speedtest, "detect_ram_type", return_value="LPDDR5"), \
+                    mock.patch.object(speedtest, "detect_non_nvidia_gpus", return_value=gpus):
+                hw = speedtest.detect_hardware()
+            return hw["kind"], hw["hw_id"], hw["ram_gb"]
+
+        c388, c395 = "AMD RYZEN AI MAX+ 388 w/ Radeon 8060S", "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+        # 天梯 #94：核显划了 16GB，以前被当成 16GB 独立显卡
+        self.assertEqual(detect(c388, [("AMD Radeon(TM) 8060S Graphics", 16)]), ("unified", "aimax388", 32))
+        self.assertEqual(detect(c395, [("AMD Radeon(TM) 8060S Graphics", 96)]), ("unified", "aimax395", 32))
+        self.assertEqual(detect("AMD RYZEN AI MAX+ PRO 395", [("Strix Halo [Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics]", 96)])[1], "aimax395")
+        self.assertEqual(detect(c395, [("AMD Radeon Graphics", 64)])[1], "aimax395")
+        self.assertEqual(detect(c388, [])[1], "aimax388")
+        # 外接了独立显卡时按独立显卡算
+        self.assertEqual(detect(c395, [("AMD Radeon(TM) 8060S Graphics", 96), ("AMD Radeon RX 7900 XTX", 24)])[:2], ("gpu", "rx7900xtx"))
+        # 别的型号不套用
+        self.assertIsNone(detect("AMD RYZEN AI MAX 385 w/ Radeon 8050S", [])[1])
+
     def test_igpu_reports_installed_ram(self):
         gb = 1024 ** 3
 
